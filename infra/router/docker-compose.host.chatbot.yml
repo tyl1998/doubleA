@@ -1,6 +1,8 @@
 # ═══════════════════════════════════════════════════════════════════════
 # 覆盖：**chatbot 档位**（纯对话后端，不跑沙箱）
 #
+# ⚠️ 与 docker-compose.host.yml 同属 v1 迁移窗口；v2 用 deploy/scripts/up.sh 的角色划分。
+#
 # 用法（与 `docker-compose.host.yml` **叠加**，不能单独用）：
 #   docker compose -f infra/router/docker-compose.host.yml \
 #                  -f infra/router/docker-compose.host.chatbot.yml \

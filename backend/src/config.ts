@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url'
 
 import { z } from 'zod'
 
+import { defaultIdentityId } from '@doubulea/shared'
+
 import { SANDBOX_RUNTIME_REPO_DEFAULT } from './sandbox/runtimeImages.js'
 
 /** 本文件所在目录（源码期 `backend/src`；构建后 `backend/dist/backend/src`）—— 用于向上找工作区根 */
@@ -68,20 +70,6 @@ export function findWorkspaceRoot(from: string = MODULE_DIR): string | undefined
     dir = parent
   }
   return undefined
-}
-
-/**
- * 推断"按需构建运行时的上下文目录"默认值（`infra/sandbox/runtime`）。
- *
- * 口径：从本模块**向上找工作区根**，再拼 `infra/sandbox/runtime`；目录不存在（生产镜像里常常没有
- * 这份仓库源码）⇒ `undefined`（= **按需构建不可用**，由 `GET /api/sandbox/runtimes` 的 `canBuild` 反映）。
- * ⚠️ 用"向上找标志文件"而不是相对层数：源码期与产物期的 `MODULE_DIR` 深浅不同（同 `resolveEnvFile`）。
- */
-export function defaultRuntimeBuildContext(from: string = MODULE_DIR): string | undefined {
-  const root = findWorkspaceRoot(from)
-  if (root === undefined) return undefined
-  const context = resolve(root, 'infra', 'sandbox', 'runtime')
-  return existsSync(resolve(context, 'Dockerfile')) ? context : undefined
 }
 
 /**
@@ -253,6 +241,64 @@ const optionalUrl = (label: string, schemes: readonly string[]) =>
       )
       .optional(),
   )
+
+/** 一台可调用的 builder（`builderId@url`；P1-25c-2） */
+export interface SandboxBuilderTargetConfig {
+  builderId: string
+  builderUrl: string
+}
+
+/**
+ * `SANDBOX_BUILDER_TARGETS` → 目标表（`builderId@http://host:port,...`）。
+ *
+ * 单台部署仍可用 `SANDBOX_BUILDER_ID` + `SANDBOX_BUILDER_URL`（本项非空时以本项为准）。
+ * ⚠️ 在**启动期**校验并抛错：地址写错 / id 重复时应该拒绝启动，而不是等第一次构建才 401。
+ */
+export function parseSandboxBuilderTargets(
+  raw: string | undefined,
+  fallbackId: string | undefined,
+  fallbackUrl: string | undefined,
+): SandboxBuilderTargetConfig[] {
+  const text = raw?.trim() ?? ''
+  if (text === '') {
+    return fallbackId !== undefined && fallbackUrl !== undefined
+      ? [{ builderId: fallbackId, builderUrl: normalizeBuilderUrl(fallbackUrl, 'SANDBOX_BUILDER_URL') }]
+      : []
+  }
+  const targets: SandboxBuilderTargetConfig[] = []
+  const seen = new Set<string>()
+  for (const entry of text.split(',')) {
+    const item = entry.trim()
+    if (item === '') continue
+    const at = item.indexOf('@')
+    if (at <= 0 || at === item.length - 1) {
+      throw new Error(`SANDBOX_BUILDER_TARGETS 的条目必须写成 builderId@http://host:port，收到：${item}`)
+    }
+    const builderId = item.slice(0, at).trim()
+    const builderUrl = normalizeBuilderUrl(item.slice(at + 1).trim(), 'SANDBOX_BUILDER_TARGETS')
+    if (seen.has(builderId)) throw new Error(`SANDBOX_BUILDER_TARGETS 里 builderId 重复：${builderId}`)
+    seen.add(builderId)
+    targets.push({ builderId, builderUrl })
+  }
+  return targets
+}
+
+/** URL 归一化（去掉末尾 `/`；禁止 query / fragment —— 签名 path 会因此无法预测） */
+function normalizeBuilderUrl(value: string, label: string): string {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`${label} 不是合法 URL：${value}`)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`${label} 只支持 http/https：${value}`)
+  }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
+    throw new Error(`${label} 不能带凭据 / query / fragment：${value}`)
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/u, '')}`
+}
 
 /** 整型变量：未设置/空串 → 默认值 */
 const intVar = (label: string, fallback: number, options: { min?: number; max?: number } = {}) => {
@@ -476,6 +522,11 @@ const envSchema = z
      * 一次登记完是刻意的 —— 每批回来改一次 zod schema 会让"缺哪一项"这类失败报告反复变形
      * （同一手法见 MCP 段与 `SANDBOX_IMAGE`）。
      */
+    /**
+     * `release.json` 的路径（P1-25b-6：控制面读制品目录 / runtime digest / toolbox+agent 身份）。
+     * v2 必须配（或用部署包放进 `{STATE_ROOT}/release.json` 的默认位置）。
+     */
+    SANDBOX_RELEASE_FILE: optionalText,
     /** 最终镜像 = **toolkit 层**（`子方案③` §五 1）；值由 `pnpm sandbox:build` 打印 */
     SANDBOX_IMAGE: optionalText,
     /** base 层镜像（Node + pin 版 pi + 桥扩展）；toolkit 层 `FROM` 它 */
@@ -485,29 +536,13 @@ const envSchema = z
      * 镜像 tag 约定 `<repo>:<id>-v<层版本>`；默认与 `infra/sandbox/versions.mjs#RUNTIME_IMAGE_NAME` 同值。
      */
     SANDBOX_RUNTIME_REPO: defaultedVar(z.string().trim().min(1).max(200), SANDBOX_RUNTIME_REPO_DEFAULT),
-    /**
-     * **按需构建运行时的上下文目录**（P1-17a · 定案 B）：指向 `infra/sandbox/runtime`（含
-     * `Dockerfile` + `install-python-version.sh` + `selfcheck.sh`）。用户选了本机没有的组合时，
-     * 后端在这个目录上跑 `docker build`。
-     * 不配 ⇒ 自动从本模块位置推断（dev 下指向仓库里的那个目录）；推断不出 ⇒ **按需构建不可用**
-     * （`GET /api/sandbox/runtimes` 的 `canBuild=false`，前端只让选已就绪的）。
-     */
-    SANDBOX_RUNTIME_BUILD_CONTEXT: optionalText,
-    /** `docker` 可执行文件（按需构建用它；默认 `docker`，走 PATH）。 */
-    SANDBOX_DOCKER_BIN: defaultedVar(z.string().trim().min(1).max(200), 'docker'),
     /** 单容器内存上限（MB）。**主限额** —— 10 并发的真实瓶颈是内存，不是核（§二） */
     SANDBOX_MEM_LIMIT_MB: intVar('SANDBOX_MEM_LIMIT_MB', 2048, { min: 128, max: 65_536 }),
     /** 单容器 CPU 上限（核）。为辅：只防单容器跑飞拖垮宿主 ⇒ 可以是 1.5 这样的小数 */
     SANDBOX_CPU_LIMIT: floatVar('SANDBOX_CPU_LIMIT', 1.5, { min: 0.1, max: 64 }),
     /** 单容器进程数上限。防 fork 炸弹，但 pandas / node 都要开子进程 ⇒ 别给小（§二） */
     SANDBOX_PIDS_LIMIT: intVar('SANDBOX_PIDS_LIMIT', 512, { min: 16, max: 65_536 }),
-    /**
-     * work 卷上限（MB，落成 `--storage-opt size=`）。
-     * ⚠️ 需要 overlay2 + xfs + pquota 才生效；**本机是否生效属待决事项 2**（P0-3-3 实测），
-     * 不生效时的降级方案是"定期 `du` 巡检 + 超限告警"，**不假装有配额**（§九 1）。
-     */
-    SANDBOX_WORK_VOLUME_MB: intVar('SANDBOX_WORK_VOLUME_MB', 1024, { min: 64, max: 1_048_576 }),
-    /** 容器 `/tmp`（tmpfs，`nosuid,nodev,noexec`）。只放小临时文件，大产物落 work 卷 */
+    /** 容器 `/tmp`（tmpfs，`nosuid,nodev,noexec`）。只放小临时文件，大产物落工作区 */
     SANDBOX_TMPFS_MB: intVar('SANDBOX_TMPFS_MB', 64, { min: 1, max: 65_536 }),
     /**
      * 沙箱代理 listener 的端口（**内网**，只有沙箱专用 bridge 可达；与 `BACKEND_PORT` 分开）。
@@ -584,21 +619,83 @@ const envSchema = z
      */
     SANDBOX_QUEUE_KEY: defaultedVar(z.string().trim().min(1), 'sandbox:queue'),
     /**
-     * 本实例的**稳定唯一 id**（P1-14 沙箱多机部署；P1-9 · R9 复用）。
+     * **v1 实例 id 的兼容别名**（P1-25e-3 起不再是独立身份）。
      *
-     * 默认取 `os.hostname()`，可 env 覆盖成 `a` / `b` / `c` 这类部署别名（`子方案/沙箱多机部署.md` §八 2）。
-     * 它进：`Sandbox.instanceId`（账本归属列）、会话→实例目录的取值、队列键后缀、在线注册表。
-     * ⚠️ **唯一性是硬约束**：两台实例同名 ⇒ 对账会把对方的行当自己的（看起来正常、实际错杀）
-     * ⇒ 启动时用 `sandbox:instance:{id}` 做一次"同名抢注"自检（`sandbox/owner.ts#claimInstanceIdentity`），
-     * 抢不到即拒绝启动（§五 1）。
+     * 控制面身份统一为 `CONTROL_PLANE_ID`；本变量只用于两个目的：
+     *   ① 部署脚本里的 `INSTANCE_ID`（`deploy/scripts/_lib.sh`）尚未改名，仍从它取；
+     *   ② 未显式配 `CONTROL_PLANE_ID` 时，用它作为控制面 id 的**向后兼容默认值**。
+     * ⚠️ e-5 的 pin/环境清扫会删掉它；新部署请只写 `CONTROL_PLANE_ID`。
      */
-    SANDBOX_INSTANCE_ID: defaultedVar(z.string().trim().min(1).max(120), hostname()),
+    SANDBOX_INSTANCE_ID: optionalText,
     /**
      * 别的组件 / 网关**回连本实例**的地址（`host:port`，P1-14 §四）。
      * 默认不设 ⇒ 由 `os.hostname() + BACKEND_PORT` 拼出（`sandbox/owner.ts#instanceAdvertiseAddr`）。
      * 既是网关转发的目标，也是在线注册表里记的值。
      */
     SANDBOX_INSTANCE_ADVERTISE_ADDR: optionalText,
+    /**
+     * 本进程的**控制面副本 id**（P1-25a-4；设计稿 §四）。
+     *
+     * 默认 = `os.hostname():p<pid>`（与 `SANDBOX_INSTANCE_ID` 同一规则，`shared#defaultIdentityId`）。
+     * 它进 `cp:instance:{controlPlaneId}`（v2 网关**唯一**上游表），
+     * 也进 `chat.active` 快照的 `controlPlaneId` 字段（gateway 据此做粘性 / 确认类回调归属）。
+     * ⚠️ **全局唯一是硬约束**：同名仍在线 ⇒ 启动时 `SET NX` 抢注失败 ⇒ **拒绝启动**（`sandbox/owner.ts#claimControlPlaneIdentity`）。
+     */
+    CONTROL_PLANE_ID: optionalText,
+    /**
+     * 本进程若作为**沙箱 host** 运行时的 id（P1-25a-4；设计稿 §四）。
+     *
+     * 默认 = `os.hostname():p<pid>`。它进 `sandbox:host:{hostId}`（控制面调度 / 管理页）。
+     * ⚠️ 真正的 host 进程会写真实能力；legacy 执行面的控制面只写一条 `ready=false` 占位
+     * 的空能力注册值，让新键与旧键**并存**、可被读侧与回归脚本看见。同名在线 ⇒ 拒启（同 `CONTROL_PLANE_ID`）。
+     */
+    SANDBOX_HOST_ID: defaultedVar(
+      z.string().trim().min(1).max(120),
+      defaultIdentityId({ hostname: hostname(), suffix: 'pid', pid: process.pid }),
+    ),
+    /**
+     * 若作为 **builder** 运行时的 id（P1-25a-4；设计稿 §四）—— 进 `build:job` / `build:lock` 的审计字段。
+     * builder 进程属**阶段 c**；后端（控制面）不建构建作业，故**不给默认值**（`undefined` = 未配置）。
+     */
+    SANDBOX_BUILDER_ID: optionalText,
+    /** builder 签名 API 基址（控制面 `builderClient` 用）；阶段 c 起才有调用方，故**不给默认值**。 */
+    SANDBOX_BUILDER_URL: optionalUrl('SANDBOX_BUILDER_URL', ['http', 'https']),
+    /**
+     * 多台 builder（P1-25c-2）—— `builderId@http://host:port` 逗号分隔。
+     * 单台部署仍可用 `SANDBOX_BUILDER_ID` + `SANDBOX_BUILDER_URL`（两者都给时以本项为准）。
+     * ⚠️ `builderId` 必须与 builder 自己的 `SANDBOX_BUILDER_ID` 逐字一致（信封头 `x-host-id`）。
+     */
+    SANDBOX_BUILDER_TARGETS: optionalText,
+    /** 控制面 ↔ builder 的 HMAC 共享密钥（与 builder 自己的 `SANDBOX_BUILDER_SIGNING_KEY` 同值） */
+    SANDBOX_BUILDER_SIGNING_KEY: optionalText,
+    /** builder 普通调用（capabilities / snapshot / cancel）的超时（毫秒；构建启动另有 builder 自己的上限） */
+    SANDBOX_BUILDER_CALL_TIMEOUT_MS: intVar('SANDBOX_BUILDER_CALL_TIMEOUT_MS', 30_000, { min: 1_000, max: 600_000 }),
+    /**
+     * `build:lock:{idempotencyKey}` 的 TTL（秒；P1-25c-2）。
+     * 默认比 builder 构建墙钟（1800s）多留 5 分钟：锁活到 job 结束即可，过期后同键可重试。
+     */
+    SANDBOX_BUILD_LOCK_TTL_SEC: intVar('SANDBOX_BUILD_LOCK_TTL_SEC', 2_100, { min: 60, max: 7_200 }),
+    /** `build_jobs` 终态后 Redis 缓存视图的 TTL（秒；DB 仍是唯一权威） */
+    SANDBOX_BUILD_JOB_CACHE_TTL_SEC: intVar('SANDBOX_BUILD_JOB_CACHE_TTL_SEC', 600, { min: 60, max: 86_400 }),
+    /** host 签名 API 的共享密钥（控制面 ↔ host；阶段 b 起启用）。⚠️ 与 sandbox token 分离，不要复用。 */
+    SANDBOX_HOST_SIGNING_KEY: optionalText,
+    /**
+     * egress 策略的**周期下发**间隔（秒；P1-25b-5）。`0` = 只在 `setEgressPolicy` 时推一次。
+     *
+     * 设计稿 §9：「控制面在策略变更时和周期心跳里把解析后的策略推给每个已注册 host（含 `ready=false`）」。
+     * 30s 与 v1 `egress-up.sh --watch` 同档 —— 短到"host 重启后很快收到策略"，长到不会把 Redis 刷爆。
+     */
+    SANDBOX_EGRESS_PUSH_SEC: intVar('SANDBOX_EGRESS_PUSH_SEC', 30, { min: 0, max: 3600 }),
+    /**
+     * 制品 GC 周期（秒；P1-25f-1）。`0` = 关闭周期回收（仍可用 ADMIN 端点手动跑）。
+     * 默认 6h：GC 会遍历 host 镜像 / 目录并可能 `docker image rm`，不需要像对账那样频繁。
+     */
+    SANDBOX_ARTIFACT_GC_SEC: intVar('SANDBOX_ARTIFACT_GC_SEC', 21_600, { min: 0, max: 604_800 }),
+    /**
+     * `sandbox_runtimes` 里 `superseded` / `failed` 行的保留天数（P1-25f-1）。
+     * 从最后一次写入（`updated_at`）起算；到期只删 DB 行，镜像由 host 下一轮 GC 回收。
+     */
+    SANDBOX_RUNTIME_RETENTION_DAYS: intVar('SANDBOX_RUNTIME_RETENTION_DAYS', 14, { min: 1, max: 3650 }),
     /**
      * 会话→实例目录（`sandbox:owner:*`）的键前缀（P1-14 §三 5）。
      * 与 `SANDBOX_QUEUE_KEY` 同族：可换键 = 可隔离消费方（同机多套部署共用一个 Redis 时不串台）。
@@ -1099,6 +1196,8 @@ export interface AppConfig {
      *    真正的判据在 `roleOverride.ts`（显式声明优先，其次推断 Docker 可达 + 配了镜像）。
      */
     enabled: boolean
+    /** `release.json` 路径（制品目录 / runtime digest / toolbox+agent 身份来源） */
+    releaseFile: string | undefined
     /** 空闲回收（分钟）。判据是**最后一次引擎事件的时间**，不是 CPU 占用 */
     idleTtlMin: number
     /** 最终镜像（= toolkit 层）；值来自 `pnpm sandbox:build` 的打印 */
@@ -1110,10 +1209,6 @@ export interface AppConfig {
      * `manager.ts#ensureSandbox` 按会话的 `runtime`（id）在探测结果里找；找不到回退 `image`。
      */
     runtimeRepo: string
-    /** 按需构建运行时的上下文目录（`infra/sandbox/runtime`）；`undefined` = 不可按需构建 */
-    runtimeBuildContext: string | undefined
-    /** `docker` 可执行文件（按需构建用） */
-    dockerBin: string
     /** 沙箱代理 listener 端口（内网） */
     callbackPort: number
     /** per-container token 长度（字符） */
@@ -1142,21 +1237,42 @@ export interface AppConfig {
     reapIntervalSec: number
     /** `CREATING` 行的宽限期（秒，P0-3-2）；恒 > `reapIntervalSec` */
     createGraceSec: number
-    /**
-     * 本实例唯一 id（P1-14 多机部署；P1-9 · R9）：写 `Sandbox.instanceId`、目录取值、
-     * 队列键后缀、在线注册表都用它。默认 `os.hostname()`。
-     */
-    instanceId: string
     /** 网关回连本实例的地址（`host:port`）；未配置 = `os.hostname() + BACKEND_PORT`（`sandbox/owner.ts`） */
     instanceAdvertiseAddr: string | undefined
+    /** 控制面副本 id（P1-25a-4；进 `cp:instance:{id}` 与 `chat.active.controlPlaneId`） */
+    controlPlaneId: string
+    /** 沙箱 host id（P1-25a-4；进 `sandbox:host:{id}`；host 进程属阶段 b） */
+    sandboxHostId: string
+    /** builder id（阶段 c 起才有消费方；未配置 = `undefined`） */
+    builderId: string | undefined
+    /** builder 签名 API 基址（阶段 c 起才有消费方） */
+    builderUrl: string | undefined
+    /** 控制面可调用的 builder 目标表（P1-25c-2；单台部署也可以只用上面两项） */
+    builderTargets: readonly SandboxBuilderTargetConfig[]
+    /** 控制面 ↔ builder 的 HMAC 共享密钥；未配置 ⇒ 一切构建端点不可用 */
+    builderSigningKey: string | undefined
+    /** builder 普通调用超时（毫秒） */
+    builderCallTimeoutMs: number
+    /** `build:lock` 的 TTL（秒） */
+    buildLockTtlSec: number
+    /** `build:job` 缓存视图 TTL（秒） */
+    buildJobCacheTtlSec: number
+    /** host 签名 API 的共享密钥（阶段 b 起启用；不得与 sandbox token 复用） */
+    hostSigningKey: string | undefined
     /** 会话→实例目录（`sandbox:owner:*`）的键前缀（P1-14 §三 5） */
     ownerKeyPrefix: string
     /** 目录键存活期（秒，跟容器；恒 > `idleTtlMin × 60`，schema 里守着） */
     ownerTtlSec: number
     /** 实例心跳续期间隔（秒；`0` = 关闭自动发现、退化为静态列表） */
     instanceHeartbeatSec: number
+    /** egress 策略周期下发的间隔（秒；P1-25b-5；`0` = 只在变更时下发） */
+    egressPushSec: number
+    /** 制品 GC 周期（秒；`0` = 关闭周期回收） */
+    artifactGcSec: number
+    /** `sandbox_runtimes` 的 `superseded` / `failed` 行保留天数 */
+    runtimeRetentionDays: number
     /** 单容器限额。`cpu` 是浮点（1.5 核），其余是整数 */
-    limits: { memMb: number; cpu: number; pids: number; workVolumeMb: number; tmpfsMb: number }
+    limits: { memMb: number; cpu: number; pids: number; tmpfsMb: number }
   }
   /** LLM 调用（P0-1-12；`backend/src/llm/client.ts` 是唯一消费方） */
   llm: {
@@ -1292,7 +1408,7 @@ export interface AppConfig {
    * 消费方 = `backend/src/workspace/`（工作区服务、watcher、reaper）。
    */
   workspace: {
-    /** 宿主 canonical 根目录（见 `WORKSPACE_ROOT`） */
+    /** 宿主 canonical 根目录（见 `WORKSPACE_ROOT`；host 模式下只作本机兜底 / 日志） */
     root: string
     /** 单文件上限（MB，见 `WORKSPACE_MAX_FILE_MB`） */
     maxFileMb: number
@@ -1534,12 +1650,11 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sandbox: {
       // ⚠️ 初值恒为 `true`：角色判据在 `sandbox/roleOverride.ts`，由进程入口改写（见该模块文件头）
       enabled: true,
+      releaseFile: vars.SANDBOX_RELEASE_FILE,
       idleTtlMin: vars.SANDBOX_IDLE_TTL_MIN,
       image: vars.SANDBOX_IMAGE,
       imageBase: vars.SANDBOX_IMAGE_BASE,
       runtimeRepo: vars.SANDBOX_RUNTIME_REPO,
-      runtimeBuildContext: vars.SANDBOX_RUNTIME_BUILD_CONTEXT ?? defaultRuntimeBuildContext(),
-      dockerBin: vars.SANDBOX_DOCKER_BIN,
       callbackPort: vars.SANDBOX_CALLBACK_PORT,
       tokenLen: vars.SANDBOX_TOKEN_LEN,
       proxyTimeoutSec: vars.SANDBOX_PROXY_TIMEOUT_SEC,
@@ -1551,16 +1666,32 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       queueTtlSec: vars.SANDBOX_QUEUE_TTL_SEC,
       reapIntervalSec: vars.SANDBOX_REAP_INTERVAL_SEC,
       createGraceSec: vars.SANDBOX_CREATE_GRACE_SEC,
-      instanceId: vars.SANDBOX_INSTANCE_ID,
       instanceAdvertiseAddr: vars.SANDBOX_INSTANCE_ADVERTISE_ADDR,
+      // 身份与注册键（设计稿 §四）：P1-25e-3 起 `controlPlaneId` 是网关唯一上游身份。
+      // `SANDBOX_INSTANCE_ID` 仅作向后兼容别名（见该变量的注释）。
+      controlPlaneId:
+        vars.CONTROL_PLANE_ID ??
+        vars.SANDBOX_INSTANCE_ID ??
+        defaultIdentityId({ hostname: hostname(), suffix: 'pid', pid: process.pid }),
+      sandboxHostId: vars.SANDBOX_HOST_ID,
+      builderId: vars.SANDBOX_BUILDER_ID,
+      builderUrl: vars.SANDBOX_BUILDER_URL,
+      builderTargets: parseSandboxBuilderTargets(vars.SANDBOX_BUILDER_TARGETS, vars.SANDBOX_BUILDER_ID, vars.SANDBOX_BUILDER_URL),
+      builderSigningKey: vars.SANDBOX_BUILDER_SIGNING_KEY,
+      builderCallTimeoutMs: vars.SANDBOX_BUILDER_CALL_TIMEOUT_MS,
+      buildLockTtlSec: vars.SANDBOX_BUILD_LOCK_TTL_SEC,
+      buildJobCacheTtlSec: vars.SANDBOX_BUILD_JOB_CACHE_TTL_SEC,
+      hostSigningKey: vars.SANDBOX_HOST_SIGNING_KEY,
       ownerKeyPrefix: vars.SANDBOX_OWNER_KEY_PREFIX,
       ownerTtlSec: vars.SANDBOX_OWNER_TTL_SEC,
       instanceHeartbeatSec: vars.SANDBOX_INSTANCE_HEARTBEAT_SEC,
+      egressPushSec: vars.SANDBOX_EGRESS_PUSH_SEC,
+      artifactGcSec: vars.SANDBOX_ARTIFACT_GC_SEC,
+      runtimeRetentionDays: vars.SANDBOX_RUNTIME_RETENTION_DAYS,
       limits: {
         memMb: vars.SANDBOX_MEM_LIMIT_MB,
         cpu: vars.SANDBOX_CPU_LIMIT,
         pids: vars.SANDBOX_PIDS_LIMIT,
-        workVolumeMb: vars.SANDBOX_WORK_VOLUME_MB,
         tmpfsMb: vars.SANDBOX_TMPFS_MB,
       },
     },
@@ -1720,13 +1851,12 @@ export function describeConfig(value: AppConfig): Record<string, unknown> {
     },
     concurrency: value.concurrency,
     sandbox: {
+      releaseFile: value.sandbox.releaseFile ?? null,
       idleTtlMin: value.sandbox.idleTtlMin,
       image: value.sandbox.image ?? null,
       imageBase: value.sandbox.imageBase ?? null,
       // 运行时镜像仓库名前缀（P1-17a）：不含凭据、原样打印
       runtimeRepo: value.sandbox.runtimeRepo,
-      runtimeBuildContext: value.sandbox.runtimeBuildContext ?? null,
-      dockerBin: value.sandbox.dockerBin,
       // egress 代理是**地址**，不脱敏（不含凭据）；未配置就如实报 null（P0-3-3 定案前它本来可以空着）
       egressProxyUrl: value.sandbox.egressProxyUrl ?? null,
       // 出网白名单是**策略**不是凭据，原样打印（运维要靠它看"这台到底放行了什么"）
@@ -1741,12 +1871,25 @@ export function describeConfig(value: AppConfig): Record<string, unknown> {
       queueTtlSec: value.sandbox.queueTtlSec,
       reapIntervalSec: value.sandbox.reapIntervalSec,
       createGraceSec: value.sandbox.createGraceSec,
-      // 多机（P1-14）：实例 id / 目录前缀不脱敏（不含凭据，运维要靠日志看"这台是哪台"）
-      instanceId: value.sandbox.instanceId,
+      // 多机（P1-14）：控制面 id / 回连地址不脱敏（不含凭据，运维要靠日志看"这台是哪台"）
       instanceAdvertiseAddr: value.sandbox.instanceAdvertiseAddr ?? null,
+      // 新身份（P1-25a-4）：id 不脱敏；**签名密钥只报"是否已设置"**（与 key/secret 同纪律）
+      controlPlaneId: value.sandbox.controlPlaneId,
+      sandboxHostId: value.sandbox.sandboxHostId,
+      builderId: value.sandbox.builderId ?? null,
+      builderUrl: value.sandbox.builderUrl ?? null,
+      builderTargets: value.sandbox.builderTargets.map((target) => `${target.builderId}@${target.builderUrl}`),
+      builderSigningKey: value.sandbox.builderSigningKey === undefined ? null : '已设置',
+      builderCallTimeoutMs: value.sandbox.builderCallTimeoutMs,
+      buildLockTtlSec: value.sandbox.buildLockTtlSec,
+      buildJobCacheTtlSec: value.sandbox.buildJobCacheTtlSec,
+      hostSigningKey: value.sandbox.hostSigningKey === undefined ? null : '已设置',
       ownerKeyPrefix: value.sandbox.ownerKeyPrefix,
       ownerTtlSec: value.sandbox.ownerTtlSec,
       instanceHeartbeatSec: value.sandbox.instanceHeartbeatSec,
+      egressPushSec: value.sandbox.egressPushSec,
+      artifactGcSec: value.sandbox.artifactGcSec,
+      runtimeRetentionDays: value.sandbox.runtimeRetentionDays,
       limits: value.sandbox.limits,
     },
     llm: value.llm,

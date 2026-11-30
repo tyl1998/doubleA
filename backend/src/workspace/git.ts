@@ -32,7 +32,6 @@ import type {
 
 import { config } from '../config.js'
 import { getPrisma } from '../infra/prisma.js'
-import { workspaceDirOf } from './paths.js'
 
 /** 一层子目录里**最多**看多少个目录（防异常宽的工作区把一次探测拖慢；正常远到不了） */
 const GIT_SCAN_MAX_DIRS = 200
@@ -179,7 +178,10 @@ export async function scanGitReposUnder(rootDir: string): Promise<WorkspaceGitRe
  * @returns 空数组 = 这个工作区没有 git（或工作区目录还不存在 —— 没派过活）。
  */
 export async function readWorkspaceGitRepos(conversationId: string): Promise<WorkspaceGitRepo[]> {
-  return scanGitReposUnder(workspaceDirOf(config.workspace.root, conversationId))
+  // ★ v2 的字节在 host 本机，控制面盘上没有这个目录（扫了只会得到空数组）。
+  //   分支展示是可选的"锦上添花"（同一文件头纪律：读不到就当没有，绝不报错）。
+  void conversationId
+  return []
 }
 
 /**

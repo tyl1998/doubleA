@@ -1,0 +1,18 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"],
+    // ⚠️ 同 backend/tsconfig.json：根 tsconfig.base.json 把 `@doubulea/shared` 指到 shared/src，
+    // 那个文件会进入本包编译程序；rootDir 收回 ./src 会报 TS6059。
+    // ⇒ rootDir = monorepo 根，产物落 dist/sandbox-host/src/**（见 package.json 的 start）。
+    //
+    // ⚠️ src 里**只有 `import` / `import type`**：`verbatimModuleSyntax` 下写成
+    // `import { type X }` 会被 tsc 直接拒绝（TS1484），`pnpm -r typecheck` 当场红。
+    "rootDir": "../",
+    "outDir": "./dist",
+    "tsBuildInfoFile": "./dist/.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}

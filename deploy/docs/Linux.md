@@ -86,13 +86,9 @@ IMAGE_SOURCE=build
 
 ## 只跑对话（不跑沙箱）
 
-不需要 Docker socket 权限，最省事：
-
-```ini
-DOUBULEA_NODE_ROLE=chatbot
-```
-
-要跑 Code 模式 / taskAgent 时用默认的 `taskAgent`，并确认：
+P1-25e-3 起 `DOUBULEA_NODE_ROLE=chatbot` **已删除**（不再有"只做对话"的本地执行面档位）。
+v2 的"只做控制面"请按 `deploy/docs/分角色部署.md` 起 backend 并设 `SANDBOX_EXECUTION=host`
+（容器交给 sandbox-host）。若仍走本页的 v1 单机形态，则 node 需要 docker.sock 权限，并确认：
 
 ```bash
 # socket 权限：一般留空让脚本自动探测；异常时手动指定容器视角的 gid
@@ -145,3 +141,13 @@ bash scripts/up.sh --force      # 换了镜像后重建容器
 | `port is already allocated` | 改 `BACKEND_PORT` / `GATEWAY_PORT` / `FRONTEND_PORT`，别停别人的容器 |
 | 实例自检 `docker` 红 | 清空 `DOCKER_SOCKET_GID` 让脚本自动探测 |
 | 迁移失败 | 看 `deploy/.generated/migrate.log` |
+
+## v2 五角色 / 滚动发布
+
+执行面拆分后（`sandbox-host` / `sandbox-builder`），首次起角色用
+`bash scripts/up.sh --role <role>`，日常换版本用
+`bash scripts/rollout.sh --role <role> --manifest release.json`。完整前置条件、验收与回滚见
+`docs/rollout.md`。
+
+v1 节点（旧 backend 仍持有 `docker.sock` / `WORKSPACE_ROOT`）**不能直接 rollout host**：
+先按 `docs/迁移-v1到v2.md` 跑一次性迁移（卷拷贝 → 备份 → 摘流 → 停旧 backend → 起 host）。

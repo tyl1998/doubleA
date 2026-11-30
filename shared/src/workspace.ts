@@ -125,6 +125,71 @@ export function isWorkspaceHiddenPath(path: string): boolean {
   return path.split('/').some((segment) => segment.startsWith('.') && segment !== '.')
 }
 
+/** 原子写的临时文件名前缀（列举 / 配额 / zip 一律排除；host 与 backend 共用一份） */
+export const WORKSPACE_TMP_PREFIX = '.workspace-tmp-'
+
+/** 历史字节存储目录（`{WORKSPACE_ROOT}/.blobs/{conversationId}/…`；**不在会话工作区内**） */
+export const WORKSPACE_BLOB_DIR = '.blobs'
+
+/** 冷备对象键的顶层前缀（与产物键 `artifacts/…` 并列；P1-25d-2 起 host 与 backend 共用） */
+export const WORKSPACE_COLD_ROOT = 'workspaces'
+
+/**
+ * 一个会话的冷备对象前缀（`workspaces/{conversationId}/blobs/`）。
+ *
+ * ⚠️ **尾随 `/`** 是刻意的：`listObjectsV2(prefix)` 是**字符串前缀**匹配 —— 少了它，
+ * `ws-1` 会把 `ws-10/...` 也列进来（跨会话误删）。
+ */
+export function workspaceColdPrefix(conversationId: string): string {
+  return `${WORKSPACE_COLD_ROOT}/${conversationId}/blobs/`
+}
+
+/** 某个内容 hash 的冷备对象键（内容寻址；`workspaceColdPrefix` + sha256） */
+export function workspaceColdKey(conversationId: string, hash: string): string {
+  return `${workspaceColdPrefix(conversationId)}${hash}`
+}
+
+/**
+ * 依赖 / 构建产物目录名（**显式名单、一处定义**）。
+ *
+ * 匹配口径 = **路径里任一段**命中名单即算（含嵌套：monorepo 的子包 `pkg/node_modules` 同罪）。
+ * 口径与理由见 `docs/子方案/Code模式工作区.md` §五之二 3：依赖目录不进文件树 / 配额 / 冷备 / 产物。
+ */
+export const WORKSPACE_DEPENDENCY_DIRS: readonly string[] = [
+  'node_modules',
+  'bower_components',
+  'venv',
+  '.venv',
+  '.tox',
+  '.nox',
+  '.gradle',
+  '.cargo',
+  '__pycache__',
+  '.mypy_cache',
+  '.pytest_cache',
+  '.ruff_cache',
+  '.cache',
+  '.parcel-cache',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'target',
+  'dist',
+  '.output',
+]
+
+const WORKSPACE_DEPENDENCY_DIR_SET: ReadonlySet<string> = new Set(WORKSPACE_DEPENDENCY_DIRS)
+
+/** 一个**工作区相对路径**是不是落在依赖目录里（**唯一判据**，host 与 backend 共用） */
+export function isWorkspaceDependencyPath(relative: string): boolean {
+  return relative.split('/').some((segment) => WORKSPACE_DEPENDENCY_DIR_SET.has(segment))
+}
+
+/** 一个**目录名**是不是依赖目录（walk 用它决定"要不要下钻"） */
+export function isWorkspaceDependencyDirName(name: string): boolean {
+  return WORKSPACE_DEPENDENCY_DIR_SET.has(name)
+}
+
 /**
  * 这段路径是不是 **git 自己的内部文件**（`<repo>/.git/…`，或 `--separate-git-dir` 那种 `.git`
  * 文件本身）—— **纯函数**，前后端共用一处判据。
@@ -907,4 +972,111 @@ export function isWorkspaceTextMime(mime: string | null | undefined): boolean {
   const base = mime.trim().toLowerCase().split(';')[0]?.trim() ?? ''
   if (base === '') return false
   return base.startsWith('text/') || WORKSPACE_EDITABLE_NON_TEXT_MIMES.has(base)
+}
+
+// ═════════════════════════════ 二进制嗅探（host / backend 共用） ═════════════════════════════
+
+/** 二进制嗅探的采样上限（字节）—— 只读文件头部这一小段（`head -c` 同款手法） */
+export const WORKSPACE_BINARY_SAMPLE_BYTES = 8192
+
+/**
+ * 内容"看起来是二进制"吗（**唯一判据**，读路径与写路径共用）。
+ *
+ * 口径 = **采样窗口内出现 NUL（`0x00`）**（git 的 `buffer_contains_NUL` 同款启发式）；
+ * 带 UTF-16 BOM 的文本先认 BOM（否则每两个字节一个 NUL 会被误判）。
+ * 详见 `docs/子方案/Code模式工作区.md` §九。
+ */
+export function looksBinaryWorkspaceContent(data: Uint8Array): boolean {
+  if (data.byteLength >= 2) {
+    const [b0, b1] = [data[0], data[1]]
+    if ((b0 === 0xff && b1 === 0xfe) || (b0 === 0xfe && b1 === 0xff)) return false
+  }
+  const end = Math.min(data.byteLength, WORKSPACE_BINARY_SAMPLE_BYTES)
+  for (let index = 0; index < end; index += 1) {
+    if (data[index] === 0) return true
+  }
+  return false
+}
+
+// ═════════════════════════════ 编辑（CAS 的纯替换部分） ═════════════════════════════
+
+/** 一处替换（与 pin `0.87.1` 内置 `edit#edits[]` 同形） */
+export interface WorkspaceEdit {
+  oldText: string
+  newText: string
+}
+
+export type ApplyWorkspaceEditResult = { ok: true; text: string } | { ok: false; reason: string }
+
+/**
+ * 把 `content` 里的 `edits[]` **一次性**替换（P1-9 · R8；host 与 backend 共用）。
+ *
+ * 每一处 `oldText` 都对着**原文件**匹配（不是增量），必须唯一出现、且两两不重叠。
+ * 任一处不满足 ⇒ 整次拒绝（不做"改了一半"）。
+ */
+export function applyWorkspaceEdits(content: string, edits: readonly WorkspaceEdit[]): ApplyWorkspaceEditResult {
+  if (edits.length === 0) {
+    return { ok: false, reason: 'edits 不能为空（至少给出一处替换）' }
+  }
+
+  const spans: { start: number; end: number; newText: string }[] = []
+  for (const [index, edit] of edits.entries()) {
+    const at = `第 ${index + 1} 处`
+    if (edit.oldText === '') {
+      return { ok: false, reason: `${at} oldText 不能为空（空串会匹配到任意位置）` }
+    }
+    if (edit.oldText === edit.newText) {
+      return { ok: false, reason: `${at} oldText 与 newText 相同，无需修改` }
+    }
+    const first = content.indexOf(edit.oldText)
+    if (first === -1) {
+      return { ok: false, reason: `${at} 在当前文件里找不到 oldText（可能已被修改，请重新读取后再编辑）` }
+    }
+    if (content.indexOf(edit.oldText, first + 1) !== -1) {
+      return { ok: false, reason: `${at} oldText 匹配到多处，请提供更具体的上下文` }
+    }
+    spans.push({ start: first, end: first + edit.oldText.length, newText: edit.newText })
+  }
+
+  const ordered = [...spans].sort((a, b) => a.start - b.start)
+  for (let i = 1; i < ordered.length; i += 1) {
+    const previous = ordered[i - 1]
+    const current = ordered[i]
+    if (previous !== undefined && current !== undefined && current.start < previous.end) {
+      return { ok: false, reason: '多处替换的目标区域重叠，请合并成一处编辑' }
+    }
+  }
+
+  let text = content
+  for (const span of [...ordered].reverse()) {
+    text = text.slice(0, span.start) + span.newText + text.slice(span.end)
+  }
+  return { ok: true, text }
+}
+
+/** 旧单处形态（保留给兼容路径与既有自证）；`replaceAll=true` 才允许多处 */
+export function applyWorkspaceEdit(
+  content: string,
+  oldString: string,
+  newString: string,
+  replaceAll = false,
+): ApplyWorkspaceEditResult {
+  if (oldString === '') {
+    return { ok: false, reason: 'oldString 不能为空（空串会匹配到任意位置）' }
+  }
+  if (oldString === newString) {
+    return { ok: false, reason: 'oldString 与 newString 相同，无需修改' }
+  }
+
+  const occurrences = content.split(oldString).length - 1
+  if (occurrences === 0) {
+    return { ok: false, reason: '在当前文件里找不到 oldString（可能已被修改，请重新读取后再编辑）' }
+  }
+  if (occurrences > 1 && !replaceAll) {
+    return {
+      ok: false,
+      reason: `oldString 匹配到 ${occurrences} 处，请提供更具体的上下文（或显式要求全部替换）`,
+    }
+  }
+  return { ok: true, text: replaceAll ? content.split(oldString).join(newString) : content.replace(oldString, newString) }
 }

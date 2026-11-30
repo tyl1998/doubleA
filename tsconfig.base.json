@@ -42,6 +42,11 @@
     // 注意：本 paths 只影响类型解析；**各包的 rootDir 会因此报 TS6059**，
     //       故 backend/tsconfig.json 必须同时设 `"rootDir": "../"`（让 shared/src 落在 rootDir 内），
     //       frontend 本就是 noEmit 纯类型检查，无需 rootDir。
+    //       sandbox-host（P1-25b-2）/ sandbox-builder（P1-25c-1）同 backend：rootDir = "../"，
+//       产物落 dist/sandbox-{host,builder}/src/**。
+    //
+    // ⚠️ 不要为某个包指到 `dist`：那会让"改了 shared 但没 build"变成**类型悄悄落后**（P1-25b-2
+    //    的 host 在测试里用 tsx 跑源码、在镜像里跑 build 后的 dist，两种模式必须读到同一份契约）。
     "paths": {
       "@doubulea/shared": ["./shared/src/index.ts"],
       "@doubulea/shared/*": ["./shared/src/*.ts"]

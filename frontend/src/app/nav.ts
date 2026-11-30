@@ -18,7 +18,7 @@ import type { MessageKey, UserRole } from '@doubulea/shared'
 
 import {
   ADMIN_EGRESS_PATH,
-  ADMIN_SANDBOX_INSTANCES_PATH,
+  ADMIN_SANDBOX_HOSTS_PATH,
   AGENTS_PATH,
   HOME_PATH,
   SKILLS_PATH,
@@ -101,7 +101,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // 出网策略（egress 黑白名单；平台级，仅 ADMIN）—— 排在模型池之后
   { code: 'EG', labelKey: 'nav.egress', path: ADMIN_EGRESS_PATH, serial: 'S-07d · 出网', adminOnly: true },
   // 沙箱实例（P1-14 · R5；实例在线注册表只读视图，平台级运维事实，仅 ADMIN）
-  { code: 'SI', labelKey: 'nav.sandboxInstances', path: ADMIN_SANDBOX_INSTANCES_PATH, serial: 'S-07e · 沙箱实例', adminOnly: true },
+  // 沙箱 host（P1-25b-7：v2 执行面注册表 / 制品 / 侧车 / 摘流 / 补拉；仅 ADMIN）
+  { code: 'SH', labelKey: 'nav.sandboxHosts', path: ADMIN_SANDBOX_HOSTS_PATH, serial: 'S-07f · 沙箱 host', adminOnly: true },
 ] as const
 
 /**

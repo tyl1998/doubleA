@@ -77,7 +77,8 @@ $InstanceIp    = Cfg 'INSTANCE_IP' '127.0.0.1'
 $BackendPort   = Cfg 'BACKEND_PORT' '13000'
 $GatewayPort   = Cfg 'GATEWAY_PORT' '13100'
 $FrontendPort  = Cfg 'FRONTEND_PORT' '8080'
-$NodeRole      = Cfg 'DOUBULEA_NODE_ROLE' 'taskAgent'
+# P1-25e-3：chatbot / taskAgent 档位已删除；legacy 脚本恒按沙箱宿主处理。
+$NodeRole      = 'taskAgent'
 $MasterKey     = Cfg 'CREDENTIAL_MASTER_KEY' ''
 $PgPassword    = Cfg 'POSTGRES_PASSWORD' ''
 $S3Secret      = Cfg 'S3_SECRET' ''
@@ -98,6 +99,45 @@ $ImgBackend  = "${prefix}doubulea-backend:$ImageTag"
 $ImgGateway  = "${prefix}doubulea-gateway:$ImageTag"
 $ImgFrontend = "${prefix}doubulea-frontend:$ImageTag"
 $ImgPostgres = "${prefix}doubulea/postgres:pg16-vector-bigm"
+
+# ---- release.json (P1-25b-8) ----------------------------------------
+# Sidecars (relay / docker-cli) are started by repo@digest from release.json;
+# egress is managed by sandbox-host (this template must not create it).
+$ReleaseFile = if ($env:SANDBOX_RELEASE_FILE) { $env:SANDBOX_RELEASE_FILE } else { Join-Path $DeployDir 'release.json' }
+$Release = $null
+if (Test-Path $ReleaseFile) {
+    try { $Release = Get-Content -Raw -Path $ReleaseFile -Encoding UTF8 | ConvertFrom-Json }
+    catch { Fail "release.json is not valid JSON: $ReleaseFile" }
+}
+function Release-SidecarRef($kind) {
+    if ($null -eq $Release) { return $null }
+    $repos = $Release.build.repos
+    $infra = $Release.infra
+    if ($null -eq $repos -or $null -eq $infra) { Fail "release.json missing build.repos or infra (P1-25b-8): $ReleaseFile" }
+    $repo = $repos.("infra." + $kind)
+    $digest = $infra.$kind
+    if (-not $repo -or -not $digest) { Fail "release.json missing build.repos['infra.$kind'] or infra.$kind (P1-25b-8): $ReleaseFile" }
+    return "$repo@$digest"
+}
+
+# P1-25e-1: platform roles also read release.json (repo@digest). Windows only supports the
+# three platform roles; sandbox-host / sandbox-builder are Linux/macOS only (see docs/Windows.md).
+function Release-PlatformRef($key) {
+    if ($null -eq $Release) { return $null }
+    $repos = $Release.build.repos
+    $platform = $Release.platform
+    if ($null -eq $repos -or $null -eq $platform) { Fail "release.json missing build.repos or platform (P1-25e-1): $ReleaseFile" }
+    $repo = $repos.$key
+    $digest = $platform.$key
+    if (-not $repo -or -not $digest) { Fail "release.json missing build.repos.$key or platform.$key (P1-25e-1): $ReleaseFile" }
+    return "$repo@$digest"
+}
+if ($null -ne $Release) {
+    $ImgBackend = Release-PlatformRef 'backend'
+    $ImgGateway = Release-PlatformRef 'gateway'
+    $ImgFrontend = Release-PlatformRef 'frontend'
+    Write-Info "release.json: backend/gateway/frontend use repo@digest"
+}
 
 # ---- validate --------------------------------------------------------
 $problems = @()
@@ -136,10 +176,19 @@ Write-Info "deps: PG ${pgHost}:${pgPortV}  Redis ${redisHost}:${redisPortV}  S3 
 function Running($name) { (& docker inspect -f '{{.State.Running}}' $name 2>$null) -eq 'true' }
 function Exists($name)  { & docker inspect $name *> $null; return ($LASTEXITCODE -eq 0) }
 function Drop($name)    { if (Exists $name) { & docker rm -f $name *> $null } }
+function Container-Image($name) { (& docker inspect -f '{{.Config.Image}}' $name 2>$null) }
 
 function Ensure-Image($image) {
     & docker image inspect $image *> $null
     if ($LASTEXITCODE -eq 0) { Write-Ok $image; return }
+    # repo@sha256:... can only come from release.json; always pull by digest.
+    if ($image -match '@sha256:') {
+        Write-Info "pulling $image (release digest)"
+        & docker pull $image *> $null
+        if ($LASTEXITCODE -ne 0) { Fail "cannot pull $image (registry / docker login / offline bundle?)" }
+        Write-Ok "$image pulled (digest)"
+        return
+    }
     switch ($ImageSource) {
         'registry' {
             Write-Info "pulling $image"
@@ -295,12 +344,9 @@ if (-not ((Running 'doubulea-backend') -and -not $Force)) {
         -e "SANDBOX_INSTANCE_ID=$InstanceId" `
         -e "SANDBOX_INSTANCE_ADVERTISE_ADDR=${InstanceIp}:${BackendPort}" `
         -e "BACKEND_PORT=$BackendPort" -e "WORKSPACE_ROOT=$workspace" `
-        -e DOUBULEA_SANDBOX_ROLE=backend -e "DOUBULEA_NODE_ROLE=$NodeRole" `
+        -e DOUBULEA_SANDBOX_ROLE=backend `
         -e 'DOUBULEA_HOST_PLATFORM=win32' `
         -e 'DOCKER_HOST=tcp://host.docker.internal:2375' `
-        -e 'SANDBOX_DOCKER_BIN=/opt/doubulea-docker-bin/docker' `
-        -e 'PATH=/opt/doubulea-docker-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' `
-        -e 'SANDBOX_RUNTIME_BUILD_CONTEXT=/app/infra/sandbox/runtime' `
         -e 'SANDBOX_EGRESS_PROXY_URL=http://doubulea-egress:3128' -e 'SANDBOX_EGRESS_ALLOW_HOSTS=*' `
         -e 'SANDBOX_LISTEN_HOST=0.0.0.0' -e 'SANDBOX_BACKEND_URL=http://doubulea-sandbox-relay:13001' `
         -e 'EGRESS_IMAGE=node:22-bookworm-slim' -e 'RELAY_IMAGE=node:22-bookworm-slim' -e 'DOCKER_CLI_IMAGE=docker:27-cli' `
@@ -318,9 +364,27 @@ if ($NodeRole -eq 'taskAgent') {
     Write-Step 'Sandbox (sidecar / egress / relay)'
     foreach ($v in @('doubulea-docker-bin', 'doubulea-docker-buildx', 'doubulea-node-infra', 'doubulea-egress-policy')) {
         & docker volume create $v *> $null
-        & docker run --rm --entrypoint sh -v "${v}:/vol" $ImgBackend -c 'chmod 0777 /vol' *> $null
+        & docker run --rm --user 0 --entrypoint sh -v "${v}:/vol" $ImgBackend -c 'chmod 0777 /vol' *> $null
     }
-    if (-not (Running 'doubulea-docker-cli')) {
+    $egressRef = Release-SidecarRef 'egress'
+    $relayRef = Release-SidecarRef 'relay'
+    $dockerCliRef = Release-SidecarRef 'dockerCli'
+    if ($null -eq $Release) { Write-Info 'no release.json - using v1 sidecars (node + mounted scripts)' }
+
+    if ($null -ne $dockerCliRef) {
+        if ((Running 'doubulea-docker-cli') -and ((Container-Image 'doubulea-docker-cli') -eq $dockerCliRef) -and -not $Force) {
+            Write-Ok 'docker-cli sidecar already running (digest match)'
+        } else {
+            Drop 'doubulea-docker-cli'
+            Ensure-Image $dockerCliRef
+            & docker run -d --name doubulea-docker-cli --restart unless-stopped --network none `
+                -v doubulea-docker-bin:/opt/bin -v doubulea-docker-buildx:/opt/plugins `
+                --entrypoint /bin/sh $dockerCliRef -lc 'mkdir -p /opt/bin /opt/plugins && cp /usr/local/bin/docker /opt/bin/docker && chmod 0755 /opt/bin/docker && if [ -f /usr/local/libexec/docker/cli-plugins/docker-buildx ]; then cp /usr/local/libexec/docker/cli-plugins/docker-buildx /opt/plugins/docker-buildx && chmod 0755 /opt/plugins/docker-buildx; fi && exec sleep infinity' *> $null
+            if ($LASTEXITCODE -ne 0) { Fail 'docker-cli sidecar failed to start' }
+            Wait-Up 'doubulea-docker-cli' 60
+            Write-Ok 'docker-cli sidecar started (release digest)'
+        }
+    } elseif (-not (Running 'doubulea-docker-cli')) {
         Drop 'doubulea-docker-cli'
         & docker run -d --name doubulea-docker-cli --restart unless-stopped --network none `
             -v doubulea-docker-bin:/opt/bin -v doubulea-docker-buildx:/opt/plugins `
@@ -338,7 +402,9 @@ if ($NodeRole -eq 'taskAgent') {
     }
     if (-not $netOk) { Fail 'network doubulea-sandbox not found (did the backend start? docker logs doubulea-backend)' }
 
-    if (-not (Running 'doubulea-egress')) {
+    if ($null -ne $egressRef) {
+        Write-Ok "egress managed by sandbox-host ($egressRef)"
+    } elseif (-not (Running 'doubulea-egress')) {
         Drop 'doubulea-egress'
         & docker run -d --name doubulea-egress --restart unless-stopped --network doubulea-sandbox `
             -v "${DockerDir}\egress-proxy.mjs:/app/egress-proxy.mjs:ro" `
@@ -349,12 +415,28 @@ if ($NodeRole -eq 'taskAgent') {
         Write-Ok 'egress started (3128)'
     } else { Write-Ok 'egress already running'; & docker network connect doubulea-sandbox doubulea-egress *> $null }
 
-    if (-not (Running 'doubulea-sandbox-relay')) {
+    if ($null -ne $relayRef) {
+        if ((Running 'doubulea-sandbox-relay') -and ((Container-Image 'doubulea-sandbox-relay') -eq $relayRef) -and -not $Force) {
+            Write-Ok 'sandbox-relay already running (digest match)'
+            & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null
+        } else {
+            Drop 'doubulea-sandbox-relay'
+            Ensure-Image $relayRef
+            & docker run -d --name doubulea-sandbox-relay --restart unless-stopped `
+                --network bridge --add-host host.docker.internal:host-gateway `
+                -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$CallbackPort" `
+                $relayRef *> $null
+            if ($LASTEXITCODE -ne 0) { Fail 'relay failed to start' }
+            & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null
+            Wait-Up 'doubulea-sandbox-relay' 60
+            Write-Ok 'sandbox-relay started (release digest)'
+        }
+    } elseif (-not (Running 'doubulea-sandbox-relay')) {
         Drop 'doubulea-sandbox-relay'
         & docker run -d --name doubulea-sandbox-relay --restart unless-stopped `
             --network bridge --add-host host.docker.internal:host-gateway `
             -v "${DockerDir}\sandbox-relay.mjs:/app/sandbox-relay.mjs:ro" `
-            -e "RELAY_TARGET=host.docker.internal:${CallbackPort}" `
+            -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$CallbackPort" `
             --entrypoint node node:22-bookworm-slim /app/sandbox-relay.mjs *> $null
         if ($LASTEXITCODE -ne 0) { Fail 'relay failed to start' }
         & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null
@@ -362,7 +444,7 @@ if ($NodeRole -eq 'taskAgent') {
     } else { Write-Ok 'sandbox-relay already running'; & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null }
 } else {
     Write-Step 'Sandbox'
-    Write-Info "DOUBULEA_NODE_ROLE=$NodeRole - no sandbox, skipping sidecars"
+    Write-Info "Non-sandbox-host - skipping sidecar setup"
 }
 
 # ---- gateway + frontend ----------------------------------------------

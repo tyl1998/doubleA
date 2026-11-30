@@ -36,28 +36,25 @@ Without confirmation, do not: install new dependencies or global CLIs, add tempo
 - Do not proactively run full regressions / end-to-end tests (user decision: manual E2E).
 - Commit only when the user explicitly asks.
 
-## Sandbox layer version bump = `versions.mjs` + `infra/.env` in the same batch
+## Sandbox artifacts change = re-run `release:build` and swap `release.json`
 
-`infra/sandbox/versions.mjs` is the source of truth for the sandbox layer tags, but the running
-stack reads `SANDBOX_IMAGE` / `SANDBOX_IMAGE_BASE` from `infra/.env` **at startup**. Bumping
-`BASE_LAYER_VERSION` / `TOOLKIT_LAYER_VERSION` (or a runtime layer) is **not complete** until the
-pinned tags are updated too:
+v2 no longer runs layer images by tag: the control plane reads digests from `release.json`
+(`deploy/release.json` or `SANDBOX_RELEASE_FILE`), and `sandbox-host` pulls those digests. The v1
+`pnpm sandbox:build` / `SANDBOX_IMAGE` path and `infra/sandbox/toolkit/` were removed in P1-25e-4.
 
-1. Rebuild: `pnpm sandbox:build` (`--toolkit-only` when only toolkit changed; rebuild the
-   `--runtime` variants when their layer changed — old `*-v<n>` images are never auto-rebuilt).
-2. Update `infra/.env` to the two refs the build prints: `SANDBOX_IMAGE_BASE=...` and
-   `SANDBOX_IMAGE=...`. This file is gitignored, so it never shows up in `git diff` — check it
-   explicitly after every bump.
-3. Restart the backend afterwards; env is a startup snapshot, so until then it keeps using the old tag.
-4. Sweep remaining pins of the old tag (`rg 'sandbox-(base|toolkit):<old>'`): the image table in
-   `docs/README-工程手册.md`, `deploy/env/deploy.env.example`, and the fallback defaults in
-   `deploy/scripts/_lib.sh` / `deploy/scripts/up.sh`.
+When `base` / `toolbox` / `agent` / a `runtime` / `sandbox-host` / `sandbox-builder` changes:
 
-Why this is mandatory: one-click init compares the `SANDBOX_IMAGE` tag with `versions.mjs`. On
-mismatch it prepares the expected image but still marks the `toolkitImage` step and the whole job
-`failed` — the drift branch in `backend/src/sandbox/nodeBootstrap.ts` always returns `ok:false`,
-because preparation alone does not make the configured (old) image ready. A successful build
-therefore looks like a failed init until env + restart are done.
+1. Re-run `pnpm release:build` (optionally `--dry-run` first); it rebuilds only artifacts whose
+   `inputsHash` changed and writes new digests into `release.json`.
+2. Sign / distribute the new `release.json` as the deployment expects, then roll the affected
+   roles with `deploy/scripts/rollout.sh` (or `up.sh --role ...` on a fresh node).
+3. `sandbox-host` pulls the new `{repo}@{digest}` before reporting `ready=true`; the control plane
+   only schedules hosts whose heartbeat matches the requested runtime digest.
+4. Sweep stale references only if the artifact repo/tag policy changed — digests in `release.json`
+   are authoritative, not tags in docs.
+
+`infra/sandbox/versions.mjs` now only supplies build inputs (base/toolbox/agent versions, runtime
+matrix, sidecar refs). Changing it still requires a `release:build`; there is no `.env` tag to sync.
 
 ## i18n — every new string is a key, never a literal (P1-23)
 

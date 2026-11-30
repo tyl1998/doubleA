@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# ⚠️ P1-25e-4：**仅本地开发用（v1-only 便利件，不是 v2 部署路径）**。生产/预发的 egress 代理 由 sandbox-host 角色按 release.json 的侧车 digest 起停；
+#    控制面镜像已不再携带本脚本，nodeBootstrap 也已删除 —— 这里只是给 `pnpm dev` 手工补环境。
 # =====================================================================
 # egress-up.sh — 起一个「两条腿」的 egress 正向代理容器，供沙箱出公网
 #
@@ -33,6 +35,7 @@
 #   bash infra/scripts/egress-up.sh --daemon             # ★★ 同 --watch，但**常驻后台**（pid → .pids/egress-watch.pid，
 #                                                        #     日志 → .dev-logs/egress.log；egress-down.sh 一并收掉）
 #   bash infra/scripts/egress-up.sh --port 3128 --name doubulea-egress --image node:22-bookworm-slim
+#   bash infra/scripts/egress-up.sh --host               # ★ P1-25b-5：v2 形态（策略由 host 下发，本脚本不读库）
 #
 # 【出网策略（黑白名单）】代理挂载一个**策略文件**（`${TMPDIR:-/tmp}/doubulea-egress-allow/policy.json`），
 #   代理进程每 5s 轮询该文件、内容变了就热更新 —— 平台改策略 / 库里增删 provider **不需要重启代理**。
@@ -49,6 +52,16 @@
 #   目的：上游"回了响应头、正文长时间没数据"（实测出现过静默 356s）时把隧道掐掉，让容器里的引擎
 #   收到流错误、走它自己的 `auto_retry`（只重发这一次 provider 请求，不重跑整轮工具）。
 #   非模型目标（registry / git）不受影响 —— npm/pytest 本来就可能长时间静默。
+#
+# 【v2（P1-25b-5）：`--host` 模式 —— 只起代理，不读库】
+#   v2 里 egress 策略由**控制面下发**：`sandbox/sandbox-host` 收到 `POST /host/egress/policy` 后原子写
+#   `{policy.json}`，代理 5s 热重载（同一份挂载）。⇒ `--host` 模式下：
+#     · **不**用 `docker exec pg psql` 读 `egress_policy` / `model_providers`（那是 v1 的唯一来源）；
+#     · **不**起 `--watch` 周期读库；
+#     · 仍会写入一份**初始策略**（`--allow/--deny` / `infra/.env` 的兜底通道；都没有 ⇒ 全拒，
+#       等 host 的第一份策略落地 —— 设计稿 §3.3「拿到策略前 egress 默认全拒」）。
+#   策略文件路径要与 host 的 `SANDBOX_HOST_EGRESS_POLICY_DIR`（缺省 `{STATE_ROOT}/egress`）**同一份**：
+#   用 `--policy-file` 显式指定，或由部署把两边挂到同一个卷。
 #
 # 停止：bash infra/scripts/egress-down.sh
 # =====================================================================
@@ -96,8 +109,7 @@ else
   POLICY_VOLUME=""
   ALLOW_DIR_HOST="${EGRESS_ALLOW_DIR:-/tmp/doubulea-egress-allow}"
 fi
-POLICY_FILE_HOST="$ALLOW_DIR_HOST/policy.json"
-POLICY_FILE_CONTAINER=/egress-allow/policy.json
+# ⚠️ 实际的策略文件落点在上面（`--policy-file` 可能改写）——这里不再重复赋值。
 
 # 常驻（--daemon）的 pid / 日志（与 dev-run.sh 同一套目录，gitignore 里已放行）
 LOG_DIR="$REPO_ROOT/.dev-logs"
@@ -107,6 +119,8 @@ WATCH_PID_FILE="$PID_DIR/egress-watch.pid"
 
 ALLOW_ALL=0
 FORCE_ALLOW_ALL=0
+HOST_MODE=0
+POLICY_FILE_OVERRIDE=""
 WRITE_ENV=0
 NO_AUTO=0
 WATCH=0
@@ -126,15 +140,28 @@ while [ $# -gt 0 ]; do
     --allow-all) FORCE_ALLOW_ALL=1 ;;
     --no-auto)   NO_AUTO=1 ;;
     --write-env) WRITE_ENV=1 ;;
+    --host)      HOST_MODE=1 ;;   # v2：策略由 host 下发，本脚本不读库
+    --policy-file) shift; POLICY_FILE_OVERRIDE="${1:-}" ;;
     --watch)     WATCH=1 ;;
     --daemon)    DAEMON=1; WATCH=1 ;;
     --watch-interval) shift; WATCH_INTERVAL_SEC="${1:-30}" ;;
     --)          : ;;   # `pnpm egress:up -- --write-env` 会把孤立 -- 传进来
-    -h|--help)   sed -n '2,54p' "$0"; exit 0 ;;
+    -h|--help)   sed -n '2,65p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
   shift
 done
+
+# ★ P1-25b-5：`--policy-file` = **同一个策略文件**（v2 里由 host 写、代理只读挂载）。
+#   给出它时：策略文件落点改到该路径，代理改为挂**该文件所在的目录**（宿主侧与 host 写的是同一份；
+#   必须挂目录而不是文件：host 用 `rename` 原子替换，挂单文件会让容器一直读旧 inode）。
+POLICY_FILE_CONTAINER=/egress-allow/policy.json
+if [ -n "$POLICY_FILE_OVERRIDE" ]; then
+  ALLOW_DIR_HOST="$(cd "$(dirname "$POLICY_FILE_OVERRIDE")" 2>/dev/null && pwd || dirname "$POLICY_FILE_OVERRIDE")"
+  POLICY_FILE_HOST="$ALLOW_DIR_HOST/$(basename "$POLICY_FILE_OVERRIDE")"
+else
+  POLICY_FILE_HOST="$ALLOW_DIR_HOST/policy.json"
+fi
 
 C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_C=$'\033[36m'; C_D=$'\033[90m'; C_X=$'\033[0m'
 step() { printf '\n%s=== %s ===%s\n' "$C_C" "$1" "$C_X"; }
@@ -218,8 +245,10 @@ add_model() {
 SKIPPED_LOOPBACK=()
 
 # 从库里取 enabled 的 model_providers 主机名（候选白名单成员，见 compute_policy ⑤）
+# ★ P1-25b-5：`--host`（v2）模式下**不读库** —— 策略由控制面下发，host 写策略文件。
 db_model_hosts() {
   [ "$NO_AUTO" -eq 1 ] && return 0
+  [ "$HOST_MODE" -eq 1 ] && return 0
   local PG_USER PG_DB urls h
   PG_USER="$(env_value POSTGRES_USER)"; [ -n "$PG_USER" ] || PG_USER=doubulea
   PG_DB="$(env_value POSTGRES_DB)";     [ -n "$PG_DB" ]   || PG_DB=doubulea
@@ -249,6 +278,7 @@ db_model_hosts() {
 # ★ P1-16a：一并取 `scope`（`ALL`/`NONE`/`REGISTRY`），写进全局 `SCOPE`。
 db_policy_hosts() {
   [ "$NO_AUTO" -eq 1 ] && return 0
+  [ "$HOST_MODE" -eq 1 ] && return 0
   local PG_USER PG_DB row rest allow_csv deny_csv scope item
   PG_USER="$(env_value POSTGRES_USER)"; [ -n "$PG_USER" ] || PG_USER=doubulea
   PG_DB="$(env_value POSTGRES_DB)";     [ -n "$PG_DB" ]   || PG_DB=doubulea
@@ -378,6 +408,14 @@ compute_policy() {
   if [ "$ALLOW_ALL" -ne 1 ] && [ "${#ALLOW[@]}" -eq 0 ]; then
     DENY=('*')
   fi
+  # ★ P1-25b-5（--host）：v2 的**初始**策略。没有 --allow/--deny 也没有 env 兜底 ⇒ **全拒**，
+  #   等控制面的第一份策略落地（设计稿 §3.3「拿到策略前 egress 默认全拒」）。
+  #   不能沿用 v1 的"两表皆空 = 全放行"：那段"默认放行"是**策略从未下发**时最危险的兜底。
+  if [ "$HOST_MODE" -eq 1 ] && [ "${#ALLOW[@]}" -eq 0 ] && [ "${#DENY[@]}" -eq 0 ]; then
+    ALLOW_ALL=0
+    DENY=('*')
+    [ -z "$quiet" ] && warn "--host：还没有从控制面收到策略 ⇒ 初始策略为**全拒**（控制面下发后 ≤5s 热重载）"
+  fi
   return 0
 }
 
@@ -393,22 +431,35 @@ json_host_array() {
 }
 
 # 原子写策略文件（临时文件 + mv：代理轮询读的是路径，mv 后立即可见新内容）
+# ⚠️ `--host` 模式下这个目录属于 **host 进程**（它才是写者）：脚本只在**还没有策略文件**时写初始策略，
+#    已存在就**不动**（否则脚本一跑就把控制面刚下发的策略覆盖成"全拒"）。
 # ⚠️ 形状 = 代理认识的 `{allow,deny,modelHosts}`（scope 已在 `compute_policy` 解析进 allow/deny；
 #    `modelHosts` 不参与放行判定，只用来给"模型端点隧道"挂空闲上限 —— 见代理文件头 ★）。
 write_policy_file() {
-  mkdir -p "$ALLOW_DIR_HOST"
+  mkdir -p "$ALLOW_DIR_HOST" 2>/dev/null || true
+  # ⚠️ `--host` 模式下目录属 host 进程（uid 不同时脚本可能写不进去）——写失败**不 fail**，
+  #    因为策略马上会由控制面下发（host 有权限）；其余模式仍按"写不进去就是配置错"处理。
   local tmp="$POLICY_FILE_HOST.tmp"
   local allow_json='[]' deny_json='[]' model_json='[]'
   [ "${#ALLOW[@]}" -gt 0 ] && allow_json="$(json_host_array "${ALLOW[@]}")"
   [ "${#DENY[@]}" -gt 0 ] && deny_json="$(json_host_array "${DENY[@]}")"
   [ "${#MODEL[@]}" -gt 0 ] && model_json="$(json_host_array "${MODEL[@]}")"
-  printf '{"allow":%s,"deny":%s,"modelHosts":%s}\n' "$allow_json" "$deny_json" "$model_json" > "$tmp" \
-    || fail "策略文件写不进去：$tmp（卷/目录不可写？容器内是 uid 10001）"
-  mv "$tmp" "$POLICY_FILE_HOST" || fail "策略文件落位失败：$POLICY_FILE_HOST"
+  if ! printf '{"allow":%s,"deny":%s,"modelHosts":%s}\n' "$allow_json" "$deny_json" "$model_json" > "$tmp"; then
+    if [ "$HOST_MODE" -eq 1 ]; then
+      warn "初始策略写不进去（${tmp}）：等控制面下发即可（host 是写者）"
+      return 0
+    fi
+    fail "策略文件写不进去：${tmp}（卷/目录不可写？容器内是 uid 10001）"
+  fi
+  mv "$tmp" "$POLICY_FILE_HOST" || { [ "$HOST_MODE" -eq 1 ] && { warn "初始策略落位失败（等控制面下发）"; return 0; }; fail "策略文件落位失败：$POLICY_FILE_HOST"; }
 }
 
 compute_policy
-write_policy_file
+if [ "$HOST_MODE" -eq 1 ] && [ -f "$POLICY_FILE_HOST" ]; then
+  info "--host：策略文件已存在（控制面已下发过）⇒ 不覆盖：$POLICY_FILE_HOST"
+else
+  write_policy_file
+fi
 if [ "$ALLOW_ALL" -eq 1 ]; then
   warn "全放行模式（范围 ALL / 白名单关闭 / 两张表皆空）—— 任何目标都放行"
 elif [ "${#ALLOW[@]}" -gt 0 ]; then
@@ -455,7 +506,11 @@ else
 fi
 # ⚠️ 同 MOUNT_ARGS：用数组，避免 `${VAR:+...}` 在 sh 下被拆词。
 #   有中转卷（= 脚本跑在容器里）⇒ 策略也走卷；否则退回宿主绑定挂载（本机直接跑脚本的场景）。
-if [ -n "${POLICY_VOLUME}" ]; then
+if [ -n "$POLICY_FILE_OVERRIDE" ]; then
+  # ★ v2：策略文件由 host 写、代理**只读挂载同一个文件**（`rename` 换 inode ⇒ 必须挂**目录**，
+  #   否则代理一直读旧 inode）。宿主目录 = 文件所在目录，容器内挂在 `dirname` 上。
+  POLICY_ARGS=( -v "${ALLOW_DIR_HOST}:$(dirname "$POLICY_FILE_CONTAINER")" )
+elif [ -n "${POLICY_VOLUME}" ]; then
   "${DOCKER_BIN}" volume create "${POLICY_VOLUME}" >/dev/null 2>&1 || true
   POLICY_ARGS=( -v "${POLICY_VOLUME}:/egress-allow" )
 else
@@ -565,6 +620,17 @@ watch_loop() {
     fi
   done
 }
+
+if [ "$WATCH" -eq 1 ] && [ "$HOST_MODE" -eq 1 ]; then
+  warn "--host（v2）与 --watch 互斥：策略由控制面下发，本脚本不轮询库 —— 已忽略 --watch"
+  WATCH=0
+fi
+
+if [ "$HOST_MODE" -eq 1 ]; then
+  step 'v2 形态（--host）：策略源 = 控制面下发'
+  info "host 会把策略写到它的 SANDBOX_HOST_EGRESS_POLICY_DIR，代理读 ${POLICY_FILE_CONTAINER}"
+  info "⚠️ 两边必须是**同一份**文件：用 --policy-file 指定 host 的那个路径，或挂同一个卷"
+fi
 
 if [ "$WATCH" -eq 1 ]; then
   step "出网策略自动同步（每 ${WATCH_INTERVAL_SEC}s 从库刷新）"

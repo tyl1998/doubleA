@@ -26,10 +26,15 @@ import { mkdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
+import { WORKSPACE_BLOB_DIR } from '@doubulea/shared'
+
 import { getLogger } from '../infra/logger.js'
 
-/** blob 根目录名（`{WORKSPACE_ROOT}/.blobs/{conversationId}/…`；见文件头） */
-export const WORKSPACE_BLOB_DIR = '.blobs'
+/**
+ * blob 根目录名（`{WORKSPACE_ROOT}/.blobs/{conversationId}/…`；见文件头）。
+ * 判据本体在 `shared/src/workspace.ts`（P1-25d-1 起 host 也按同一位置读写历史字节），这里转出口。
+ */
+export { WORKSPACE_BLOB_DIR }
 
 /** 一个会话的 blob 目录（绝对路径） */
 export function workspaceBlobDirOf(root: string, conversationId: string): string {

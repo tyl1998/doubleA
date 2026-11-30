@@ -23,7 +23,8 @@ export const ADMIN_MODELS_PATH = '/admin/models'
 /** 出网策略（egress 黑白名单；平台级配置，**仅 ADMIN**） */
 export const ADMIN_EGRESS_PATH = '/admin/egress'
 /** 沙箱实例（实例在线注册表只读视图；平台级运维事实，**仅 ADMIN**；P1-14 · R5） */
-export const ADMIN_SANDBOX_INSTANCES_PATH = '/admin/sandbox-instances'
+/** 沙箱 host（P1-25b-7：`sandbox:host:*` 注册值 + 制品 / 侧车 / 摘流 / 补拉；**仅 ADMIN**） */
+export const ADMIN_SANDBOX_HOSTS_PATH = '/admin/sandbox-hosts'
 /** 用量统计（`03` §二：`/admin/usage`；P1-7 接真页面；**P1-15 起登录即可**，见 §八） */
 export const ADMIN_USAGE_PATH = '/admin/usage'
 

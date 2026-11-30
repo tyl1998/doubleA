@@ -1,213 +1,962 @@
 /**
- * 沙箱运行时**按需构建**（P1-17a · 定案 B，2026-10-14 用户拍板）。
+ * runtime 按需构建的**控制面编排**（P1-25c-2；v1 的 P1-17a 路径改为 builder 客户端）。
  *
- * 依据：`docs/子方案/Code模式工作区.md` §五之二 2。
- *
- * ─────────────────────────────────────────────────────────────────────
- * 它解的是什么
- * ─────────────────────────────────────────────────────────────────────
- * 用户选了"本机还没构建过"的运行时组合（如 Python 3.10 + Node 22）时，**后端自动 `docker build`**
- * 那份组合，再交给 `ensureSandbox` 用 —— 于是**运维不必预先猜组合、也不必为每个组合手改镜像**。
- * 组合键（变体 id）即镜像 tag 的可读部分 ⇒ **第二次直接命中缓存**。
+ * 依据：`docs/子方案/沙箱制品与部署解耦.md` §7.2（流程）/ §7.3（Build API / 幂等键 / profile）
+ *       / §5.2（runtime 分桶 / base 升级失效 / release 桶优先）与实施计划 P1-25c-2。
  *
  * ─────────────────────────────────────────────────────────────────────
- * ★ 2026-10-14 修订：构建**改成长任务**（进度条 + 可取消）
+ * 与 v1 的根本差别
  * ─────────────────────────────────────────────────────────────────────
- * 原来 `buildSandboxRuntime` 是**阻塞式**的（一个 HTTP 请求等整个 `docker build` 跑完，最长 20 分钟），
- * 前端拿不到进度、也不能中途取消。现改为**任务（job）模型**：
- *   · `startSandboxRuntimeBuild()` → 落一个 job、**立刻**回快照（含 `buildId`），构建在后台跑；
- *   · `getSandboxBuildJob(buildId)` → 前端轮询（阶段 / 百分比 / 日志尾 / 结局）；
- *   · `cancelSandboxBuild(buildId)` → 杀 docker build 进程、标 `canceled`。
- * 于是前端能画**进度条**、显示"正在做什么"、并支持**取消**。
+ *   ① **节点不 build**：这里不再 spawn `docker build`，而是签名调用 `sandbox-builder`；
+ *   ② **先选 builder、再算键、再抢 `build:lock`**：`buildContextDigest` / `profileDigest` 都来自
+ *      builder 的 `capabilities`，同一 (variant, base) 在**不同 profile** 的 builder 上是不同 key；
+ *   ③ **DB 是任务权威**：`build_jobs` 记归属 `(userId, agentId)`、进度、日志尾、结局；Redis
+ *      `build:job:{id}` 只是缓存视图 —— 任何控制面副本都能轮询 / 取消（不再"任务只在发起进程"）；
+ *   ④ **成功写 `sandbox_runtimes` 桶**：`partial` 只进 `partial`；base 升级把旧桶标记 `superseded`。
  *
- * ⚠️ 判据（与旧实现一致，只是改成"job 视角"）：
- *   · **已就绪直接命中**：本机已有同变体镜像（任意层版本）⇒ 回一个 `succeeded` 快照，不起构建；
- *   · **串行 + 去重**：同一时刻只跑一个 build；同 tag 的并发请求**复用同一个 job**（构建很贵，
- *     且 docker build 并发会互相抢 apt/pip 缓存）；
- *   · **阶段与百分比只增不减**：docker build 的输出是流式的，"进度"只是观感，不做严格计量。
- *
- * ─────────────────────────────────────────────────────────────────────
- * 三条工程约束（沿用）
- * ─────────────────────────────────────────────────────────────────────
- *   ① **tag 的唯一事实来源仍在 `infra/sandbox/versions.mjs`**（`runtimeImageRef` + 层版本号）：
- *      后端**动态 import 构建上下文旁的 `versions.mjs`**，不自己再写一份版本号（否则"建出来的 tag"
- *      与"CLI 建的 tag"会分叉）。
- *   ② **构建上下文**（`infra/sandbox/runtime`，含 `Dockerfile` + 两个脚本）由配置 `SANDBOX_RUNTIME_BUILD_CONTEXT`
- *      指定或自动推断（`config.ts#defaultRuntimeBuildContext`）；**推断不出 ⇒ 不可按需构建**
- *      （生产镜像里常常没有这份源码），由 `GET /api/sandbox/runtimes` 的 `canBuild` 反映。
- *   ③ **串行 + 去重**：见上。
- *
- * ⚠️ 构建走**宿主网络**（不是沙箱的 egress 代理）：python 版本要联网拉（见 `install-python-version.sh`）。
- *
- * ─────────────────────────────────────────────────────────────────────
- * 进度从哪来（尽力而为、零新依赖）
- * ─────────────────────────────────────────────────────────────────────
- * 解析 docker build 的 stdout/stderr：
- *   · **BuildKit**：`#N [x/y] ...` ⇒ 用 `x/y` 当百分比；方括号后的动作文案当"当前步骤"；
- *   · **经典构建器**：`Step x/y : ...` ⇒ 同款；
- *   · 再把动作文案按关键字粗分到 {@link SANDBOX_BUILD_PHASES}（apt / 语言 / 自检）。
- * 解析不出（输出格式变了）时退回"阶段 = 语言安装中、百分比 = 上次值"——**只影响观感，不影响构建**。
+ * ⚠️ 保留 `interpretBuildLine`（nodeBootstrap 的 `sandbox-build.mjs` 进度解析仍用它）——
+ *    它不是构建编排的一部分，只是"docker build 输出 → 阶段/百分比"的纯函数。
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import {
-  sandboxComponentsArg,
+  appMsg,
+  BUILD_API_CONTRACT_VERSION,
+  builderPlatformCoverage,
+  buildIdempotencyKey,
+  buildJobKey,
+  buildLockKey,
+  isSandboxHostRegistrationCurrent,
+  SANDBOX_BUILD_PHASES,
+  sandboxBuildJobSchema,
+  sandboxHostMatchesPlatform,
   sandboxVariantIdFromSelection,
   sandboxVariantLabel,
+  type BuilderJobSnapshot,
   type SandboxBuildJob,
   type SandboxBuildPhase,
+  type SandboxBuildStatus,
   type SandboxRuntimeSelection,
 } from '@doubulea/shared'
 
-import { config } from '../config.js'
+import { config, type SandboxBuilderTargetConfig } from '../config.js'
 import { getLogger } from '../infra/logger.js'
-import { listRuntimeImages, resolveDockerBin, withDockerEnv } from './docker.js'
+import { getPrisma, Prisma } from '../infra/prisma.js'
+import { ensureRedisConnected } from '../infra/redis.js'
+import {
+  BuilderCallError,
+  cancelBuilderJob,
+  createBuilderBuild,
+  getBuilderJob,
+  getBuilderLogs,
+  hasConfiguredBuilder,
+  listOnlineBuilders,
+  type OnlineBuilder,
+} from './builderClient.js'
+import { loadSandboxCatalog } from './catalog.js'
+import { listHostTargetsSafe, pullArtifactOnHost } from './hostClient.js'
+import { listSandboxHostDrainIds } from '../services/sandboxHost.service.js'
+import { readRuntimeRow, retireStaleBaseBuckets, writeRuntimeRow } from './runtimeCatalog.js'
 
-/** 单次构建的上限（毫秒）：python 版本要联网下载 + 编译期较长，给足；超时按失败处理。 */
-const BUILD_TIMEOUT_MS = 20 * 60 * 1000
+/** 单条构建任务在 Redis 缓存视图里的保留期（DB 行的保留策略由运维 / GC 决定） */
+const EPHEMERAL_JOB_RETENTION_MS = 10 * 60 * 1000
 
-/** 构建日志保留的**尾部**字符数（轮询每次都回带；太大会几何膨胀） */
-const BUILD_LOG_TAIL_CHARS = 16_000
+// ═════════════════════════════ 纯判据（回归直接断言）═════════════════════════
 
-/** 任务在终态后仍保留多久（供前端收尾轮询最后一次拿到 `succeeded`/`failed`/`canceled`） */
-const JOB_RETENTION_MS = 10 * 60 * 1000
-
-/** `versions.mjs` 里我们要用的那部分（动态 import 的契约，只取 `runtimeImageRef`） */
-interface RuntimeVersionsModule {
-  runtimeImageRef: (variant: string) => string
+/** 候选 builder 的**最小投影**（来自 `capabilities`；`buildContextDigest` 可选 = 老 builder） */
+export interface BuilderCandidate {
+  builderId: string
+  builderUrl: string
+  profileDigest: string
+  buildContextDigest?: string
+  platforms: readonly string[]
+  maxConcurrency: number
+  running: number
+  queued: number
 }
 
-/** 读一次构建上下文旁的 `versions.mjs`（tag/层版本的**唯一事实来源**）；不可用返回 `undefined` */
-async function loadRuntimeVersions(): Promise<RuntimeVersionsModule | undefined> {
-  const context = config.sandbox.runtimeBuildContext
-  if (context === undefined) return undefined
-  const versionsPath = resolve(context, '..', 'versions.mjs')
-  if (!existsSync(versionsPath)) return undefined
+/** 选中的 builder + 平台覆盖结论（`partial` = 只覆盖请求平台的子集） */
+export interface BuilderChoice {
+  candidate: BuilderCandidate
+  coveredPlatforms: string[]
+  missingPlatforms: string[]
+  partial: boolean
+}
+
+/**
+ * 选 builder：**全平台覆盖优先 → 上次用过的同台优先 → 负载低优先 → 队短优先 → id 稳定**。
+ *
+ * `preferredBuilderId` 让同 variant 尽量留在同一台（保住 apt/pip/npm 缓存，设计稿 §7.3）；
+ * 它只是**偏好**：那台离线或覆盖不足时仍可选别的。
+ *
+ * ⚠️ 没有 `buildContextDigest` 的 builder 被**过滤掉**：控制面算不出幂等键，调用它只会得到
+ *    `context-mismatch`（与其把错误留给 builder，不如明确另选一台 / 报错）。
+ */
+export function rankBuilderCandidates(
+  candidates: readonly BuilderCandidate[],
+  requestedPlatforms: readonly string[],
+  preferredBuilderId?: string,
+): BuilderChoice[] {
+  const ranked = candidates
+    .filter((candidate) => candidate.buildContextDigest !== undefined && candidate.buildContextDigest.trim() !== '')
+    .map((candidate) => {
+      const coverage = builderPlatformCoverage({ requested: requestedPlatforms, supported: candidate.platforms })
+      return {
+        candidate,
+        coveredPlatforms: coverage.covered,
+        missingPlatforms: coverage.missing,
+        partial: coverage.partial,
+      } satisfies BuilderChoice
+    })
+    .filter((choice) => choice.coveredPlatforms.length > 0)
+  return ranked.sort((left, right) => {
+    if (left.partial !== right.partial) return left.partial ? 1 : -1
+    const preferred = (choice: BuilderChoice): number => (choice.candidate.builderId === preferredBuilderId ? 0 : 1)
+    if (preferred(left) !== preferred(right)) return preferred(left) - preferred(right)
+    const load = (choice: BuilderChoice): number =>
+      (choice.candidate.running + choice.candidate.queued) / Math.max(1, choice.candidate.maxConcurrency)
+    if (load(left) !== load(right)) return load(left) - load(right)
+    if (left.candidate.queued !== right.candidate.queued) return left.candidate.queued - right.candidate.queued
+    return left.candidate.builderId.localeCompare(right.candidate.builderId)
+  })
+}
+
+/** `capabilities` → 纯候选（导出给回归构造；避免把 zod 对象带进排序判据） */
+export function toBuilderCandidate(builder: OnlineBuilder): BuilderCandidate {
+  return {
+    builderId: builder.builderId,
+    builderUrl: builder.builderUrl,
+    profileDigest: builder.capabilities.profileDigest,
+    ...(builder.capabilities.buildContextDigest === undefined
+      ? {}
+      : { buildContextDigest: builder.capabilities.buildContextDigest }),
+    platforms: [...builder.capabilities.platforms],
+    maxConcurrency: builder.capabilities.maxConcurrency,
+    running: builder.capabilities.running,
+    queued: builder.capabilities.queued,
+  }
+}
+
+/** DB 行（只取本模块用到的列；不引生成类型，避免 `prisma generate` 未跑时脚本无法加载） */
+export interface BuildJobRow {
+  id: string
+  userId: string
+  agentId: string
+  conversationId: string | null
+  originInstanceId: string | null
+  variant: string
+  label: string
+  components: unknown
+  idempotencyKey: string
+  baseDigest: string
+  buildContextDigest: string
+  builderProfileDigest: string
+  platforms: string[]
+  builderId: string
+  builderJobId: string | null
+  status: string
+  phase: string
+  detail: string | null
+  progress: number
+  logTail: string
+  error: string | null
+  imageDigest: string | null
+  platformsCovered: string[]
+  partial: boolean
+  startedAt: bigint | null
+  finishedAt: bigint | null
+}
+
+const DB_TO_JOB_STATUS: Readonly<Record<string, SandboxBuildStatus>> = {
+  QUEUED: 'running',
+  RUNNING: 'running',
+  SUCCEEDED: 'succeeded',
+  FAILED: 'failed',
+  CANCELED: 'canceled',
+}
+
+const JOB_STATUS_TO_DB = {
+  running: 'RUNNING',
+  succeeded: 'SUCCEEDED',
+  failed: 'FAILED',
+  canceled: 'CANCELED',
+} as const
+
+/** DB 行 → 前端快照（`sandboxBuildJobSchema` 的同形对象） */
+export function buildJobSnapshotOf(row: BuildJobRow, now: number = Date.now()): SandboxBuildJob {
+  const status = DB_TO_JOB_STATUS[row.status]
+  if (status === undefined) throw new Error(`build_jobs.status 取值不在契约内：${row.status}`)
+  const phase = (SANDBOX_BUILD_PHASES as readonly string[]).includes(row.phase)
+    ? (row.phase as SandboxBuildPhase)
+    : status === 'succeeded'
+      ? 'done'
+      : 'queued'
+  const startedAt = row.startedAt === null ? null : Number(row.startedAt)
+  const finishedAt = row.finishedAt === null ? null : Number(row.finishedAt)
+  const durationMs = startedAt === null ? 0 : Math.max(0, (finishedAt ?? now) - startedAt)
+  return {
+    buildId: row.id,
+    // P1-25c-2：任务在 DB 全局持有，不再钉在某台后端进程；旧前端据此走不带实例的路径。
+    instanceId: null,
+    variant: row.variant,
+    label: row.label,
+    status,
+    phase,
+    detail: row.detail,
+    progress: row.progress,
+    log: row.logTail,
+    image: row.imageDigest === null ? null : `${config.sandbox.runtimeRepo}@${row.imageDigest}`,
+    error: row.error,
+    durationMs,
+  }
+}
+
+/** `status=partial` 的桶只覆盖子集；否则 `current`（设计稿 §5.2） */
+export function runtimeStatusOf(snapshot: BuilderJobSnapshot): 'current' | 'partial' {
+  return snapshot.partial || snapshot.platforms.length === 0 ? 'partial' : 'current'
+}
+
+// ═════════════════════════════ 立即可见 / 数据库 ═════════════════════════════
+
+/** "还没落库就失败"的快照（选不到 builder / catalog 不可读）；仍可被前端轮询到 */
+const ephemeralJobs = new Map<string, SandboxBuildJob>()
+const ephemeralTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function keepEphemeral(job: SandboxBuildJob): SandboxBuildJob {
+  ephemeralJobs.set(job.buildId, job)
+  const existing = ephemeralTimers.get(job.buildId)
+  if (existing !== undefined) clearTimeout(existing)
+  const timer = setTimeout(() => {
+    ephemeralJobs.delete(job.buildId)
+    ephemeralTimers.delete(job.buildId)
+  }, EPHEMERAL_JOB_RETENTION_MS)
+  timer.unref?.()
+  ephemeralTimers.set(job.buildId, timer)
+  return job
+}
+
+async function settleImmediately(input: {
+  variant: string
+  label: string
+  status: SandboxBuildStatus
+  error: string | null
+  log?: string
+}): Promise<SandboxBuildJob> {
+  const job = keepEphemeral({
+    buildId: randomUUID(),
+    instanceId: null,
+    variant: input.variant,
+    label: input.label,
+    status: input.status,
+    phase: input.status === 'succeeded' ? 'done' : 'queued',
+    detail: null,
+    progress: input.status === 'succeeded' ? 1 : 0,
+    log: input.log ?? '',
+    image: null,
+    error: input.error,
+    durationMs: 0,
+  })
+  await cacheSnapshot(job)
+  return job
+}
+
+/** 把一份快照写进 `build:job:{id}`（失败只 warn；DB 未落库的失败快照也靠它跨副本可见） */
+async function cacheSnapshot(job: SandboxBuildJob): Promise<void> {
   try {
-    const mod = (await import(pathToFileURL(versionsPath).href)) as Partial<RuntimeVersionsModule>
-    return typeof mod.runtimeImageRef === 'function' ? (mod as RuntimeVersionsModule) : undefined
+    const redis = await ensureRedisConnected()
+    await redis.set(buildJobKey(job.buildId), JSON.stringify(job), 'EX', config.sandbox.buildJobCacheTtlSec)
   } catch (error) {
-    getLogger().warn({ err: error, versionsPath }, '读取 versions.mjs 失败 ⇒ 按需构建不可用')
+    getLogger().warn({ err: error, buildId: job.buildId }, 'build:job 缓存写入失败')
+  }
+}
+
+/** 读缓存视图（只在 DB 无行时用：例如"选不到 builder"的失败快照） */
+async function readCachedJob(buildId: string): Promise<SandboxBuildJob | undefined> {
+  try {
+    const redis = await ensureRedisConnected()
+    const raw = await redis.get(buildJobKey(buildId))
+    if (raw === null) return undefined
+    const parsed = sandboxBuildJobSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : undefined
+  } catch {
     return undefined
   }
 }
 
-/** 能否**按需构建**（构建上下文 + Dockerfile + versions.mjs 都在）—— `GET /runtimes` 的 `canBuild` */
-export async function canBuildSandboxRuntime(): Promise<boolean> {
-  const context = config.sandbox.runtimeBuildContext
-  if (context === undefined || !existsSync(resolve(context, 'Dockerfile'))) return false
-  return (await loadRuntimeVersions()) !== undefined
+async function findJob(buildId: string): Promise<BuildJobRow | undefined> {
+  const row = await getPrisma().buildJob.findUnique({ where: { id: buildId } })
+  return row === null ? undefined : (row as unknown as BuildJobRow)
 }
 
-// ───────────────────────────── job 模型 ─────────────────────────────
+async function findJobByKey(idempotencyKey: string): Promise<BuildJobRow | undefined> {
+  const row = await getPrisma().buildJob.findUnique({ where: { idempotencyKey } })
+  return row === null ? undefined : (row as unknown as BuildJobRow)
+}
+
+/** Prisma 唯一键冲突（并发写同键任务时的正常竞争，不是异常） */
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002'
+}
+
+/** 写 DB 的**可变列**（`components` / 归属 / 幂等四段只在创建时写） */
+async function persistJob(row: BuildJobRow): Promise<void> {
+  await getPrisma().buildJob.update({
+    where: { id: row.id },
+    data: {
+      builderId: row.builderId,
+      builderJobId: row.builderJobId,
+      status: row.status as never,
+      phase: row.phase,
+      detail: row.detail,
+      progress: row.progress,
+      logTail: row.logTail,
+      error: row.error,
+      imageDigest: row.imageDigest,
+      platformsCovered: [...row.platformsCovered],
+      partial: row.partial,
+      startedAt: row.startedAt,
+      finishedAt: row.finishedAt,
+    },
+  })
+  await syncJobCache(row)
+}
+
+/** Redis `build:job:{id}` 缓存视图（失败只 warn：DB 已成功，缓存是可重建的） */
+async function syncJobCache(row: BuildJobRow): Promise<void> {
+  try {
+    const redis = await ensureRedisConnected()
+    const snapshot = buildJobSnapshotOf(row)
+    await redis.set(buildJobKey(row.id), JSON.stringify(snapshot), 'EX', config.sandbox.buildJobCacheTtlSec)
+  } catch (error) {
+    getLogger().warn({ err: error, buildId: row.id }, 'build:job 缓存写入失败（DB 已是权威）')
+  }
+}
+
+function applyBuilderSnapshot(row: BuildJobRow, snapshot: BuilderJobSnapshot): { justFinished: boolean } {
+  const nextStatus = JOB_STATUS_TO_DB[
+    snapshot.state === 'queued' ? 'running' : snapshot.state
+  ] ?? JOB_STATUS_TO_DB.running
+  const justFinished = row.status !== nextStatus && (nextStatus === 'SUCCEEDED' || nextStatus === 'FAILED' || nextStatus === 'CANCELED')
+  row.status = nextStatus
+  row.phase = snapshot.phase
+  row.detail = snapshot.detail
+  row.progress = Math.max(row.progress, snapshot.progress)
+  row.logTail = snapshot.logTail
+  row.error = snapshot.error
+  row.imageDigest = snapshot.digest
+  row.platformsCovered = [...snapshot.platforms]
+  row.partial = snapshot.partial
+  if (snapshot.startedAt !== null) row.startedAt = BigInt(snapshot.startedAt)
+  if (snapshot.finishedAt !== null) row.finishedAt = BigInt(snapshot.finishedAt)
+  return { justFinished }
+}
+
+// ═════════════════════════════ 锁 ═════════════════════════════
+
+type LockOutcome = { kind: 'acquired' } | { kind: 'busy'; buildId: string | undefined } | { kind: 'unavailable' }
+
+async function acquireBuildLock(idempotencyKey: string, buildId: string): Promise<LockOutcome> {
+  try {
+    const redis = await ensureRedisConnected()
+    const key = buildLockKey(idempotencyKey)
+    const acquired = await redis.set(key, buildId, 'EX', config.sandbox.buildLockTtlSec, 'NX')
+    if (acquired === 'OK') return { kind: 'acquired' }
+    const existing = await redis.get(key)
+    return { kind: 'busy', buildId: existing ?? undefined }
+  } catch (error) {
+    getLogger().warn({ err: error }, 'build:lock 不可用（Redis 故障）；退化为 DB 唯一键 + builder 去重')
+    return { kind: 'unavailable' }
+  }
+}
+
+async function releaseBuildLock(idempotencyKey: string, buildId: string): Promise<void> {
+  try {
+    const redis = await ensureRedisConnected()
+    await redis.eval(
+      'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end',
+      1,
+      buildLockKey(idempotencyKey),
+      buildId,
+    )
+  } catch (error) {
+    getLogger().warn({ err: error, buildId }, 'build:lock 释放失败（TTL 会兜底）')
+  }
+}
+
+// ═════════════════════════════ 对外 API ═════════════════════════════
 
 /**
- * 一个构建任务的**内部状态**（比对外的 {@link SandboxBuildJob} 多一个子进程句柄与收尾定时器）。
+ * 能否**按需构建** = 至少配置了一台 builder 且 capabilities 调得通（设计稿 §7.4）。
+ *
+ * ⚠️ 不再看"本机有没有构建上下文"：那是 v1 的判据；v2 节点不 build。
  */
-interface BuildJobState {
+export async function canBuildSandboxRuntime(): Promise<boolean> {
+  if (!hasConfiguredBuilder()) return false
+  try {
+    return (await listOnlineBuilders()).length > 0
+  } catch (error) {
+    getLogger().warn({ err: error }, 'builder capabilities 探测失败 ⇒ canBuild=false')
+    return false
+  }
+}
+
+export interface StartSandboxRuntimeBuildOptions {
+  /** 旧前端带上来的目标实例：P1-25c-2 起**不再参与判据**（任务 Global；任意控制面副本都能轮询 / 取消） */
+  expectedInstanceId?: string
+  /** 归属键（路由必传；回归 / 脚本可省略为 `unknown`） */
+  userId?: string
+  agentId?: string
+  conversationId?: string | null
+}
+
+/**
+ * 启动一个构建任务（立刻返回快照；构建在 builder 上异步跑）。
+ *
+ * 顺序（设计稿 §7.2 第 2 步）：读 release catalog → 列出在线 builder → **选 builder** → 用它的
+ * `profileDigest` / `buildContextDigest` 算完整幂等键 → 抢 `build:lock` → 写 `build_jobs` → 调 builder。
+ */
+export async function startSandboxRuntimeBuild(
+  components: readonly SandboxRuntimeSelection[],
+  options: StartSandboxRuntimeBuildOptions = {},
+): Promise<SandboxBuildJob> {
+  const variant = sandboxVariantIdFromSelection(components)
+  const label = sandboxVariantLabel(variant)
+  if (components.length > 0 && variant === 'none') {
+    return settleImmediately({ variant, label, status: 'failed', error: appMsg('app.m352').text })
+  }
+
+  const catalog = await loadSandboxCatalog()
+  if (!catalog.ok) {
+    return settleImmediately({
+      variant,
+      label,
+      status: 'failed',
+      error: appMsg('app.m343', { p0: `${catalog.reason}: ${catalog.detail}` }).text,
+    })
+  }
+  const baseDigest = catalog.catalog.base.digest
+  const requestedPlatforms = [...catalog.catalog.manifest.platforms]
+  // base 升级：旧 base 的桶整体失效（幂等；不等于删除 —— 已在跑的容器仍要靠行复用）
+  await retireStaleBaseBuckets(baseDigest).catch((error: unknown) => {
+    getLogger().warn({ err: error }, 'base 升级失效旧 runtime 桶失败（不影响本次构建）')
+  })
+
+  if (!hasConfiguredBuilder()) {
+    return settleImmediately({ variant, label, status: 'failed', error: appMsg('app.m346').text })
+  }
+  const online = await listOnlineBuilders()
+  if (online.length === 0) {
+    return settleImmediately({ variant, label, status: 'failed', error: appMsg('app.m347').text })
+  }
+
+  // 同 variant 尽量留在上次的 builder（缓存亲和）；只在**同 profile** 有意义，故先按 profile 分组再偏好 id
+  const preferred = await preferredBuilderForVariant(variant)
+  const candidates = online.map(toBuilderCandidate)
+  const withContext = candidates.filter((candidate) => candidate.buildContextDigest !== undefined && candidate.buildContextDigest !== '')
+  if (withContext.length === 0) {
+    return settleImmediately({
+      variant,
+      label,
+      status: 'failed',
+      error: appMsg('app.m348', { p0: candidates.map((candidate) => candidate.builderId).join(', ') }).text,
+    })
+  }
+  const ranked = rankBuilderCandidates(candidates, requestedPlatforms, preferred)
+  const chosen = ranked[0]
+  if (chosen === undefined) {
+    return settleImmediately({
+      variant,
+      label,
+      status: 'failed',
+      error: appMsg('app.m349', { p0: requestedPlatforms.join(', ') }).text,
+    })
+  }
+
+  const idempotencyKey = buildIdempotencyKey({
+    variant,
+    baseDigest,
+    buildContextDigest: chosen.candidate.buildContextDigest as string,
+    builderProfileDigest: chosen.candidate.profileDigest,
+  })
+
+  // 同键已有任务：运行中 / 成功 ⇒ 复用；失败 / 取消 ⇒ 允许重试（重置同一行，幂等键唯一）
+  const existing = await findJobByKey(idempotencyKey)
+  if (existing !== undefined) {
+    const existingStatus = DB_TO_JOB_STATUS[existing.status]
+    if (existingStatus === 'succeeded') {
+      // 崩溃窗口兜底：DB 已成功但进程在写桶前退出 ⇒ 这里幂等补写一次（同 digest 覆盖同桶）
+      if (existing.imageDigest !== null) {
+        await recordSuccessBucket(existing).catch((error: unknown) => {
+          getLogger().warn({ err: error, buildId: existing.id }, '补写 runtime 桶失败（不影响复用快照）')
+        })
+      }
+      return buildJobSnapshotOf(existing)
+    }
+    if (existingStatus === 'running') {
+      if (isZombieStart(existing)) {
+        // 崩溃窗口：写了 build_jobs 但没拿到 builderJobId（builder 调用没走完）⇒ 放锁后重试
+        await releaseBuildLock(existing.idempotencyKey, existing.id)
+      } else {
+        const refreshed = await refreshJob(existing)
+        if (DB_TO_JOB_STATUS[refreshed.status] !== 'failed' && DB_TO_JOB_STATUS[refreshed.status] !== 'canceled') {
+          return buildJobSnapshotOf(refreshed)
+        }
+        // 上一次已经死了但锁还在：先放锁，再按重试处理
+        await releaseBuildLock(existing.idempotencyKey, existing.id)
+      }
+    }
+  }
+
+  const buildId = randomUUID()
+  const lock = await acquireBuildLock(idempotencyKey, buildId)
+  if (lock.kind === 'busy') {
+    const reused = lock.buildId === undefined ? undefined : await findJob(lock.buildId)
+    if (reused !== undefined) {
+      const reusedStatus = DB_TO_JOB_STATUS[reused.status]
+      if (reusedStatus !== 'failed' && reusedStatus !== 'canceled' && !(reusedStatus === 'running' && isZombieStart(reused))) {
+        return buildJobSnapshotOf(await refreshJob(reused))
+      }
+      // 锁还在、任务已经死了 ⇒ 放掉遗留锁再抢一次（否则失败过的同一键永远重试不了）
+      await releaseBuildLock(reused.idempotencyKey, reused.id)
+      const retry = await acquireBuildLock(idempotencyKey, buildId)
+      if (retry.kind === 'busy') {
+        const other = retry.buildId === undefined ? undefined : await findJob(retry.buildId)
+        if (other !== undefined) return buildJobSnapshotOf(await refreshJob(other))
+      }
+    } else {
+      getLogger().warn({ buildId: lock.buildId, idempotencyKey }, 'build:lock 指向的任务不存在（前一次在写库前崩溃），继续新建')
+    }
+  }
+
+  const now = Date.now()
+  let row: BuildJobRow
+  try {
+    row = await createOrResetJob({
+      buildId,
+      existing,
+      userId: options.userId ?? 'unknown',
+      agentId: options.agentId ?? 'unknown',
+      conversationId: options.conversationId ?? null,
+      originInstanceId: config.sandbox.controlPlaneId,
+      variant,
+      label,
+      components,
+      idempotencyKey,
+      baseDigest,
+      buildContextDigest: chosen.candidate.buildContextDigest as string,
+      builderProfileDigest: chosen.candidate.profileDigest,
+      platforms: requestedPlatforms,
+      builderId: chosen.candidate.builderId,
+      startedAt: BigInt(now),
+    })
+  } catch (error) {
+    await releaseBuildLock(idempotencyKey, buildId)
+    if (isUniqueViolation(error)) {
+      const raced = await findJobByKey(idempotencyKey)
+      if (raced !== undefined) return buildJobSnapshotOf(await refreshJob(raced))
+    }
+    throw error
+  }
+
+  const target = targetOf(row.builderId)
+  if (target === undefined) {
+    await markFailed(row, appMsg('app.m350', { p0: row.builderId, p1: appMsg('app.m355').text }).text)
+    return buildJobSnapshotOf(row)
+  }
+  const secret = config.sandbox.builderSigningKey
+  if (secret === undefined) {
+    await markFailed(row, appMsg('app.m347').text)
+    return buildJobSnapshotOf(row)
+  }
+
+  try {
+    const snapshot = await createBuilderBuild(target, {
+      contractVersion: BUILD_API_CONTRACT_VERSION,
+      idempotencyKey,
+      variant,
+      components: components.map((component) => ({ language: component.language, version: component.version })),
+      baseDigest,
+      buildContextDigest: chosen.candidate.buildContextDigest as string,
+      builderProfileDigest: chosen.candidate.profileDigest,
+      platforms: requestedPlatforms,
+      audit: {
+        userId: row.userId,
+        agentId: row.agentId,
+        conversationId: row.conversationId,
+      },
+    }, { secret })
+    row.builderJobId = snapshot.buildId
+    const { justFinished } = applyBuilderSnapshot(row, snapshot)
+    await persistJob(row)
+    if (justFinished) await finishJob(row)
+    return buildJobSnapshotOf(row)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await markFailed(row, appMsg('app.m350', { p0: row.builderId, p1: message }).text)
+    getLogger().warn({ err: error, buildId, builderId: row.builderId }, '构建启动失败')
+    return buildJobSnapshotOf(row)
+  }
+}
+
+/**
+ * 启动阶段的僵尸任务：DB 已写（RUNNING）但还没拿到 builderJobId，且超过 builder 调用超时的 2 倍。
+ * 这不是"正在构建"，而是"控制面在调用 builder 前/中断了" —— 允许同一键重试。
+ */
+function isZombieStart(row: BuildJobRow): boolean {
+  if (row.status !== 'RUNNING' || row.builderJobId !== null) return false
+  const startedAt = row.startedAt === null ? 0 : Number(row.startedAt)
+  const threshold = Math.max(120_000, config.sandbox.builderCallTimeoutMs * 2)
+  return startedAt > 0 && Date.now() - startedAt > threshold
+}
+
+/** 同 variant 最近的 builder（缓存亲和；查 DB，不猜） */
+async function preferredBuilderForVariant(variant: string): Promise<string | undefined> {
+  try {
+    const row = await getPrisma().buildJob.findFirst({
+      where: { variant, builderJobId: { not: null } },
+      orderBy: { updatedAt: 'desc' },
+      select: { builderId: true },
+    })
+    return row?.builderId
+  } catch {
+    return undefined
+  }
+}
+
+function targetOf(builderId: string): SandboxBuilderTargetConfig | undefined {
+  return config.sandbox.builderTargets.find((target) => target.builderId === builderId)
+}
+
+async function createOrResetJob(input: {
   buildId: string
-  /** 发起构建的实例（任务只在**这个进程**里存在；多实例下用于提示与路由） */
-  instanceId: string
+  existing: BuildJobRow | undefined
+  userId: string
+  agentId: string
+  conversationId: string | null
+  originInstanceId: string
   variant: string
   label: string
-  tag: string
-  startedAtMs: number
-  status: SandboxBuildJob['status']
-  phase: SandboxBuildPhase
-  /** 阶段细节（组件名 / RUN 概要；没有时为 `null`）—— 前端与 `phase` 组合成一句人话 */
-  detail: string | null
-  /** 0..1；只增不减 */
-  progress: number
-  log: string
-  image: string | null
-  error: string | null
-  /** 正在跑的 docker build 子进程；未起或已收尾为 `undefined` */
-  child: ChildProcessWithoutNullStreams | undefined
-  /** 超时/收尾定时器（取消、超时、保留期回收共用一条） */
-  timer: ReturnType<typeof setTimeout> | undefined
-}
-
-/** 活跃/近期的构建任务（`buildId` → 状态） */
-const jobs = new Map<string, BuildJobState>()
-/** tag → buildId（**去重**：同一变体并发请求复用同一 job；终态后移除，下次可重建） */
-const tagToJob = new Map<string, string>()
-/** 串行闸：同一时刻只跑一个 build（`docker build` 并发会互相抢 apt/pip 缓存） */
-let buildChain: Promise<unknown> = Promise.resolve()
-
-/** 内部状态 → 对外快照（去掉子进程句柄；`durationMs` 现算） */
-function snapshot(job: BuildJobState): SandboxBuildJob {
-  return {
-    buildId: job.buildId,
-    instanceId: job.instanceId,
-    variant: job.variant,
-    label: job.label,
-    status: job.status,
-    phase: job.phase,
-    detail: job.detail,
-    progress: job.progress,
-    log: job.log,
-    image: job.image,
-    error: job.error,
-    durationMs: Date.now() - job.startedAtMs,
-  }
-}
-
-/** 立刻落一个**终态**快照并登记（已就绪直接命中 / 拒绝构建这类"不起进程"的结局） */
-function settleImmediately(partial: {
-  variant: string
-  label: string
-  tag: string
-  status: SandboxBuildJob['status']
-  phase: SandboxBuildPhase
-  progress: number
-  image: string | null
-  error: string | null
-  log?: string
-}): SandboxBuildJob {
-  const job: BuildJobState = {
-    buildId: randomUUID(),
-    instanceId: config.sandbox.instanceId,
-    variant: partial.variant,
-    label: partial.label,
-    tag: partial.tag,
-    startedAtMs: Date.now(),
-    status: partial.status,
-    phase: partial.phase,
+  components: readonly SandboxRuntimeSelection[]
+  idempotencyKey: string
+  baseDigest: string
+  buildContextDigest: string
+  builderProfileDigest: string
+  platforms: string[]
+  builderId: string
+  startedAt: bigint
+}): Promise<BuildJobRow> {
+  const prisma = getPrisma()
+  const componentsJson = input.components.map((component) => ({ ...component })) as unknown as Prisma.InputJsonValue
+  const data = {
+    userId: input.userId,
+    agentId: input.agentId,
+    conversationId: input.conversationId,
+    originInstanceId: input.originInstanceId,
+    variant: input.variant,
+    label: input.label,
+    components: componentsJson,
+    idempotencyKey: input.idempotencyKey,
+    baseDigest: input.baseDigest,
+    buildContextDigest: input.buildContextDigest,
+    builderProfileDigest: input.builderProfileDigest,
+    platforms: input.platforms,
+    builderId: input.builderId,
+    builderJobId: null,
+    status: 'QUEUED' as const,
+    phase: 'queued',
     detail: null,
-    progress: partial.progress,
-    log: partial.log ?? '',
-    image: partial.image,
-    error: partial.error,
-    child: undefined,
-    timer: undefined,
+    progress: 0,
+    logTail: '',
+    error: null,
+    imageDigest: null,
+    platformsCovered: [] as string[],
+    partial: false,
+    startedAt: input.startedAt,
+    finishedAt: null,
   }
-  registerJob(job)
-  retainThenDrop(job)
-  return snapshot(job)
+  if (input.existing === undefined) {
+    const created = await prisma.buildJob.create({ data: { id: input.buildId, ...data } })
+    return created as unknown as BuildJobRow
+  }
+  const updated = await prisma.buildJob.update({ where: { id: input.existing.id }, data })
+  return updated as unknown as BuildJobRow
 }
 
-/** 登记一个 job（成功/失败后会给它一条"保留期到期就删"的定时器） */
-function registerJob(job: BuildJobState): void {
-  jobs.set(job.buildId, job)
-  if (job.status !== 'running') tagToJob.delete(job.tag)
+/** 刷新一个非终态任务（GET / cancel 都会走这里；DB 写回后同步缓存） */
+async function refreshJob(row: BuildJobRow): Promise<BuildJobRow> {
+  const status = DB_TO_JOB_STATUS[row.status]
+  if (status !== 'running' || row.builderJobId === null) return row
+  const target = targetOf(row.builderId)
+  const secret = config.sandbox.builderSigningKey
+  if (target === undefined || secret === undefined) {
+    getLogger().warn({ buildId: row.id, builderId: row.builderId }, 'builder 不在配置里 / 无密钥：无法刷新任务')
+    return row
+  }
+  try {
+    const snapshot = await getBuilderJob(target, row.builderJobId, { secret })
+    const { justFinished } = applyBuilderSnapshot(row, snapshot)
+    await persistJob(row)
+    if (justFinished) await finishJob(row)
+    return row
+  } catch (error) {
+    if (error instanceof BuilderCallError && error.reason === 'unknown-job') {
+      row.status = 'FAILED'
+      row.phase = 'done'
+      row.error = appMsg('app.m356').text
+      row.finishedAt = BigInt(Date.now())
+      await persistJob(row)
+      await releaseBuildLock(row.idempotencyKey, row.id)
+      await recordFailureBucket(row)
+      return row
+    }
+    getLogger().warn({ err: error, buildId: row.id, builderId: row.builderId }, 'refresh builder job 失败（保留上次快照）')
+    return row
+  }
 }
 
-/** 终态 job 保留 {@link JOB_RETENTION_MS} 后回收（其间前端还能轮询到最后一次快照） */
-function retainThenDrop(job: BuildJobState): void {
-  if (job.timer !== undefined) clearTimeout(job.timer)
-  job.timer = setTimeout(() => {
-    jobs.delete(job.buildId)
-  }, JOB_RETENTION_MS)
-  // 定时器不该吊住进程退出
-  job.timer.unref?.()
+async function markFailed(row: BuildJobRow, error: string): Promise<void> {
+  const now = Date.now()
+  row.status = 'FAILED'
+  row.phase = 'done'
+  row.error = error
+  row.progress = Math.max(row.progress, 0)
+  row.finishedAt = BigInt(now)
+  await persistJob(row)
+  await releaseBuildLock(row.idempotencyKey, row.id)
+  await recordFailureBucket(row)
 }
 
-/** 阶段顺序（**只前进**：`queued < preparing < apt < language < verifying < done`） */
+/** 日志落库的尾部上限（与 v1 的 `BUILD_LOG_TAIL_CHARS` 同档；完整原始日志仍在 builder 内存态里） */
+const BUILD_LOG_TAIL_CHARS = 16_000
+
+/**
+ * 终态时向 builder 抓一次完整日志（NDJSON 回放），只落**尾部** 16k。
+ *
+ * 为什么只落尾部：DB 行会被反复轮询读取，整段日志会让轮询响应几何膨胀；排障关心的
+ * 恰恰是最后失败的那几段。builder 重启后内存日志丢失，所以这是"尽量多留一点"的窗口。
+ */
+async function captureBuilderLogs(row: BuildJobRow): Promise<void> {
+  if (row.builderJobId === null) return
+  const target = targetOf(row.builderId)
+  const secret = config.sandbox.builderSigningKey
+  if (target === undefined || secret === undefined) return
+  try {
+    const lines = await getBuilderLogs(target, row.builderJobId, { secret })
+    const text = lines.join('\n')
+    row.logTail = text.length > BUILD_LOG_TAIL_CHARS ? text.slice(-BUILD_LOG_TAIL_CHARS) : text
+    await persistJob(row)
+  } catch (error) {
+    getLogger().warn({ err: error, buildId: row.id }, '抓取 builder 完整日志失败（保留快照日志尾）')
+  }
+}
+
+/** 终态收口：抓一次完整日志 → 成功写 runtime 桶 / 失败登记失败行 → 放锁 */
+async function finishJob(row: BuildJobRow): Promise<void> {
+  await captureBuilderLogs(row)
+  const status = DB_TO_JOB_STATUS[row.status]
+  if (status === 'succeeded') {
+    if (row.imageDigest === null) {
+      row.status = 'FAILED'
+      row.phase = 'done'
+      row.error = appMsg('app.m354').text
+      row.finishedAt = BigInt(Date.now())
+      await persistJob(row)
+      await recordFailureBucket(row)
+    } else {
+      await recordSuccessBucket(row)
+    }
+  } else if (status === 'failed') {
+    await recordFailureBucket(row)
+  }
+  await releaseBuildLock(row.idempotencyKey, row.id)
+}
+
+async function recordSuccessBucket(row: BuildJobRow): Promise<void> {
+  if (row.imageDigest === null) return
+  const bucket = {
+    variant: row.variant,
+    baseDigest: row.baseDigest,
+    builderProfileDigest: row.builderProfileDigest,
+  }
+  const status = row.partial || row.platformsCovered.length === 0 ? 'partial' : 'current'
+  const platforms = row.platformsCovered.length === 0 ? [...row.platforms] : [...row.platformsCovered]
+  try {
+    await writeRuntimeRow({
+      bucket,
+      digest: row.imageDigest,
+      status,
+      platforms,
+      builtBy: row.builderId,
+      builtAt: row.finishedAt === null ? Date.now() : Number(row.finishedAt),
+    })
+    getLogger().info({ buildId: row.id, variant: row.variant, digest: row.imageDigest, status }, 'runtime 桶已写入（P1-25c-2）')
+    // 构建成功 ⇒ 主动让**能跑该平台的 host** 先把镜像拉下来（P1-25c：动态变体不在 manifest 里，
+    // 只等派活时再 pull 会让环境选择器在"已构建成功"之后仍显示未就绪）。
+    // ⚠️ manifest 基线的 digest 由 `release.json` 决定（调度不读 DB 行）⇒ 不为它们做分发。
+    // ⚠️ 不 await：拉取可能几分钟，构建状态轮询不能被它拖住；失败只 warn，派活路径仍会再试。
+    void (async () => {
+      const loaded = await loadSandboxCatalog()
+      if (!loaded.ok || loaded.catalog.runtimes[row.variant] !== undefined) return
+      await installRuntimeOnHosts({
+        buildId: row.id,
+        variant: row.variant,
+        digest: row.imageDigest as string,
+        baseDigest: row.baseDigest,
+        platforms,
+      })
+    })().catch((error: unknown) => {
+      getLogger().warn({ err: error, buildId: row.id, variant: row.variant }, '构建成功后向 host 分发 runtime 失败（派活时仍会再拉）')
+    })
+  } catch (error) {
+    // 桶写失败不能把已成功的构建判成失败：任务结局以 builder 为准，下一次同键启动会幂等补写
+    getLogger().warn({ err: error, buildId: row.id, variant: row.variant }, 'runtime 桶写入失败（任务仍为 succeeded）')
+  }
+}
+
+/**
+ * 构建成功后把新 digest **主动分发**到可调度 host（P1-25c 动态 runtime 的补位）。
+ *
+ * 判据与调度一致：心跳新鲜 + ready + 未摘流 + 平台覆盖。已经上报同 digest 的 host 跳过。
+ * 失败只 warn：真正的兜底仍是 `ensureSandbox` 的"缺 digest ⇒ 先 pull 再 create"。
+ */
+async function installRuntimeOnHosts(input: {
+  buildId: string
+  variant: string
+  digest: string
+  baseDigest: string
+  platforms: readonly string[]
+}): Promise<void> {
+  const [targets, drained] = await Promise.all([listHostTargetsSafe(), listSandboxHostDrainIds()])
+  const now = Date.now()
+  for (const target of targets) {
+    const registration = target.registration
+    if (registration === undefined) continue
+    if (!isSandboxHostRegistrationCurrent(registration, now, config.sandbox.instanceHeartbeatSec)) continue
+    if (!registration.ready || drained.has(target.hostId)) continue
+    if (!input.platforms.some((platform) => sandboxHostMatchesPlatform([platform], registration.hostPlatform))) continue
+    if (registration.runtimes[input.variant] === input.digest) continue
+    try {
+      const pulled = await pullArtifactOnHost({
+        host: target,
+        request: {
+          requestId: `install-${input.buildId}-${target.hostId}`,
+          artifact: {
+            kind: 'runtime',
+            variant: input.variant,
+            digest: input.digest,
+            baseDigest: input.baseDigest,
+          },
+        },
+      })
+      if (pulled.state === 'ready') {
+        getLogger().info({ buildId: input.buildId, hostId: target.hostId, variant: input.variant }, 'runtime 已分发到 host')
+      } else {
+        getLogger().warn({ buildId: input.buildId, hostId: target.hostId, variant: input.variant, error: pulled.error }, 'host 拉取 runtime 未就绪')
+      }
+    } catch (error) {
+      getLogger().warn({ err: error, buildId: input.buildId, hostId: target.hostId, variant: input.variant }, '向 host 分发 runtime 失败（派活时仍会再拉）')
+    }
+  }
+}
+
+async function recordFailureBucket(row: BuildJobRow): Promise<void> {
+  const bucket = {
+    variant: row.variant,
+    baseDigest: row.baseDigest,
+    builderProfileDigest: row.builderProfileDigest,
+  }
+  try {
+    const existing = await readRuntimeRow(bucket)
+    if (existing !== undefined && existing.digest !== null) return
+    await writeRuntimeRow({
+      bucket,
+      digest: null,
+      status: 'failed',
+      platforms: [],
+      builtBy: row.builderId,
+      builtAt: row.finishedAt === null ? Date.now() : Number(row.finishedAt),
+    })
+  } catch (error) {
+    getLogger().warn({ err: error, buildId: row.id }, '登记构建失败行失败（不影响任务结局）')
+  }
+}
+
+/**
+ * 端点用：拿任务当前快照（DB 权威；运行中会向 builder 拉一次最新进度）。
+ *
+ * `expectedInstanceId` 只是兼容旧路径：P1-25c-2 起任务 Global，**不再**按实例过滤。
+ */
+export async function getSandboxBuildJob(buildId: string, expectedInstanceId?: string): Promise<SandboxBuildJob | undefined> {
+  void expectedInstanceId
+  const ephemeral = ephemeralJobs.get(buildId)
+  if (ephemeral !== undefined) return ephemeral
+  const row = await findJob(buildId)
+  if (row === undefined) return readCachedJob(buildId)
+  const refreshed = await refreshJob(row)
+  return buildJobSnapshotOf(refreshed)
+}
+
+/**
+ * 取消任务：调 builder 取消（真终止 `docker buildx`），本地标 `canceled` 并放锁。
+ *
+ * 幂等：已终态 / 查不到都不报错（查不到回 `undefined`，由路由转 404）。
+ */
+export async function cancelSandboxBuild(buildId: string, expectedInstanceId?: string): Promise<SandboxBuildJob | undefined> {
+  void expectedInstanceId
+  const ephemeral = ephemeralJobs.get(buildId)
+  if (ephemeral !== undefined) return ephemeral
+  const row = await findJob(buildId)
+  if (row === undefined) return readCachedJob(buildId)
+  if (DB_TO_JOB_STATUS[row.status] === 'running') {
+    const target = targetOf(row.builderId)
+    const secret = config.sandbox.builderSigningKey
+    if (target !== undefined && secret !== undefined && row.builderJobId !== null) {
+      try {
+        const result = await cancelBuilderJob(target, row.builderJobId, { secret })
+        if (result.canceled) {
+          // 用户点取消 = 明确意图；builder 的 runner 会 abort，状态在下一拍前可能仍是 running
+          row.status = 'CANCELED'
+          row.phase = 'done'
+          row.finishedAt = BigInt(Date.now())
+        } else {
+          // 已结束（成功/失败）：以 builder 快照为准，别把已成功的构建标成 canceled
+          const snapshot = await getBuilderJob(target, row.builderJobId, { secret })
+          applyBuilderSnapshot(row, snapshot)
+        }
+      } catch (error) {
+        getLogger().warn({ err: error, buildId }, 'builder 取消失败（本地仍标 canceled）')
+        row.status = 'CANCELED'
+        row.phase = 'done'
+        row.finishedAt = BigInt(Date.now())
+      }
+    } else {
+      row.status = 'CANCELED'
+      row.phase = 'done'
+      row.finishedAt = BigInt(Date.now())
+    }
+    await captureBuilderLogs(row)
+    await persistJob(row)
+    await releaseBuildLock(row.idempotencyKey, row.id)
+  }
+  return buildJobSnapshotOf(row)
+}
+
+/** 构建任务归属校验（路由用；ADMIN 放行 —— 与其它资源"本人 + ADMIN"的口径一致） */
+export function buildJobBelongsTo(rowUserId: string, auth: { userId: string; isAdmin: boolean }): boolean {
+  return auth.isAdmin || rowUserId === auth.userId
+}
+
+/** 查任务归属（路由在返回前调用；不存在 ⇒ `undefined`） */
+export async function buildJobOwnerOf(buildId: string): Promise<{ userId: string; agentId: string } | undefined> {
+  const row = await findJob(buildId)
+  if (row === undefined) return undefined
+  return { userId: row.userId, agentId: row.agentId }
+}
+
+// ═════════════════════════════ docker build 输出解析（v1 保留给 nodeBootstrap）═════════════════════════════
+
+/** 阶段顺序（**只前进**；v1 的 docker build 输出解析用） */
 export const SANDBOX_BUILD_PHASE_ORDER: readonly SandboxBuildPhase[] = [
   'queued',
   'preparing',
@@ -217,32 +966,14 @@ export const SANDBOX_BUILD_PHASE_ORDER: readonly SandboxBuildPhase[] = [
   'done',
 ]
 
-/** 每个阶段的**百分比下限**（避免"阶段变了、条却不动"）—— 也是纯判据，供回归逐条核对 */
-const PHASE_PROGRESS_FLOOR: Readonly<Record<SandboxBuildPhase, number>> = {
-  queued: 0,
-  preparing: 0.05,
-  apt: 0.2,
-  language: 0.4,
-  verifying: 0.9,
-  done: 1,
-}
-
-/** 一行 docker build 输出的**解读结果**（纯数据；`undefined` 字段 = 这一行没给出该信息） */
+/** 一行 docker build 输出的解读结果（纯数据；`undefined` 字段 = 这一行没给出该信息） */
 export interface BuildLineInterpretation {
-  /** 若这一行是"步进度"行，给出 0.1..0.85 的百分比（首尾预留给准备与自检） */
   progress?: number
-  /** 若这一行命中某阶段关键字，给出该阶段 */
   phase?: SandboxBuildPhase
-  /** 阶段文案的"人话细节"（组件名 / RUN 概要） */
   detail?: string
 }
 
-/**
- * 把 docker build 的一行输出翻成"阶段 + 百分比"（**纯函数、零 IO**：便于回归逐条核对）。
- *
- * BuildKit：`#5 [2/5] RUN set -eux; ...`；经典：`Step 2/5 : RUN ...`。
- * ⚠️ 认不出的一律返回空对象（`{}`）—— 解析失败**只影响观感**，不影响构建本身。
- */
+/** 把 docker build 的一行输出翻成"阶段 + 百分比"（纯函数、零 IO；nodeBootstrap 用） */
 export function interpretBuildLine(line: string): BuildLineInterpretation {
   const result: BuildLineInterpretation = {}
   const buildkit = /#\d+\s+\[(?:\w+\s+)?(\d+)\/(\d+)\]/u.exec(line)
@@ -266,22 +997,6 @@ export function interpretBuildLine(line: string): BuildLineInterpretation {
   return result
 }
 
-/** 更新阶段（**只前进**；顺带把百分比抬到该阶段下限） */
-function advancePhase(job: BuildJobState, phase: SandboxBuildPhase, detail?: string): void {
-  if (SANDBOX_BUILD_PHASE_ORDER.indexOf(phase) < SANDBOX_BUILD_PHASE_ORDER.indexOf(job.phase)) return
-  job.phase = phase
-  job.detail = detail !== undefined && detail !== '' ? detail : null
-  job.progress = Math.max(job.progress, PHASE_PROGRESS_FLOOR[phase])
-}
-
-/** 把一行输出应用到 job（阶段只前进、进度只增不减）—— 解析逻辑全在 {@link interpretBuildLine} */
-function consumeBuildLine(job: BuildJobState, line: string): void {
-  const interpreted = interpretBuildLine(line)
-  if (interpreted.progress !== undefined) job.progress = Math.max(job.progress, interpreted.progress)
-  if (interpreted.phase !== undefined) advancePhase(job, interpreted.phase, interpreted.detail)
-}
-
-/** 从一行输出里挤出"人话细节"（组件名 / RUN 的概要），仅供阶段文案用；过长就截断 */
 function phaseDetail(line: string): string | undefined {
   const component = /=== 组件：([^=]+=[^\s]+) ===/u.exec(line)
   if (component?.[1] !== undefined) return component[1]
@@ -290,264 +1005,92 @@ function phaseDetail(line: string): string | undefined {
   return undefined
 }
 
-/** 追加日志（保留尾部，避免几何膨胀） */
-function appendLog(job: BuildJobState, chunk: string): void {
-  job.log += chunk
-  if (job.log.length > BUILD_LOG_TAIL_CHARS) job.log = job.log.slice(-BUILD_LOG_TAIL_CHARS)
-}
-
-/** 构建子进程收尾：定状态、清句柄、登记保留期 */
-function finishJob(job: BuildJobState, status: 'succeeded' | 'failed' | 'canceled', error: string | null): void {
-  if (job.status !== 'running') return
-  if (job.timer !== undefined) clearTimeout(job.timer)
-  job.child = undefined
-  job.status = status
-  job.image = status === 'succeeded' ? job.tag : null
-  job.error = error
-  if (status === 'succeeded') {
-    job.phase = 'done'
-    job.detail = null
-    job.progress = 1
-  }
-  tagToJob.delete(job.tag)
-  retainThenDrop(job)
-  getLogger().info(
-    { buildId: job.buildId, variant: job.variant, tag: job.tag, status, durationMs: Date.now() - job.startedAtMs },
-    '按需构建运行时镜像任务结束（P1-17a）',
-  )
-}
+// ═════════════════════════════ 僵尸任务对账 ═════════════════════════════
 
 /**
- * 启动一个运行时构建**任务**（P1-17a · 定案 B）。
+ * `RUNNING` 任务多久没被刷新就值得向 builder 复核一次。
  *
- * 口径：见文件头。**立刻返回快照**（不阻塞在 `docker build` 上）。
+ * 与 {@link isZombieStart} 同一量级：短于 builder 调用超时的两倍，"很久没动"可能只是长 RUN 阶段；
+ * 超过它就必须问一次 —— builder 可能已经重启（内存态丢失），控制面却还停在 `verifying`。
  */
-export async function startSandboxRuntimeBuild(
-  components: readonly SandboxRuntimeSelection[],
-  options: { expectedInstanceId?: string } = {},
-): Promise<SandboxBuildJob> {
-  // 多实例：请求被路由到了"不是用户点名的那台" ⇒ 不起构建（否则用户以为在 B 构建，实际在 A）
-  if (options.expectedInstanceId !== undefined && options.expectedInstanceId !== config.sandbox.instanceId) {
-    return settleImmediately({
-      variant: sandboxVariantIdFromSelection(components),
-      label: sandboxVariantLabel(sandboxVariantIdFromSelection(components)),
-      tag: '',
-      status: 'failed',
-      phase: 'done',
-      progress: 1,
-      image: null,
-      error: `构建请求落到了实例 ${config.sandbox.instanceId}，但目标是 ${options.expectedInstanceId}；请重试（网关下次可能路由到目标实例）`,
-    })
-  }
-  const variant = sandboxVariantIdFromSelection(components)
-  const label = sandboxVariantLabel(variant)
+const BUILD_JOB_STALE_MS = Math.max(120_000, config.sandbox.builderCallTimeoutMs * 2)
+const BUILD_JOB_RECONCILE_INTERVAL_MS = 60_000
 
-  const versions = await loadRuntimeVersions()
-  const context = config.sandbox.runtimeBuildContext
-  if (versions === undefined || context === undefined) {
-    return settleImmediately({
-      variant,
-      label,
-      tag: '',
-      status: 'failed',
-      phase: 'done',
-      progress: 1,
-      image: null,
-      error: '本机未配置按需构建上下文（SANDBOX_RUNTIME_BUILD_CONTEXT / 仓库 infra 不在），请运维先构建运行时镜像',
-    })
+/**
+ * 对账 `RUNNING` 的构建任务：向 builder 重新拉快照。
+ *
+ * 为什么需要它：builder **不持久化**任务（设计稿 §7.2 第 7 步），重启后旧 buildId 不存在。
+ * 如果没人再轮询那个任务（用户关掉了构建弹窗 / 换了页面），`build_jobs` 会永远停在 `RUNNING`，
+ * 管理页也就一直显示"运行中"。这里按 `updatedAt` 找出久未刷新的行，交给 {@link refreshJob}：
+ *   · builder 回 `unknown-job` ⇒ 标 `FAILED`（`app.m356`）；
+ *   · builder 还能答 ⇒ 推进度并刷新 `updatedAt`（下一轮不再算 stale）；
+ *   · builder 暂时不可达 ⇒ 保留原样，下一轮再试。
+ *
+ * 单轮上限 50：构建任务量级是"几台 builder × 少量并发"，不做全表扫。
+ */
+export async function reconcileStaleBuildJobs(options: { now?: number; staleMs?: number } = {}): Promise<{
+  checked: number
+  refreshed: number
+  failed: number
+}> {
+  const now = options.now ?? Date.now()
+  const staleMs = Math.max(0, options.staleMs ?? BUILD_JOB_STALE_MS)
+  const rows = await getPrisma().buildJob.findMany({
+    where: { status: 'RUNNING', updatedAt: { lt: new Date(now - staleMs) } },
+    orderBy: { updatedAt: 'asc' },
+    take: 50,
+  })
+  let refreshed = 0
+  let failed = 0
+  for (const raw of rows) {
+    const row = raw as unknown as BuildJobRow
+    const before = row.status
+    try {
+      await refreshJob(row)
+    } catch (error) {
+      getLogger().warn({ err: error, buildId: row.id }, '对账僵尸构建任务失败（保留原状，下一轮再试）')
+      continue
+    }
+    if (row.status === 'FAILED' && before !== 'FAILED') failed += 1
+    else refreshed += 1
   }
-  // 全部选择项都没认出来（空集合 = none 除外）⇒ 拒绝（避免给一个"什么都没装"的镜像）
-  if (components.length > 0 && variant === 'none') {
-    return settleImmediately({
-      variant,
-      label,
-      tag: '',
-      status: 'failed',
-      phase: 'done',
-      progress: 1,
-      image: null,
-      error: '没有可识别的语言+版本（语言或版本不合法）',
-    })
+  if (rows.length > 0) {
+    getLogger().info({ checked: rows.length, refreshed, failed }, '僵尸构建任务对账完成')
   }
-
-  const tag = versions.runtimeImageRef(variant)
-  // 已有同变体镜像（任意层版本）⇒ 认为已就绪，**不起构建**，直接回一个成功快照
-  const refs = await listRuntimeImages(config.sandbox.runtimeRepo)
-  const already = refs.some((ref) => ref.replace(/-v\d+$/u, '') === tag.replace(/-v\d+$/u, ''))
-  if (already) {
-    getLogger().info({ variant, tag }, '运行时镜像已存在 ⇒ 跳构建（P1-17a 按需构建）')
-    return settleImmediately({
-      variant,
-      label,
-      tag,
-      status: 'succeeded',
-      phase: 'done',
-      progress: 1,
-      image: tag,
-      error: null,
-    })
-  }
-
-  // 去重：同 tag 已有一个**在跑**的 job ⇒ 复用它的快照（不再起一个 build）
-  const existingId = tagToJob.get(tag)
-  if (existingId !== undefined) {
-    const existing = jobs.get(existingId)
-    if (existing !== undefined && existing.status === 'running') return snapshot(existing)
-  }
-
-  const job: BuildJobState = {
-    buildId: randomUUID(),
-    instanceId: config.sandbox.instanceId,
-    variant,
-    label,
-    tag,
-    startedAtMs: Date.now(),
-    status: 'running',
-    phase: 'queued',
-    detail: null,
-    progress: 0,
-    log: '',
-    image: null,
-    error: null,
-    child: undefined,
-    timer: undefined,
-  }
-  jobs.set(job.buildId, job)
-  tagToJob.set(tag, job.buildId)
-
-  // 串行：排在前一个 build 之后（每个 job 自己起进程，串行只是"同一时刻只有一个在跑"）
-  buildChain = buildChain.then(() => runBuildProcess(job, context, components)).catch(() => undefined)
-
-  return snapshot(job)
+  return { checked: rows.length, refreshed, failed }
 }
 
-/** 真正跑 `docker build`（在串行链上被调用）；返回的 promise 在进程收尾时 resolve */
-function runBuildProcess(
-  job: BuildJobState,
-  context: string,
-  components: readonly SandboxRuntimeSelection[],
-): Promise<void> {
-  return new Promise<void>((resolvePromise) => {
-    if (job.status !== 'running') {
-      // 排在链上期间被取消了 ⇒ 直接收尾
-      resolvePromise()
-      return
-    }
-    advancePhase(job, 'preparing')
-    const componentsArg = sandboxComponentsArg(components)
-    const args = [
-      'build',
-      '-f',
-      resolve(context, 'Dockerfile'),
-      '-t',
-      job.tag,
-      '--build-arg',
-      `BASE_IMAGE=${config.sandbox.image ?? ''}`,
-      '--build-arg',
-      `COMPONENTS=${componentsArg}`,
-      '--build-arg',
-      // ⚠️ 空串会让 apt-source.sh 回落到镜像自带的官方源（`deb.debian.org`）—— 在只能慢速出网的
-      //    环境下那就是"卡在 apt"的来源；`.env.node` 里配 `SANDBOX_APT_MIRROR` 才是正解。
-      `APT_MIRROR=${process.env.SANDBOX_APT_MIRROR ?? ''}`,
-      '--build-arg',
-      // 网速闸门（KB/s；0 = 关）：低于它就不再干等，换源/报清楚原因。见 infra/sandbox/apt-source.sh。
-      `APT_MIN_BPS=${process.env.SANDBOX_APT_MIN_BPS ?? '32'}`,
-      '--build-arg',
-      `NODE_DIST_MIRROR=${process.env.SANDBOX_NODE_DIST_MIRROR ?? ''}`,
-      '--build-arg',
-      `RUST_DIST_MIRROR=${process.env.SANDBOX_RUST_DIST_MIRROR ?? ''}`,
-      context,
-    ]
-    getLogger().info({ buildId: job.buildId, variant: job.variant, tag: job.tag, components: componentsArg }, '按需构建运行时镜像开始（P1-17a）')
+let buildReconcileTimer: NodeJS.Timeout | undefined
+let buildReconcileTicking: Promise<void> | undefined
 
-    let child: ChildProcessWithoutNullStreams
-    try {
-      // ⚠️ 强制 BuildKit：Dockerfile 里有 `RUN --mount=type=cache`（apt 缓存），经典构建器会直接报
-      //   `the --mount option requires BuildKit`。与 `pnpm sandbox:build` 的口径一致（那边也带这个变量）。
-      // ⚠️ `resolveDockerBin()` / `withDockerEnv()`：宿主 dev 下后端 PATH 里没有 `/usr/local/bin`
-      //   （OrbStack 的 CLI 在那里）⇒ 裸名 `docker` 会 `ENOENT`。容器里配置值是绝对路径，两者恒等。
-      child = spawn(resolveDockerBin(), args, {
-        cwd: context,
-        env: withDockerEnv({ ...process.env, DOCKER_BUILDKIT: '1' }),
-      })
-    } catch (error) {
-      finishJob(job, 'failed', `docker build 启动失败：${error instanceof Error ? error.message : String(error)}`)
-      resolvePromise()
-      return
-    }
-    job.child = child
+/** 启动僵尸构建任务对账器（进程级；启动先跑一轮，之后每 60s） */
+export function startBuildJobReconciler(): boolean {
+  if (buildReconcileTimer !== undefined) return false
+  runBuildReconcileTick()
+  buildReconcileTimer = setInterval(runBuildReconcileTick, BUILD_JOB_RECONCILE_INTERVAL_MS)
+  buildReconcileTimer.unref()
+  return true
+}
 
-    // 超时兜底：杀进程 + 标失败
-    job.timer = setTimeout(() => {
-      appendLog(job, `\n[build] 超时（${BUILD_TIMEOUT_MS}ms），已终止\n`)
-      child.kill('SIGKILL')
-    }, BUILD_TIMEOUT_MS)
-    job.timer.unref?.()
-
-    // 逐行解析（半行先攒着，遇 \n 再消费整行）
-    let pending = ''
-    const onChunk = (chunk: Buffer): void => {
-      pending += chunk.toString('utf8')
-      const lines = pending.split('\n')
-      pending = lines.pop() ?? ''
-      for (const line of lines) {
-        appendLog(job, `${line}\n`)
-        consumeBuildLine(job, line)
-      }
-    }
-    child.stdout.on('data', onChunk)
-    child.stderr.on('data', onChunk)
-
-    child.on('error', (error) => {
-      appendLog(job, `\n[build] 子进程错误：${error.message}\n`)
-    })
-    child.on('close', (code) => {
-      if (pending !== '') {
-        appendLog(job, pending)
-        consumeBuildLine(job, pending)
-      }
-      if (job.status !== 'running') {
-        // 已被取消（cancelSandboxBuild 已定状态）
-        resolvePromise()
-        return
-      }
-      if (code === 0) {
-        finishJob(job, 'succeeded', null)
-      } else {
-        finishJob(job, 'failed', `docker build 失败（退出码 ${String(code)}）：\n${job.log.slice(-2000)}`)
-      }
-      resolvePromise()
-    })
+export async function stopBuildJobReconciler(): Promise<void> {
+  if (buildReconcileTimer !== undefined) {
+    clearInterval(buildReconcileTimer)
+    buildReconcileTimer = undefined
+  }
+  const pending = buildReconcileTicking
+  if (pending !== undefined) await pending.catch((error: unknown) => {
+    getLogger().debug({ err: error }, '等待在飞的僵尸构建任务对账时出错（进程正在退出，已忽略）')
   })
 }
 
-/**
- * 端点用：拿一个构建任务的当前快照；查不到返回 `undefined`。
- *
- * @param expectedInstanceId 给了就**只认**这台实例上的任务（多实例下：防止同一个 buildId 的
- *        轮询被路由到别的实例后，恰好撞上它自己那条无关任务 —— 概率极低，但判据应当是显式的）
- */
-export function getSandboxBuildJob(buildId: string, expectedInstanceId?: string): SandboxBuildJob | undefined {
-  const job = jobs.get(buildId)
-  if (job === undefined) return undefined
-  if (expectedInstanceId !== undefined && job.instanceId !== expectedInstanceId) return undefined
-  return snapshot(job)
-}
-
-/**
- * 取消一个构建任务：杀 docker build 进程、标 `canceled`。
- *
- * ⚠️ 幂等：终态（或查不到）时不报错，回当前快照（或 `undefined`）—— 前端点两次取消不该炸。
- */
-export function cancelSandboxBuild(buildId: string, expectedInstanceId?: string): SandboxBuildJob | undefined {
-  const job = jobs.get(buildId)
-  if (job === undefined) return undefined
-  if (expectedInstanceId !== undefined && job.instanceId !== expectedInstanceId) return undefined
-  if (job.status === 'running') {
-    appendLog(job, '\n[build] 用户取消，已终止\n')
-    // 先定状态再杀进程：close 回调看见 status !== running 就不再改结局
-    finishJob(job, 'canceled', '构建已取消')
-    job.child?.kill('SIGKILL')
-  }
-  return snapshot(job)
+function runBuildReconcileTick(): void {
+  if (buildReconcileTicking !== undefined) return
+  buildReconcileTicking = reconcileStaleBuildJobs()
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      getLogger().warn({ err: error }, '僵尸构建任务对账出错（下一轮继续）')
+    })
+    .finally(() => {
+      buildReconcileTicking = undefined
+    })
 }

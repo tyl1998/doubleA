@@ -116,7 +116,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok({ ...(await listWorkspaceFiles(request.params.id)), servingInstanceId: config.sandbox.instanceId })
+      return ok({ ...(await listWorkspaceFiles(request.params.id)), servingInstanceId: config.sandbox.controlPlaneId })
     },
   )
 

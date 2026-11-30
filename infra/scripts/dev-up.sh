@@ -2,6 +2,8 @@
 # =====================================================================
 # dev-up.sh — 拉起开发依赖服务（postgres / redis / minio）
 #
+# ⚠️ 只拉依赖，**不含** sandbox-host / sandbox-builder（应用层）：完整开发环境用 dev-run.sh。
+#
 # 与 dev-up.ps1 **行为等价**，供 macOS / Linux 使用（本机为 macOS）。
 # 步骤：
 #   1. 校验 infra/.env 存在（缺失则从 .env.example 复制并提示填密钥）

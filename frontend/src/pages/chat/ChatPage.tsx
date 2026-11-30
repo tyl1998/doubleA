@@ -1755,6 +1755,7 @@ useEffect(() => {
                   onSelectRuntime={handleSelectRuntime}
                   preferredInstance={preferredInstanceId}
                   onPreferredInstanceChange={handleSelectInstance}
+                  agentId={agentId}
                 />
               </aside>
             ) : (
@@ -1767,6 +1768,7 @@ useEffect(() => {
                   onSelectRuntime={handleSelectRuntime}
                   preferredInstance={preferredInstanceId}
                   onPreferredInstanceChange={handleSelectInstance}
+                  agentId={agentId}
                 />
               </aside>
             )

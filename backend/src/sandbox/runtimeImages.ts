@@ -5,18 +5,20 @@
  * 运行时可选项**由后端从本机镜像探测得到** —— "有就提供、没有就不提供"，**不写死枚举**。
  *
  * ─────────────────────────────────────────────────────────────────────
- * tag 约定（`infra/sandbox/versions.mjs` 与这里必须一致）
+ * v2 口径（P1-25e-5）
  * ─────────────────────────────────────────────────────────────────────
- *   `doubulea/sandbox-runtime:<id>-v<层版本>`   —— id 是运行时名（`python310` / `node22-python38`…），
- *   `-v<数字>` 是**层内容版本**（`RUNTIME_LAYER_VERSION`），用来区分"同一 id 的不同构建"。
- *   ⇒ 解析 id 用**最后一个 `-v<数字>`** 切开（id 自己可能含 `-`，见组合名 `node22-python38`）。
+ *   运行时的权威引用是 `release.json` 的 digest（`runtimes[variant]`）与 `sandbox_runtimes` 桶；
+ *   本文件里的 refs 解析只保留给旧调用方（tag 不再有新构建产出，也没有回退镜像）。
  *
  * ⚠️ 本文件**零 `config` / 零 DB / 零 Docker**：`listSandboxRuntimes`（refs → 列表）与
- *    `resolveSandboxRuntimeImage`（id + 列表 + 回退 → 镜像）都能在自证脚本里逐条核对。
+ *    `resolveSandboxRuntimeImage`（id + 列表 → 镜像）都能在自证脚本里逐条核对。
  *    取 refs 的动作在 `sandbox/docker.ts#listRuntimeImages`（薄封装）。
+ *
+ * ★ P1-25c-3：**不再有任何回退镜像** —— 列表里没有请求的 runtime ⇒ 返回 `undefined`，
+ *   由 `ensureSandbox` 回 `RUNTIME_NOT_READY`（409 + `data.code`）。
  */
 
-import { sandboxVariantLabel } from '@doubulea/shared'
+import { SANDBOX_VARIANT_EMPTY, sandboxVariantLabel } from '@doubulea/shared'
 
 import type { SandboxRuntimeItem } from '@doubulea/shared'
 
@@ -52,7 +54,7 @@ export function runtimeLayerVersionFromImageRef(ref: string, repo: string): numb
  * 从一堆镜像 ref 里收集**可用运行时**：每个 id 取**层版本最大**的那一份。
  *
  * 排序：按 id 字典序（稳定，便于前端与排障逐条比对）。
- * ⚠️ 结果里**不含** `SANDBOX_IMAGE`（那是回退镜像、不是"可选运行时"；由 `fallbackImage` 单独给）。
+ * ⚠️ 结果里**不含** `SANDBOX_IMAGE`（那是回退镜像、不是"可选运行时"）。
  */
 export function listSandboxRuntimes(refs: readonly string[], repo: string): SandboxRuntimeItem[] {
   const best = new Map<string, { image: string; version: number }>()
@@ -69,17 +71,21 @@ export function listSandboxRuntimes(refs: readonly string[], repo: string): Sand
 }
 
 /**
- * 按会话的 `runtime`（id）选镜像；列表里没有该 id ⇒ 回退 `fallback`（通常是 `SANDBOX_IMAGE`）。
+ * 按会话的 `runtime`（id）选镜像；列表里没有该 id ⇒ `undefined`（**不回退**）。
  *
- * ⚠️ `fallback` 本身 `undefined`（没配 `SANDBOX_IMAGE`）时返回 `undefined`，由调用方
- * （`ensureSandbox`）走显式失败 —— 本函数不替调用方决定"没配置怎么办"。
- * ⚠️ **找不到 id 不抛错**：老会话的 runtime 可能在本机没有对应镜像（换机/换镜像集），
- *    回退到 toolkit 能让它**继续能跑**（比"起不来"好），并留一条 warn 观测。
+ * ★ P1-25c-3：删除"runtime 不在清单 ⇒ 静默回退 `SANDBOX_IMAGE`"的分支。
+ *   用户选的 `python3.12` 悄悄跑在 toolkit（空环境）里，比一条明确错误难查得多；
+ *   调用方（`ensureSandbox`）据此回 `RUNTIME_NOT_READY`。
+ *
+ * ⚠️ `''` 与 `none` 是同一个变体（`shared#SANDBOX_VARIANT_EMPTY`）：前者是"用户没选语言"的
+ *    历史落点，后者是目录里的显式 id —— 两者都必须命中 `none` 那份镜像，不能互相回退。
+ * ⚠️ **本函数不比较层版本**：同一 id 的最新一份由 {@link listSandboxRuntimes} 先挑好。
  */
 export function resolveSandboxRuntimeImage(
   runtimeId: string,
   runtimes: readonly SandboxRuntimeItem[],
-  fallback: string | undefined,
 ): string | undefined {
-  return runtimes.find((item) => item.id === runtimeId)?.image ?? fallback
+  const trimmed = runtimeId.trim()
+  const variant = trimmed === '' ? SANDBOX_VARIANT_EMPTY : trimmed
+  return runtimes.find((item) => item.id === variant)?.image
 }

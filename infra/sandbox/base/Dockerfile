@@ -1,23 +1,31 @@
-# 沙箱 base 层（P0-3-1）—— 依据 `docs/子方案/沙箱与引擎集成.md` §五 1
+# 沙箱 base 层（P0-3-1；P1-25b-1 收窄为「稳定系统层」）—— 依据 `docs/子方案/沙箱与引擎集成.md` §五 1
+# 与 `docs/子方案/沙箱制品与部署解耦.md` §5.3（v2 分层语义）
 #
-# ⚠️ **刻意不写 `# syntax=docker/dockerfile:1`**：本文件（以及 toolkit）**没有用任何 BuildKit 独有语法**
-#    （无 heredoc、无 `--mount=type=cache`），而那条指令会让构建先去 registry 拉一份 frontend 镜像
-#    （`docker/dockerfile:1`）。P0-3-1 实测本机那次 HEAD 请求被 registry 镜像站回了 **403** ⇒
+# ⚠️ **刻意不写 `# syntax=docker/dockerfile:1`**：本文件（以及 toolbox / agent）**没有用任何 BuildKit
+#    独有语法**，而那条指令会让构建先去 registry 拉一份 frontend 镜像（`docker/dockerfile:1`）。
+#    P0-3-1 实测本机那次 HEAD 请求被 registry 镜像站回了 **403** ⇒
 #    `failed to resolve source metadata for docker.io/docker/dockerfile:1`，一个与镜像内容无关的失败。
 #    将来真要加 BuildKit 独有语法，再把指令加回来，并接受"构建依赖一个外部 frontend 镜像"这件事。
 # ═══════════════════════════════════════════════════════════════════════════
-# 【这一层装什么】
-#   Node 运行时 + **pin 版本的 pi** + 桥扩展 + 非 root 用户 + 只读层里的 pi 配置。
+# 【这一层装什么（v2）】
+#   OS + Node + **pin 版本的 pi** + 稳定 entrypoint + 最小系统依赖（bash / ca-certificates / tini）
+#   + 非 root 用户 + `/work`。
 #
-# 【这一层刻意不装什么】
-#   python / pandas / jq / git / ripgrep —— 全在 toolkit 层。
-#   分层的理由（§五 1）：改一层不必重建全镜像，且同一只读层在宿主上**只有一份**，
-#   10 个容器共用（§九 1 的磁盘账本全靠这个）。
+# 【P1-25b-1 把什么搬走了 —— 这一层为什么变窄】
+#   设计稿 §5.3 把 base 定成**策略稳定**的系统层：改扩展 / settings / 公共工具都不该重建 runtime。
+#   于是本批把两类"高频变化"的东西移出 base：
+#     · **extensions / settings（pi 配置种子）→ `agent` 制品**（`/opt/pi/agent`，host 物化后挂载）；
+#     · **gen-models 生成器 → `agent-tools`**（`/opt/pi-tools/gen-models.mjs`）；
+#     · **公共工具（python3/pandas/jq/git/rg/ssh）→ `toolbox` 制品**（v1 在 toolkit，v2 独立）。
+#   ⇒ 这里**刻意不装** python / pandas / jq / git / ripgrep / openssh-client。
+#   ⚠️ 因此 `entrypoint.sh` 只调 `/opt/pi-tools/gen-models.mjs`；那份脚本**不在本镜像里**，
+#      由 host 物化 agent 制品后落在该路径（阶段 b-2）。纯 base 镜像单独 run 时那一步会被跳过
+#      （脚本不在 ⇒ 打一行提示，pi 照常起）—— 这是刻意的，见 entrypoint.sh。
 #
 # 【怎么构建 —— ⚠️ 不要手敲 docker build】
 #   本文件里 `PI_VERSION` / `NODE_IMAGE` 这类值**没有**有意义的默认值，它们由
-#     `pnpm sandbox:build`（= `infra/scripts/sandbox-build.mjs`）从
-#     `infra/sandbox/versions.mjs` 读出来注入。
+#     `pnpm sandbox:build`（= `infra/scripts/sandbox-build.mjs`）或 `pnpm release:build`
+#     （= `release/lib/sandbox-plan.mjs`）从 `infra/sandbox/versions.mjs` 读出来注入。
 #   手敲时缺参数会在下面第一道断言上**大声失败**（这是刻意的：唯一事实来源 + 显式失败，
 #   同 `06` §六 第 27 条）。要手敲调试就照脚本打印出来的那条 `docker build …` 抄。
 # ═══════════════════════════════════════════════════════════════════════════
@@ -112,57 +120,28 @@ RUN set -eux; \
     useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash agent; \
     id agent
 
-# ── 5. pi 配置 + 桥扩展（**只读层里的种子**，不落 work 卷；§五 1 / §五 3）──
-#   `/opt/pi/agent` 是**只读的种子**（不是 pi 的工作目录！），内容按上游 `configuration.md` 的
-#   `<agent-dir>` 排布：settings.json / extensions / skills / sessions 都在它下面。
-#
-#   三条刻意的决定：
-#   ① **根属主 + 0755/0644 ⇒ agent 可读不可写**：种子属于镜像、不属于会话。
-#   ② **里面没有 `auth.json`**：模型 Key 一律走容器环境变量注入（§五 3），
-#      即"Key 只在进程环境里、不在任何文件里"。⚠️ P0-3-4 起运行期会多出一份
-#      `models.json`（在**可写** agent-dir 里、由第 5b 节的生成器写），它**只含
-#      `${DOUBULEA_LLM_API_KEY}` 引用**，所以"配置能被 agent 读到"不再构成风险。
-#   ③ 桥扩展（`extensions/mcp-bridge/`）**本批只预烘焙空壳**，MCP 工具注册属 P0-3-9b。
-#
-#   ⚠️⚠️ **pi 不能直接跑在这个目录上**（构建期实测，见 entrypoint.sh 头部）：
-#   pi 读 settings.json 会先在同目录加锁，加不上就把整份 settings **判为 invalid 并忽略**。
-#   ⇒ 运行期的 agent-dir 必须可写，由 entrypoint 把种子**种**过去（`/tmp/pi-agent`）。
-#   这也解释了为什么这条不能靠"把这里 chmod 放宽"来修：P0-3-3 起 rootfs 只读，放宽也没用。
-COPY pi-agent/ /opt/pi/agent/
-RUN set -eux; \
-    chown -R root:root /opt/pi/agent; \
-    find /opt/pi/agent -type d -exec chmod 0755 {} +; \
-    find /opt/pi/agent -type f -exec chmod 0644 {} +; \
-    test -f /opt/pi/agent/settings.json; \
-    test -f /opt/pi/agent/extensions/mcp-bridge/index.ts; \
-    test -f /opt/pi/agent/extensions/workspace/index.ts; \
-    test -f /opt/pi/agent/extensions/skills/index.ts; \
-    test -f /opt/pi/agent/extensions/skills/contract.ts
-
-# entrypoint：播种（只读种子 → 可写 agent-dir）后 `exec pi "$@"`
-# 这里只做**语法**检查（`bash -n`）—— 播种的**行为**由 toolkit 的 selfcheck 真跑一次来验
-# （它才是最终镜像；base 层单独跑时 PI_CODING_AGENT_DIR 还没被播种过，验不出什么）。
+# ── 5. entrypoint（播种 + 生成 models.json，然后 `exec pi`）────────────────
+#   ⚠️ **P1-25b-1 起本层里没有种子、也没有生成器**：
+#     · 种子（settings.json / extensions）→ `agent` 制品，host 物化后挂到 `/opt/pi/agent`；
+#     · 生成器（gen-models.mjs）→ `agent-tools`，host 物化后放到 `/opt/pi-tools/gen-models.mjs`。
+#   entrypoint 仍是**本层**的稳定部分（"怎么起 pi"属于 base 的策略，不能随扩展一起变），
+#   它按 `PI_AGENT_SEED` / `PI_TOOLS_DIR` 两个 env 工作（见 entrypoint.sh 头部）。
+#   这里只做**语法**检查（`bash -n`）—— 播种与 models.json 的**行为**由 `agent` 制品的 selfcheck
+#   真跑一次来验（它才是最终形态；base 层单独跑时种子还没被物化，验不出什么）。
 COPY entrypoint.sh /opt/pi/entrypoint.sh
-RUN set -eux; chmod 0755 /opt/pi/entrypoint.sh; bash -n /opt/pi/entrypoint.sh
-
-# ── 5b. models.json 的生成器（P0-3-4）─────────────────────────────────────
-#   为什么必须在**运行期**生成、不能烤进种子：模型池地址（Provider 行）与模型名（Agent 行）
-#   都是每会话才知道的。生成器读后端注入的 `DOUBULEA_LLM_*` 环境变量，写出
-#   `$PI_CODING_AGENT_DIR/models.json`，且**Key 只以 `${DOUBULEA_LLM_API_KEY}` 引用落盘**
-#   （pi 的 `apiKey` 支持环境插值，`baseUrl`/`api` 不支持 —— 见 `gen-models.mjs` 文件头）。
-#   ⚠️ 放 `/opt/pi/`（与 entrypoint 同级）而**不是** `/opt/pi/agent/`：后者是 agent-dir 的种子，
-#   往里放东西会被播种进运行期 agent-dir，让 pi 把我们的脚本当成它的配置资源。
-COPY gen-models.mjs /opt/pi/gen-models.mjs
 RUN set -eux; \
-    chmod 0755 /opt/pi/gen-models.mjs; \
-    node --check /opt/pi/gen-models.mjs; \
-    test ! -e /opt/pi/agent/gen-models.mjs
+    chmod 0755 /opt/pi/entrypoint.sh; \
+    bash -n /opt/pi/entrypoint.sh; \
+    test ! -e /opt/pi/agent; \
+    test ! -e /opt/pi-tools
 
-# PI_AGENT_SEED = 只读种子；PI_CODING_AGENT_DIR = pi 实际使用的（**可写**）agent-dir。
-# 指到 `/tmp` 而不是 `/work` 是刻意的：`/work` 是产物扫描的范围（§十一），
+# PI_AGENT_SEED = 只读种子（由 **agent 制品**物化挂载到这里）；PI_CODING_AGENT_DIR = pi 实际使用的
+# （**可写**）agent-dir。指到 `/tmp` 而不是 `/work` 是刻意的：`/work` 是产物扫描的范围（§十一），
 # 而 session 文件在 §五 3 的硬约束里属于"绝不能带上 Key 的东西"。
+# PI_TOOLS_DIR = **agent-tools** 的物化落点（`gen-models.mjs` 在那里；见设计稿 §5.3）。
 ENV PI_AGENT_SEED=/opt/pi/agent
 ENV PI_CODING_AGENT_DIR=/tmp/pi-agent
+ENV PI_TOOLS_DIR=/opt/pi-tools
 
 # ── 6. 运行期形态 ───────────────────────────────────────────────────────
 #   `/work` 必须**在镜像里就存在、且属 agent**：具名卷首次挂载时继承挂载点的属主（同第 4 节）。

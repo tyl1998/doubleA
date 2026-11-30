@@ -33,8 +33,8 @@ import { config } from '../../config.js'
 import { getLogger } from '../../infra/logger.js'
 import { getPrisma } from '../../infra/prisma.js'
 import { workspaceRetentionCutoff } from '../../workspace/reapModel.js'
-import { readSandboxOwner } from '../owner.js'
 import { recycleSandbox } from '../manager.js'
+import { purgeSkillRuntimeDir } from '../skillSync.js'
 
 /** 目录名必须长这样才认（= `conversations.id` 的形态） */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
@@ -94,11 +94,7 @@ export async function reapExpiredSkillRuntimeDirs(options: { now?: Date } = {}):
   for (const row of expired) {
     const conversationId = row.id
     try {
-      const owner = await readSandboxOwner(conversationId).catch(() => undefined)
-      if (owner !== undefined && owner !== config.sandbox.instanceId) {
-        report.skippedForeign += 1
-        continue
-      }
+      // v2 的 owner = hostId（不是控制面 id）⇒ 不再按本实例过滤；清理经 host API 执行。
       if (await hasActiveSandbox(conversationId)) {
         report.skippedActive += 1
         continue
@@ -107,7 +103,7 @@ export async function reapExpiredSkillRuntimeDirs(options: { now?: Date } = {}):
       await recycleSandbox(conversationId, 'skill-runtime-expired').catch((error: unknown) => {
         logger.warn({ err: error, conversationId }, 'Skill reaper：停容器失败（仍继续删副本，下一轮重试）')
       })
-      await rm(join(config.skill.runtimeRoot, conversationId), { recursive: true, force: true })
+      await purgeSkillRuntimeDir(conversationId)
       report.removed += 1
       logger.info(
         { conversationId, cutoff: report.cutoff, retentionDays: config.workspace.retentionDays },
@@ -132,6 +128,9 @@ export async function reapExpiredSkillRuntimeDirs(options: { now?: Date } = {}):
  * @returns 删掉的目录数
  */
 export async function reapOrphanSkillRuntimeDirs(): Promise<number> {
+  // ★ 副本不在控制面盘上 —— 本地扫目录会看到空根（什么也删不到）。
+  //   孤儿副本由 host 的清理 / 显式 GC 处理。
+  return 0
   const root = config.skill.runtimeRoot
   let names: string[]
   try {

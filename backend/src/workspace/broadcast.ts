@@ -20,7 +20,7 @@
  *     广播丢了最坏是"这一拍没实时刷到"，重连/下一次对账会补齐；
  *   · **按会话订阅**：只在"本进程有该会话的订阅者"期间 `SUBSCRIBE`，最后一个订阅者离开即 `UNSUBSCRIBE`
  *     —— 不让每个实例都订阅全体会话（那是 `PSUBSCRIBE workspace.events.redis:*` 的做法，会被无关流量打满）；
- *   · **丢弃自己的回声**：消息体带 `instanceId`，等于 `config.sandbox.instanceId` 的直接忽略
+ *   · **丢弃自己的回声**：消息体带 `instanceId`，等于 `config.sandbox.controlPlaneId` 的直接忽略
  *     （本进程在 {@link broadcastWorkspaceEvent} 之前已经本地投递过了）；
  *   · **全链路失败只 debug**：实时性增强不该因为 Redis 抖动把写入路径拖出异常
  *     （事件已经落库，正确性不受影响）。
@@ -51,7 +51,7 @@ const subscribed = new Set<string>()
  * 失败只 debug —— 见文件头第 4 条。
  */
 export function broadcastWorkspaceEvent(conversationId: string, event: WorkspaceEventItem): void {
-  const payload: WorkspaceEventBroadcastMessage = { instanceId: config.sandbox.instanceId, event }
+  const payload: WorkspaceEventBroadcastMessage = { instanceId: config.sandbox.controlPlaneId, event }
   void ensureRedisConnected()
     .then((redis) => redis.publish(workspaceEventsChannel(conversationId), JSON.stringify(payload)))
     .catch((error: unknown) => {
@@ -112,7 +112,7 @@ function handleMessage(channel: string, raw: string): void {
   const { instanceId, event } = parsed as Partial<WorkspaceEventBroadcastMessage>
   if (typeof instanceId !== 'string' || typeof event !== 'object' || event === null) return
   // 自己的回声：本进程在 publish 时已经本地投递过，再投一次会让前端收到重复事件
-  if (instanceId === config.sandbox.instanceId) return
+  if (instanceId === config.sandbox.controlPlaneId) return
   const { id, type, path, at } = event as Partial<WorkspaceEventItem>
   if (typeof id !== 'string' || typeof type !== 'string' || typeof path !== 'string' || typeof at !== 'string') return
   const conversationId = conversationIdOfChannel(channel)

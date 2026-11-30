@@ -123,7 +123,6 @@ function desired(
   const base = {
     image: 'doubulea/sandbox-runtime:none-v1',
     conversationId: '00000000-0000-4000-8000-000000000001',
-    volumeName: 'doubulea-work-1',
     workspacePath: '/var/lib/doubulea/workspaces/c1',
     startedAt: new Date('2026-11-16T00:00:00Z'),
     network: 'doubulea-sandbox',
@@ -550,14 +549,17 @@ const contractModule = (await import(`${extensionDir}/contract.ts`)) as {
 // ═════════════════════════════════════════════════════════════════════
 {
   const versionsSource = readFileSync(join(repoRoot, 'infra/sandbox/versions.mjs'), 'utf8')
-  const baseMatch = /export const BASE_LAYER_VERSION = '(\d+)'/u.exec(versionsSource)
-  const toolkitMatch = /export const TOOLKIT_LAYER_VERSION = '(\d+)'/u.exec(versionsSource)
-  check('base 层版本 ≥ 8（b-2 加了 skills 扩展）', baseMatch !== null && Number(baseMatch[1]) >= 8, baseMatch?.[1] ?? 'missing')
-  check('toolkit 层版本 ≥ 11（跟随 base 换 tag）', toolkitMatch !== null && Number(toolkitMatch[1]) >= 11, toolkitMatch?.[1] ?? 'missing')
+  // P1-25e-5：v1 层号 tag 已删除（引用口径只有 release.json 的 digest）；这里只核对构建输入仍在。
+  check('versions.mjs 仍提供构建输入 PI_VERSION', versionsSource.includes('export const PI_VERSION'))
+  check(
+    'versions.mjs 不再提供沙箱 v1 层号 tag',
+    !/export const (?:BASE|TOOLKIT|RUNTIME|SIDECAR)_LAYER_VERSION/u.test(versionsSource),
+  )
 
-  const dockerfile = readFileSync(join(repoRoot, 'infra/sandbox/base/Dockerfile'), 'utf8')
-  check('Dockerfile 构建期断言 skills/index.ts（并入 mcp-bridge / workspace 那两条）', dockerfile.includes('test -f /opt/pi/agent/extensions/skills/index.ts'))
-  check('Dockerfile 构建期断言 skills/contract.ts', dockerfile.includes('test -f /opt/pi/agent/extensions/skills/contract.ts'))
+  // P1-25b-1 把种子 / 扩展从 base 搬进 agent 制品：断言应落在 agent 的 Dockerfile。
+  const dockerfile = readFileSync(join(repoRoot, 'infra/sandbox/agent/Dockerfile'), 'utf8')
+  check('agent Dockerfile 构建期断言 skills/index.ts（并入 mcp-bridge / workspace 那两条）', dockerfile.includes('test -f /opt/pi/agent/extensions/skills/index.ts'))
+  check('agent Dockerfile 构建期断言 skills/contract.ts', dockerfile.includes('test -f /opt/pi/agent/extensions/skills/contract.ts'))
 }
 
 console.log('')

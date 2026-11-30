@@ -20,11 +20,12 @@
  */
 
 import { CloudServerOutlined, PlusOutlined } from '@ant-design/icons'
-import { AutoComplete, Button, Checkbox, Modal, Progress, Radio, Tag, Tooltip, Typography, message } from 'antd'
+import { App, AutoComplete, Button, Checkbox, Modal, Progress, Radio, Tag, Tooltip, Typography } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   SANDBOX_BUILD_PHASE_KEY,
+  sandboxSelectionFromVariantId,
   sandboxVariantIdFromSelection,
   sandboxVariantLabel,
 } from '@doubulea/shared'
@@ -38,6 +39,7 @@ import {
   startSandboxBuild,
   useSandboxRuntimes,
 } from '../../api/sandbox.js'
+import { mergeRuntimeChoices, runtimeChoiceAction, type RuntimeChoice } from './runtimeSelectModel.js'
 
 /** 构建任务查询 key（按 `buildId`） */
 const buildJobQueryKey = (buildId: string | null) => ['sandbox-build-job', buildId] as const
@@ -83,6 +85,9 @@ export interface RuntimeSelectProps {
   /** 用户点名的实例（`null` = 自动） */
   preferredInstance?: string | null
   onPreferredInstanceChange?: (instanceId: string | null) => void
+  /** 构建任务的归属键（P1-25c-4；新会话还没有 conversationId，但 agentId 一直有） */
+  agentId?: string
+  conversationId?: string
 }
 
 export function RuntimeSelect({
@@ -91,8 +96,12 @@ export function RuntimeSelect({
   onSelect,
   preferredInstance = null,
   onPreferredInstanceChange,
+  agentId,
+  conversationId,
 }: RuntimeSelectProps) {
   const { t } = useT()
+  // 走上下文里的 message：静态 `message` 拿不到 ConfigProvider 主题，且与页面反馈通道口径不一致
+  const { message } = App.useApp()
   const query = useSandboxRuntimes()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -104,6 +113,12 @@ export function RuntimeSelect({
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [versions, setVersions] = useState<Record<string, string>>({})
   const [buildId, setBuildId] = useState<string | null>(null)
+  /** 构建弹窗**只是查看进度**（从列表里点"查看"进来的）：不参与"构建开始即打开"的联动 */
+  const [buildBuilding, setBuildBuilding] = useState(false)
+  const intentAppliedRef = useRef(false)
+  /** 构建日志的滚动位置：用户往上翻看时不强行拉回底部（控制台习惯） */
+  const buildLogRef = useRef<HTMLPreElement | null>(null)
+  const buildLogStickToBottomRef = useRef(true)
   const [buildingVariant, setBuildingVariant] = useState<string | null>(null)
   const [buildInstanceId, setBuildInstanceId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -112,28 +127,34 @@ export function RuntimeSelect({
   const data = query.data
   const instances = data?.instances ?? []
   const languages = data?.languages ?? []
+  const canBuild = data?.canBuild === true
+  const hostMode = data?.execution === 'host'
   /**
-   * **自动** 卡下的环境并集（P1-14 × P1-17a）：同一 id 只出现一次，并列出"哪几台有它"。
-   * `buildable` = 没有任何实例具备该环境的 id 时，由用户在自动卡里点「构建新环境」——
-   * 后端会挑一台 `canBuild` 的实例去构建（见 `POST /:id/instance` 的自动分支）。
+   * **可选环境**（P1-25c-4）：控制面目录（`catalog`）优先，旧后端回退到实例并集。
+   * 标签只表达安装态：`installed`（已就绪，直接选用）/ `pending`（待安装）；是否有 builder 是能力，
+   * 只体现在可点性和 tooltip 上。
    */
-  const union = useMemo(() => {
-    const map = new Map<string, { id: string; label: string; instances: string[] }>()
-    for (const item of instances) {
-      for (const entry of item.runtimes) {
-        const found = map.get(entry.id)
-        if (found === undefined) map.set(entry.id, { id: entry.id, label: entry.label, instances: [item.instanceId] })
-        else if (!found.instances.includes(item.instanceId)) found.instances.push(item.instanceId)
-      }
-    }
-    return [...map.values()].sort((left, right) => left.id.localeCompare(right.id))
-  }, [instances])
+  const choices = useMemo(
+    () => mergeRuntimeChoices({ catalog: data?.catalog, instances, canBuild }),
+    [data?.catalog, instances, canBuild],
+  )
   const autoBuildable = instances.find((item) => item.canBuild)?.instanceId ?? null
+  const buildAvailable = canBuild || autoBuildable !== null
   const selected = instances.find((item) => item.instanceId === preferredInstance)
 
   useEffect(() => {
-    if (open) setDraftInstance(preferredInstance)
-  }, [open, preferredInstance])
+    // host 模式的落点由控制面决定（`preferredInstance` 可能被自动落点写成某台 host），
+    // 弹窗里只有"自动"一张卡 ⇒ 重开时必须回到自动选中，否则看起来像选择丢了。
+    if (open) setDraftInstance(hostMode ? null : preferredInstance)
+  }, [open, preferredInstance, hostMode])
+
+  useEffect(() => {
+    // 正在构建时用户关掉了对话框（遮罩 / 取消）⇒ 不强行拉回，进度仍可从列表里再点开
+    if (buildId === null) {
+      setPickerOpen(false)
+      setBuildBuilding(false)
+    }
+  }, [buildId])
 
   const jobQuery = useQuery({
     queryKey: buildJobQueryKey(buildId),
@@ -147,6 +168,12 @@ export function RuntimeSelect({
   })
   const job: SandboxBuildJob | undefined = jobQuery.data
 
+  useEffect(() => {
+    const node = buildLogRef.current
+    if (node === null || !buildLogStickToBottomRef.current) return
+    node.scrollTop = node.scrollHeight
+  }, [job?.log])
+
   const resetPicker = (): void => {
     setChecked({})
     setVersions({})
@@ -157,19 +184,22 @@ export function RuntimeSelect({
     if (job === undefined) return
     if (job.status === 'succeeded') {
       message.success(
-        t('runtime.readyOk', {
-          label: job.label,
-          instance: job.instanceId ?? t('runtime.unknownInstance'),
-        }),
+        job.instanceId === null
+          ? t('runtime.readyOkBuilder', { label: job.label })
+          : t('runtime.readyOk', { label: job.label, instance: job.instanceId }),
       )
       void queryClient.invalidateQueries({ queryKey: sandboxRuntimesQueryKey })
       setPickerOpen(false)
+      setBuildBuilding(false)
       resetPicker()
       setBuildId(null)
       setBuildingVariant(null)
       setBuildInstanceId(null)
       setBuildTarget(null)
-      onPreferredInstanceChange?.(job.instanceId)
+      // v2 的构建任务在 builder 上跑（`instanceId=null`）：不要因此把用户点名的实例清掉。
+      if (job.instanceId !== null) onPreferredInstanceChange?.(job.instanceId)
+      // 切换成功 / 失败的提示由 onSelect（handleSelectRuntime）统一给；这里不提前报“已切换”，
+      // 也不重复弹第二次成功提示。
       onSelect(job.variant, true)
     } else if (job.status === 'failed') {
       message.error(
@@ -201,26 +231,80 @@ export function RuntimeSelect({
   )
   const pickedVariant = sandboxVariantIdFromSelection(selection)
 
-  const doBuild = (): void => {
-    if (selection.length === 0 || starting || buildTarget === null) return
+  /**
+   * 启动一次构建（**选中即构建**也走这里；不要求先点"构建并选用"）。
+   *
+   * `target` 在 host 模式下恒为 `null`：任务在 builder 上跑，落点由控制面调度；legacy 模式仍可点名实例。
+   */
+  const runBuild = (components: readonly SandboxRuntimeSelection[], target: string | null): void => {
+    if (components.length === 0 || starting || buildId !== null) return
     setStarting(true)
-    startSandboxBuild(selection, buildTarget)
+    startSandboxBuild([...components], { targetInstanceId: target, agentId, conversationId })
       .then((started) => {
         setBuildingVariant(started.variant)
         setBuildInstanceId(started.instanceId)
         setBuildId(started.buildId)
-        if (started.instanceId !== null && started.instanceId !== buildTarget && started.status === 'failed') {
+        if (started.instanceId !== null && started.instanceId !== target && started.status === 'failed') {
           message.warning(
-            t('runtime.buildMismatch', { actual: started.instanceId, target: buildTarget }),
+            t('runtime.buildMismatch', { actual: started.instanceId, target: target ?? t('runtime.builderAuto') }),
           )
         }
       })
       .catch((error: unknown) => {
+        // 启动失败不能留下“构建中 / 查看进度”的假状态；表单保留，用户可以直接重试。
+        setBuildingVariant(null)
+        setBuildInstanceId(null)
         message.error(
           t('runtime.buildStartFailed', { detail: error instanceof Error ? error.message : String(error) }),
         )
       })
       .finally(() => setStarting(false))
+  }
+
+  const doBuild = (): void => {
+    if (selection.length === 0 || starting) return
+    runBuild(selection, buildTarget)
+  }
+
+  /** 点一个环境：已就绪 ⇒ 直接选用；未就绪 ⇒ 选中即构建（P1-25c-4）；没有 builder ⇒ 明确提示 */
+  const selectChoice = (choice: RuntimeChoice): void => {
+    const action = runtimeChoiceAction(choice)
+    if (action === 'select') {
+      // 选中即提交并关掉弹窗 —— 否则它会压在"构建进度"弹窗下面，看起来像两种风格打架的叠层
+      setDraftInstance(null)
+      setOpen(false)
+      onSelect(choice.id, true)
+      return
+    }
+    if (action === 'blocked') {
+      message.warning(t('runtime.builderOffline'))
+      return
+    }
+    if (action === 'build') {
+      // 一次只跟踪一个构建：已有构建时不再覆盖 `buildId` / `buildingVariant`，直接打开当前进度。
+      if (buildId !== null) {
+        if (buildingVariant !== null && buildingVariant !== choice.id) message.warning(t('runtime.buildBusy'))
+        setOpen(false)
+        openBuildProgress()
+        return
+      }
+      if (starting) {
+        message.warning(t('runtime.buildBusy'))
+        return
+      }
+      const selectionOfChoice = sandboxSelectionFromVariantId(choice.id)
+      if (selectionOfChoice === undefined || selectionOfChoice.length === 0) {
+        message.error(t('runtime.buildStartFailed', { detail: choice.id }))
+        return
+      }
+      setBuildTarget(hostMode ? null : autoBuildable)
+      setOpen(false)
+      // 让等待 buildId 的那一拍也显示用户刚选的组合（而不是空白表单）。
+      setChecked(Object.fromEntries(selectionOfChoice.map((item) => [item.language, true])))
+      setVersions(Object.fromEntries(selectionOfChoice.map((item) => [item.language, item.version])))
+      setPickerOpen(true)
+      runBuild(selectionOfChoice, hostMode ? null : autoBuildable)
+    }
   }
 
   const doCancel = (): void => {
@@ -234,32 +318,71 @@ export function RuntimeSelect({
   }
 
   const building = buildId !== null
+  const buildPlace = job?.instanceId ?? buildInstanceId ?? null
   const progressPercent = Math.round((job?.progress ?? 0) * 100)
+  /**
+   * 列表里那张卡片上的环境**就是**本次构建产物 / 正在构建的那个：
+   * 选中它已无意义（选它只会再开一次只看进度的弹窗），卡片上直接给"查看进度"。
+   */
+  const buildingKey = buildingVariant !== null && buildPlace !== null ? `${buildPlace}:${buildingVariant}` : null
+  const isBuildingHere = (where: string | null, variantId: string): boolean =>
+    buildingKey !== null && buildingKey === `${where ?? ''}:${variantId}`
 
-  const openBuild = (instanceId: string): void => {
+  const openBuild = (instanceId: string | null): void => {
     setBuildTarget(instanceId)
     resetPicker()
     setPickerOpen(true)
   }
 
+  /** 打开只看进度的构建弹窗（构建在别的卡片下进行时，从那一行进来） */
+  const openBuildProgress = (): void => {
+    setBuildBuilding(true)
+    setPickerOpen(true)
+  }
+
+  /** 只看进度的那一屏：显示的是进行中的那次构建，不提供"换组件重新构建" */
+  const showProgressOnly = buildBuilding && building
+
+  /**
+   * 构建成功后把"构建的运行时"下发给调用方。
+   *
+   * 现在**选中环境会立刻关掉列表弹窗**，新会话态的实例预置是排在"运行时"之前落地的
+   * （见 `ChatPage#onConversationCreated`），所以运行时一变、落点就必须按新运行时重挑，
+   * 否则用户"选了环境"却仍落在只有旧环境的那台。延迟一拍让落点先落地，之后再提交运行时。
+   */
+  useEffect(() => {
+    if (conversationId !== undefined) return
+    if (runtime === '' || intentAppliedRef.current) return
+    intentAppliedRef.current = true
+    const timer = window.setTimeout(() => onSelect(runtime, true), 0)
+    return () => window.clearTimeout(timer)
+  }, [conversationId, runtime, onSelect])
+
   const confirm = (): void => {
     setOpen(false)
-    // 实例变化 → 先下发落点（后端可能 409：已被钉在别台 / 离线 / 缺能力，文案由它给）
-    if (draftInstance !== preferredInstance) onPreferredInstanceChange?.(draftInstance)
+    // 实例变化 → 先下发落点（后端可能 409：已被钉在别台 / 离线 / 缺能力，文案由它给）。
+    // host 模式下实例列表为空、落点由调度器决定 ⇒ 不在这里下发（避免无谓的 /instance 409）。
+    if (!hostMode && draftInstance !== preferredInstance) {
+      onPreferredInstanceChange?.(draftInstance)
+      // 只改了落点（没点环境）时也要说一声：改落点同样是"下次派活生效"
+      if (conversationId !== undefined) {
+        message.success(t('chat.instancePinned', { id: draftInstance ?? t('runtime.auto') }))
+      }
+    }
   }
 
   /** 按钮上显示"在哪台 · 什么环境"（没有选择时是"自动"） */
-  const summary = `${preferredInstance ?? t('runtime.auto')}`
+  const summary = hostMode ? t('runtime.auto') : `${preferredInstance ?? t('runtime.auto')}`
   const envLabel = runtime === '' ? t('runtime.emptyEnv') : sandboxVariantLabel(runtime)
   /**
    * 点名了实例，但它不在 `instances` 里（未就绪被后端滤掉 / 已离线）：
    * 这时弹窗里没有任何一张卡是选中的，用户会以为"选择丢了"—— 如实说出来。
    */
-  const missingInstance = preferredInstance !== null && selected === undefined
+  const missingInstance = !hostMode && preferredInstance !== null && selected === undefined
 
   return (
     <>
-      <Tooltip title={t('runtime.selectTooltip')}>
+      <Tooltip title={hostMode ? t('runtime.selectTooltipHost') : t('runtime.selectTooltip')}>
         <Button size="small" icon={<CloudServerOutlined />} loading={pending} onClick={() => setOpen(true)}>
           {summary} · {envLabel}
         </Button>
@@ -276,7 +399,7 @@ export function RuntimeSelect({
         okButtonProps={{ loading: pending }}
       >
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-          {t('runtime.modalLead')}
+          {hostMode ? t('runtime.modalLeadHost') : t('runtime.modalLead')}
           {selected === undefined || selected.known ? null : t('runtime.modalLeadUnknown')}
         </Typography.Paragraph>
         {missingInstance ? (
@@ -286,21 +409,21 @@ export function RuntimeSelect({
             {t('runtime.missingInstanceSuffix')}
           </Typography.Paragraph>
         ) : null}
-        <Radio.Group
-          value={draftInstance ?? ''}
+<Radio.Group
+            value={hostMode ? '' : draftInstance ?? ''}
           onChange={(event) => setDraftInstance(event.target.value === '' ? null : String(event.target.value))}
           style={{ display: 'block' }}
         >
           <div className="ws-env-list">
             <div
-              className={`ws-env-card ws-env-card--auto${draftInstance === null ? ' is-selected' : ''}`}
+              className={`ws-env-card ws-env-card--auto${hostMode || draftInstance === null ? ' is-selected' : ''}`}
               data-testid="ws-env-auto"
               onClick={() => setDraftInstance(null)}
             >
               <Radio value="" />
               <div className="ws-env-card__body">
-                <div className="ws-env-card__title">{t('runtime.autoCardTitle')}</div>
-                <div className="ws-env-card__meta">{t('runtime.autoCardMeta')}</div>
+                <div className="ws-env-card__title">{hostMode ? t('runtime.autoCardTitleHost') : t('runtime.autoCardTitle')}</div>
+                <div className="ws-env-card__meta">{hostMode ? t('runtime.autoCardMetaHost') : t('runtime.autoCardMeta')}</div>
                 <div className="ws-env-card__envs">
                   <Tag
                     color={runtime === '' ? 'blue' : undefined}
@@ -308,61 +431,108 @@ export function RuntimeSelect({
                     onClick={(event) => {
                       event.stopPropagation()
                       setDraftInstance(null)
+                      setOpen(false)
                       onSelect('', true)
                     }}
                   >
                     {t('runtime.emptyEnvFull')}
                   </Tag>
-                  {union.map((entry) => (
-                    <Tooltip
-                      key={entry.id}
-                      title={t('runtime.environmentsIn', {
-                        instances: entry.instances.join(t('runtime.listSeparator')),
-                      })}
-                    >
-                      <Tag
-                        color={runtime === entry.id ? 'blue' : undefined}
-                        style={{ cursor: 'pointer' }}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setDraftInstance(null)
-                          onSelect(entry.id, true)
-                        }}
+                  {buildingVariant !== null && buildPlace === null ? (
+                    <Button size="small" type="link" loading onClick={openBuildProgress}>
+                      {t('runtime.viewBuildProgress', { label: sandboxVariantLabel(buildingVariant) })}
+                    </Button>
+                  ) : null}
+                  {choices.map((choice) => {
+                    const buildingChoice = buildingVariant === choice.id
+                    return (
+                      <Tooltip
+                        key={choice.id}
+                        title={
+                          buildingChoice
+                            ? t('runtime.buildRunningTag')
+                            : choice.state === 'pending'
+                              ? choice.canBuild
+                                ? `${t('runtime.buildableTag')} · ${t('runtime.selectBuildNote')}`
+                                : `${t('runtime.unbuildableTag')} · ${t('runtime.builderOffline')}`
+                              : choice.hosts.length > 0
+                                ? t('runtime.environmentsIn', {
+                                    instances: choice.hosts.join(t('runtime.listSeparator')),
+                                  })
+                                : t('runtime.installedTag')
+                        }
                       >
-                        {entry.label}
-                        {entry.instances.length > 1 ? ` ×${entry.instances.length}` : ''}
-                      </Tag>
-                    </Tooltip>
-                  ))}
-                  {union.length === 0 && instances.length > 0 ? (
+                        <Tag
+                          color={
+                            runtime === choice.id || buildingChoice
+                              ? 'blue'
+                              : choice.state === 'installed'
+                                ? undefined
+                                : 'orange'
+                          }
+                          style={{ cursor: choice.state === 'pending' && !choice.canBuild ? 'not-allowed' : 'pointer' }}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            if (buildingChoice) {
+                              setOpen(false)
+                              openBuildProgress()
+                              return
+                            }
+                            selectChoice(choice)
+                          }}
+                        >
+                          {choice.label} ·{' '}
+                          {buildingChoice
+                            ? t('runtime.building')
+                            : choice.state === 'installed'
+                              ? t('runtime.installedTag')
+                              : t('runtime.pendingTag')}
+                        </Tag>
+                      </Tooltip>
+                    )
+                  })}
+                  {choices.length === 0 && instances.length > 0 ? (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {t('runtime.allEmptyOnly')}
                     </Typography.Text>
                   ) : null}
+                  {choices.length === 0 && hostMode ? (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('runtime.catalogEmpty')}
+                    </Typography.Text>
+                  ) : null}
                   <Tooltip
                     title={
-                      autoBuildable === null
+                      !buildAvailable
                         ? t('runtime.noBuildableInstance')
-                        : t('runtime.autoPickBuildable', { instance: autoBuildable })
+                        : hostMode
+                          ? t('runtime.builderAuto')
+                          : autoBuildable === null
+                            ? t('runtime.builderAuto')
+                            : t('runtime.autoPickBuildable', { instance: autoBuildable })
                     }
                   >
                     <Button
                       size="small"
                       type="link"
                       icon={<PlusOutlined />}
-                      disabled={autoBuildable === null}
+                      disabled={!buildAvailable}
                       onClick={(event) => {
                         event.stopPropagation()
-                        if (autoBuildable !== null) openBuild(autoBuildable)
+                        if (buildAvailable) openBuild(hostMode ? null : autoBuildable)
                       }}
                     >
                       {t('runtime.buildNewEnv')}
                     </Button>
                   </Tooltip>
                 </div>
-                {runtime !== '' && !union.some((entry) => entry.id === runtime) ? (
+                {runtime !== '' && !choices.some((entry) => entry.id === runtime) ? (
                   <Typography.Text type="warning" style={{ fontSize: 12 }}>
                     {t('runtime.noneHasEnv', { env: envLabel })}
+                  </Typography.Text>
+                ) : null}
+                {!canBuild && choices.some((choice) => choice.state === 'pending') ? (
+                  <Typography.Text type="warning" style={{ fontSize: 12 }}>
+                    {t('runtime.noBuilderCatalog')}
                   </Typography.Text>
                 ) : null}
               </div>
@@ -394,17 +564,24 @@ export function RuntimeSelect({
                         : busyText(item, t)}
                     </div>
                     <div className="ws-env-card__envs">
-                      {/* ★ 空环境恒可用（派活时回退 SANDBOX_IMAGE，不依赖任何运行时镜像） */}
+                      {/* 空环境（`none`）恒可选：它是目录之外的独立入口，不触发构建 */}
                       <Tag
                         color={runtime === '' && draftInstance === item.instanceId ? 'blue' : undefined}
                         style={{ cursor: 'pointer' }}
-                        onClick={() => {
-                          setDraftInstance(item.instanceId)
-                          onSelect('', true)
-                        }}
-                      >
-                        {t('runtime.emptyEnv')}
+                          onClick={() => {
+                            setDraftInstance(item.instanceId)
+                            setOpen(false)
+                            onSelect('', true)
+                          }}
+                        >
+                          {t('runtime.emptyEnv')}
                       </Tag>
+                      {/* 这台正在构建：环境还没进列表 ⇒ 直接给"查看进度"，而不是一片空白 */}
+                      {buildingVariant !== null && buildPlace === item.instanceId ? (
+                        <Button size="small" type="link" loading onClick={openBuildProgress}>
+                          {t('runtime.viewBuildProgress', { label: sandboxVariantLabel(buildingVariant) })}
+                        </Button>
+                      ) : null}
                       {item.known ? (
                         <>
                           {item.runtimes.length === 0 ? (
@@ -412,19 +589,28 @@ export function RuntimeSelect({
                               {t('runtime.noExtraRuntime')}
                             </Typography.Text>
                           ) : null}
-                          {item.runtimes.map((entry) => (
-                            <Tag
-                              key={entry.id}
-                              color={runtime === entry.id ? 'blue' : undefined}
-                              style={{ cursor: 'pointer' }}
-                              onClick={() => {
-                                setDraftInstance(item.instanceId)
-                                onSelect(entry.id, true)
-                              }}
-                            >
-                              {entry.label}
-                            </Tag>
-                          ))}
+                          {item.runtimes.map((entry) => {
+                            const inProgress = isBuildingHere(item.instanceId, entry.id)
+                            return (
+                              <Tooltip
+                                key={entry.id}
+                                title={inProgress ? t('runtime.buildRunningTag') : undefined}
+                              >
+                                <Tag
+                                  color={inProgress ? 'orange' : runtime === entry.id ? 'blue' : undefined}
+                                  style={{ cursor: inProgress ? 'default' : 'pointer' }}
+                                  onClick={() => {
+                                    if (inProgress) return
+                                    setDraftInstance(item.instanceId)
+                                    setOpen(false)
+                                    onSelect(entry.id, true)
+                                  }}
+                                >
+                                  {entry.label}
+                                </Tag>
+                              </Tooltip>
+                            )
+                          })}
                         </>
                       ) : (
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -433,14 +619,16 @@ export function RuntimeSelect({
                       )}
                       <Tooltip
                         title={
-                          item.canBuild ? t('runtime.buildHereTooltip') : t('runtime.cannotBuildTooltip')
+                          canBuild || item.canBuild
+                            ? t('runtime.buildHereTooltip')
+                            : t('runtime.cannotBuildTooltip')
                         }
                       >
                         <Button
                           size="small"
                           type="link"
                           icon={<PlusOutlined />}
-                          disabled={!item.canBuild}
+                          disabled={!canBuild && !item.canBuild}
                           onClick={() => openBuild(item.instanceId)}
                         >
                           {t('runtime.buildNewEnv')}
@@ -456,42 +644,47 @@ export function RuntimeSelect({
                 </div>
               )
             })}
-            {instances.length === 0 ? (
+            {instances.length === 0 && !hostMode ? (
               <Typography.Text type="secondary">
-              {query.isLoading ? t('runtime.loadingInstances') : t('runtime.noOnlineInstance')}
-            </Typography.Text>
+                {query.isLoading ? t('runtime.loadingInstances') : t('runtime.noOnlineInstance')}
+              </Typography.Text>
             ) : null}
           </div>
         </Radio.Group>
       </Modal>
 
-      {/* ── ② 构建新环境（在指定实例上；长任务 + 进度 + 可取消）────────────── */}
+      {/*
+        ── ② 构建运行时镜像 ────────────────────────────────────────────────
+        与 ① 同一视觉语言（卡片列表），且**不会叠在 ① 上面**：选中环境时 ① 立即关闭，
+        这里只作为单独的一层出现（构建进度 / 勾选语言）。
+        ⚠️ 构建进行中时**允许关闭**（等价于"收起到后台"）：进度仍在轮询，成功照样选用并提示；
+           要中止构建请点卡片里的「取消构建」—— 关窗不等于取消。
+      */}
       <Modal
         title={
           building
-            ? t('runtime.buildModalTitleRunning', {
-                instance: job?.instanceId ?? buildInstanceId ?? t('runtime.unknownShort'),
-                variant: buildingVariant ?? '',
-              })
-            : t('runtime.buildModalTitleIdle', { instance: buildTarget ?? t('runtime.notSelected') })
+            ? t('runtime.buildProgressTitle', { variant: sandboxVariantLabel(buildingVariant ?? '') })
+            : hostMode
+              ? t('runtime.buildModalTitleIdleBuilder')
+              : t('runtime.buildModalTitleIdle', { instance: buildTarget ?? t('runtime.notSelected') })
         }
         open={pickerOpen}
-        width={520}
+        width={building ? 'min(1040px, 94vw)' : 560}
+        style={building ? { top: 24 } : undefined}
         onCancel={() => {
-          if (building) return
           setPickerOpen(false)
+          setBuildBuilding(false)
         }}
-        onOk={doBuild}
-        okText={starting ? t('runtime.starting') : t('runtime.buildAndUse')}
-        okButtonProps={{ disabled: selection.length === 0 || starting || building }}
-        cancelButtonProps={{ disabled: building }}
-        confirmLoading={starting}
-        maskClosable={!building}
-        closable={!building}
+        onOk={showProgressOnly ? () => setPickerOpen(false) : doBuild}
+        okText={building ? t('common.close') : starting ? t('runtime.starting') : t('runtime.buildAndUse')}
+        okButtonProps={{ disabled: !building && (selection.length === 0 || starting) }}
+        confirmLoading={!building && starting}
         footer={
           building
             ? [
-                <Button key="cancel-build" danger loading={canceling} onClick={doCancel}>
+                <Button key="hide-build" onClick={() => setPickerOpen(false)}>
+                  {t('runtime.hideBuildProgress')}
+                </Button>,                <Button key="cancel-build" danger loading={canceling} onClick={doCancel}>
                   {t('runtime.cancelBuild')}
                 </Button>,
               ]
@@ -499,38 +692,106 @@ export function RuntimeSelect({
         }
       >
         {building ? (
-          <>
-            <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-              {t('runtime.buildInstanceLabel')}
-              <Tag color="blue">{job?.instanceId ?? buildInstanceId ?? t('runtime.unknownShort')}</Tag>
-              {buildTarget !== null && job?.instanceId !== null && job?.instanceId !== undefined && job.instanceId !== buildTarget ? (
-                <Tag color="orange">{t('runtime.buildMismatchTag', { target: buildTarget })}</Tag>
-              ) : null}
-              {buildPhaseText(job, t) ?? t('runtime.building')}
-            </Typography.Paragraph>
-            <Progress percent={progressPercent} status="active" />
-            <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
-              {t('runtime.buildingHint')}
-            </Typography.Paragraph>
-            {job !== undefined && job.log !== '' ? (
-              <Typography.Paragraph style={{ marginTop: 8, marginBottom: 0, maxHeight: 120, overflow: 'auto' }} code>
-                {job.log.slice(-1200)}
-              </Typography.Paragraph>
-            ) : null}
-          </>
+          <div className="ws-env-list">
+            <div className="ws-env-card is-selected">
+              <div className="ws-env-card__body">
+                <div className="ws-env-card__title">
+                  {sandboxVariantLabel(buildingVariant ?? '')}
+                  <Tag color="orange" style={{ marginLeft: 8 }}>
+                    {t('runtime.building')}
+                  </Tag>
+                </div>
+                <div className="ws-env-card__meta">
+                  {buildPlace === null ? t('runtime.builderAuto') : t('runtime.instanceLabel', { id: buildPlace })}
+                  {buildTarget !== null && job?.instanceId !== null && job?.instanceId !== undefined && job.instanceId !== buildTarget ? (
+                    <>
+                      {' · '}
+                      {t('runtime.buildMismatchTag', { target: buildTarget })}
+                    </>
+                  ) : null}
+                </div>
+                <Progress percent={progressPercent} status="active" style={{ marginTop: 4, marginBottom: 0 }} />
+                <div className="ws-env-card__meta">
+                  {buildPhaseText(job, t) ?? t('runtime.building')} · {t('runtime.buildingHint')}
+                </div>
+                {job !== undefined && job.log !== '' ? (
+                  <div style={{ marginTop: 8 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('runtime.buildLogLabel')}
+                    </Typography.Text>
+                    <pre
+                      ref={buildLogRef}
+                      onScroll={(event) => {
+                        const el = event.currentTarget
+                        buildLogStickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+                      }}
+                      style={{
+                        margin: '6px 0 0',
+                        padding: '12px 14px',
+                        height: 'min(52vh, 520px)',
+                        minHeight: 220,
+                        overflow: 'auto',
+                        borderRadius: 8,
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        background: '#0b1020',
+                        color: '#d6e2ff',
+                        fontFamily: "'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace",
+                        fontSize: 12.5,
+                        lineHeight: 1.55,
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        tabSize: 2,
+                      }}
+                    >
+                      {job.log}
+                    </pre>
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 8 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {t('runtime.buildLogLabel')}
+                    </Typography.Text>
+                    <pre
+                      ref={buildLogRef}
+                      style={{
+                        margin: '6px 0 0',
+                        padding: '12px 14px',
+                        height: 120,
+                        overflow: 'auto',
+                        borderRadius: 8,
+                        border: '1px solid rgba(255,255,255,0.14)',
+                        background: '#0b1020',
+                        color: 'rgba(214,226,255,0.6)',
+                        fontFamily: "'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace",
+                        fontSize: 12.5,
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      {t('runtime.buildLogWaiting')}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         ) : (
           <>
             <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-              {t('runtime.buildWillRunPrefix')}
-              <Tag color="blue">{buildTarget ?? t('runtime.notSelected')}</Tag>
-              {t('runtime.buildWillRunSuffix')}
+              {hostMode ? (
+                t('runtime.buildWillRunBuilder')
+              ) : (
+                <>
+                  {t('runtime.buildWillRunPrefix')}
+                  <Tag color="blue">{buildTarget ?? t('runtime.notSelected')}</Tag>
+                  {t('runtime.buildWillRunSuffix')}
+                </>
+              )}
             </Typography.Paragraph>
             {languages.map((lang) => {
               const on = checked[lang.language] === true
               return (
-                <div key={lang.language} style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div key={lang.language} className="ws-env-card ws-env-card--lang">
                   <Checkbox
-                    style={{ minWidth: 92 }}
                     checked={on}
                     onChange={(event) => {
                       const next = event.target.checked
@@ -545,16 +806,20 @@ export function RuntimeSelect({
                   {on ? (
                     <AutoComplete
                       size="small"
-                      style={{ width: 160 }}
+                      style={{ width: 160, marginLeft: 'auto' }}
                       value={versions[lang.language] ?? lang.defaultVersion}
                       options={lang.suggestions.map((value) => ({ value }))}
                       placeholder={lang.hint}
                       onChange={(value: string) => setVersions((prev) => ({ ...prev, [lang.language]: value }))}
                     />
                   ) : (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
                       {lang.hint}
-                      {lang.baseVersion !== null ? t('runtime.baseVersion', { version: lang.baseVersion }) : ''}
+                      {lang.baseVersion != null
+                        ? t(lang.baseVersionSource === 'toolbox' ? 'runtime.baseVersionToolbox' : 'runtime.baseVersion', {
+                            version: lang.baseVersion,
+                          })
+                        : ''}
                     </Typography.Text>
                   )}
                 </div>

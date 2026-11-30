@@ -110,7 +110,15 @@ async function readFinalText(conversationId: string): Promise<string> {
   return typeof content.text === 'string' ? content.text.trim() : ''
 }
 
-/** "这个任务正在跑"的进程内集合（见文件头） */
+/**
+ * "这个任务正在跑"的**进程内**集合（见文件头）。
+ *
+ * ⚠️ **多副本纪律（P1-25a-4，设计稿 §四末条）**：每个控制面副本都可以跑 `scheduledTask` tick，
+ *    唯一判据是 `updateMany(nextRunAt = 旧值)` 的 CAS 抢占（见下方 `tickOnce` 的"先推进下一次"）；
+ *    本集合**只做本副本去重，不是分布式锁、也不能当分布式锁用**。
+ *    ⇒ 调度器因此**不必选主、也不能搬到 host**（host 不连 PG）；`cp:instance` 只是"谁在线"的上游表，
+ *    不代表"谁是调度主"。任何需要跨副本互斥的地方只能靠 DB CAS 或 Redis `SET NX`。
+ */
 const inFlight = new Set<string>()
 let timer: NodeJS.Timeout | undefined
 let lastDueCount: number | undefined

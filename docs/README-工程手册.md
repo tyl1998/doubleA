@@ -79,8 +79,9 @@ pnpm dev:stop     # 收掉后端 + 前端（依赖服务留着）；--infra 连�
 > 步骤是**幂等**的（依赖服务已在跑就跳过；迁移/种子本来就幂等）⇒ 反复跑这条命令是安全的。
 > 常用开关：`--no-infra`（依赖已在跑）/ `--no-db`（不想每次跑迁移种子）/ `--force`（已在跑就重启）/
 > `--timeout N`；完整清单 `bash infra/scripts/dev-run.sh --help`。
-> ⚠️ 它**不含沙箱镜像、也不含 egress 代理** —— 要往沙箱派活还得另做三件事（见「阶段三出口验收」前置 ②③）：
-> ① `pnpm sandbox:build`（把镜像推到版本线对应的 tag，并写回 `infra/.env`）；② `bash infra/scripts/egress-up.sh --write-env`
+> ⚠️ 它**不含沙箱制品、也不含 egress 代理** —— 要往沙箱派活还得另做三件事（见「阶段三出口验收」前置 ②③）：
+> ① `pnpm release:build` 产出 `release.json`，再起 `sandbox-host`（`up.sh --role sandbox-host`）让 host 按
+> digest 拉制品（v2 **不再**有 `SANDBOX_IMAGE` / 层号 tag）；② `bash infra/scripts/egress-up.sh --write-env`
 > （沙箱出公网的代理，**必须在后端起来之后**再跑）；③ 一个**有额度**的模型池。三者缺一，界面上的症状各不相同。
 > 想分步做、或想在前台看热更新输出，就往下看各小节，用 `pnpm infra:up` / `pnpm dev:backend` / `pnpm dev:frontend`。
 
@@ -111,7 +112,7 @@ pnpm router:config                     # 两套 compose 的配置自检（不需
 ```bash
 # 每台机器（A / B / C）：backend + egress
 cp infra/router/.env.node.example infra/router/.env.node     # 改 SANDBOX_INSTANCE_ID / ADVERTISE_ADDR
-cp <三台共用那份 env> infra/router/.env.node.shared          # DATABASE_URL / REDIS_URL / S3_* / SANDBOX_IMAGE …
+cp <三台共用那份 env> infra/router/.env.node.shared          # DATABASE_URL / REDIS_URL / S3_* / SANDBOX_RELEASE_FILE …
 docker compose -f infra/router/docker-compose.host.yml --env-file infra/router/.env.node up -d
 
 # 网关（一个入口；**当前按 1 副本部署**，多副本经决定暂不做，见 子方案 §八·补）
@@ -127,9 +128,10 @@ docker compose -f infra/router/docker-compose.router.yml --env-file infra/router
 > `doubulea-gateway:2` 跑路由网关（`node /app/backend/dist/backend/src/router/main.js`，只装 fastify/ioredis/zod，
 > 不含 Prisma / antd / vite —— 原"一个镜像两个角色"时网关镜像 813MB，其中 531MB 是它永远加载不到的依赖）。
 > 网关容器仍**必须**带 `DOUBULEA_SANDBOX_ROLE=router`。
-> 网关是**非沙箱宿主**：不抢 `sandbox:instance:{id}`、不登记心跳、不对账、不起出口② listener
-> （判据见 `backend/src/sandbox/roleOverride.ts`；不配该 env 时"配了 `SANDBOX_IMAGE` 且本机有 Docker"才算宿主）。
-> **上游表** = 静态 `ROUTER_UPSTREAMS` ∪ 自动发现（`ROUTER_DISCOVERY_SEC`，默认 10s 扫 `sandbox:instance:*`）；
+> 网关是**非沙箱宿主**：不写 `cp:instance:*`（因而不进上游表）、不对账、不起出口② listener
+> （判据见 `backend/src/sandbox/roleOverride.ts`；v2 只按显式 `DOUBULEA_SANDBOX_ROLE` 判角色，
+> 执行面固定是 `sandbox-host`）。
+> **上游表** = 静态 `ROUTER_UPSTREAMS` ∪ 自动发现（`ROUTER_DISCOVERY_SEC`，默认 10s 扫 `cp:instance:*`）；
 > 网关 `/health` 的 `discovery` 段能直接看出"看见了哪几台、哪台被判过期"。
 > **负载感知（R3/R4）**：实例心跳把 `slotsUsed/slotsTotal/queueDepth/chatbotInFlight` 写进注册值；网关对**新落点**
 > 按 P2C 挑较空的实例（`ROUTER_LOAD_AWARE`，默认开；`false` = 纯轮询），粘性命中的会话永远回原机；
@@ -164,10 +166,10 @@ nvm use 22 || nvm install 22          # .nvmrc 已是 22
 corepack enable pnpm && pnpm install
 pnpm -r build
 
-# ② 沙箱镜像：B 必须**与本机同版本线**（versions.mjs 的 base/toolkit/runtime 层版本）
-pnpm sandbox:build                     # 内网先 export SANDBOX_NPM_REGISTRY=https://registry.npmmirror.com
-#    或者从 A 导出后拷贝：docker save doubulea/sandbox-base:6 doubulea/sandbox-toolkit:8 \
-#      doubulea/sandbox-runtime:node22-python310-v2 | ssh 用户@10.73.100.195 'docker load'
+# ② 沙箱制品：v2 不再按 tag 分发。A 产出签名 release.json 后，B 的 sandbox-host 按
+#    `{repo}@{digest}` 自行 pull（离线环境先把镜像 push 进本地 registry，再分发 release.json）：
+pnpm release:build -- --release <本次发布号> --registry <registry>   # 在 A 上跑
+#    或者从 A 导出再导入：docker save <release.json 里的 repo@digest 对应镜像> | ssh … 'docker load'
 
 # ③ 三份 env（都不进 git）
 #    .env.node.shared：与 A **同一份**（含 CREDENTIAL_MASTER_KEY / S3_*）；
@@ -194,7 +196,7 @@ curl -s http://127.0.0.1:8080/health | node -e '…'  # load 段应同时有 A�
 | 容器内后端监听 3000，healthcheck 打 13000 失败 | `environment:` 不自动透传 `--env-file` 的键 | 已显式 `BACKEND_PORT: ${BACKEND_PORT:-13000}` |
 | Code 模式报 `EACCES: permission denied, mkdir '/var/lib/doubulea'` | 同上：`WORKSPACE_ROOT` 没透传，回落到 Linux 默认且容器内 uid 10001 建不了 `/var/lib` | 已显式 `WORKSPACE_ROOT: ${WORKSPACE_ROOT:-…}`（且与 bind mount 源路径逐字一致） |
 | 同一台起网关时端口冲突 | `network_mode: host` 与发布端口都想占 13000 | 网关放 A（或换 `ROUTER_PORT`），后端 13000 只留给实例 |
-| `SANDBOX_INSTANCE_ID 与在线的另一实例冲突 ⇒ 拒绝启动` | 同 id 的旧心跳 TTL 未过期（3× 心跳） | 等 ~90s；确属旧实例残留再 `DEL sandbox:instance:<id>` |
+| `CONTROL_PLANE_ID 与在线的另一控制面冲突 ⇒ 拒绝启动` | 同名控制面的 `cp:instance` TTL 未过期（3× 心跳） | 等 ~90s；确属旧副本残留再 `DEL cp:instance:<id>` |
 | 冒烟对话能过、Code 沙箱里模型 `EAI_AGAIN` | 沙箱 `fetch()` 默认不吃 `HTTP(S)_PROXY`（Node 内置 undici 不读） | 见「已知问题」——引擎侧用 `EnvHttpProxyAgent` 时不受影响 |
 
 > **端口口径（2026-10-19 定）**：`13000` 是**每台实例后端**的端口（`SANDBOX_INSTANCE_ADVERTISE_ADDR`、
@@ -205,14 +207,17 @@ curl -s http://127.0.0.1:8080/health | node -e '…'  # load 段应同时有 A�
 > 宿主同名路径 bind mount 三项**成立**；但后端容器**不能**与网关/宿主共用 13000（OrbStack 的端口转发
 > 与 host 网络争用），因此 153 上实证验收用的是「后端进程 + 网关容器 + 前端容器」。Linux 上以 compose 形态为常态。
 
-#### 节点档位与实例管理（2026-10-19 起；部署减负）
+#### 节点角色与实例管理（P1-25e-3 起：档位已删除）
 
-每台节点只需起**一个后端容器**，角色由 env 决定：
+**不再有 `DOUBULEA_NODE_ROLE` / chatbot / taskAgent 档位**。同一个镜像的两种角色只由
+`DOUBULEA_SANDBOX_ROLE` 区分（`router` = 网关、`backend` = 业务后端 / 控制面）；业务后端是否在本机
+跑容器由 **`SANDBOX_EXECUTION`** 决定（v2 部署 = `host`，容器在 sandbox-host 上）。
 
-| `DOUBULEA_NODE_ROLE` | 起什么 | 是否需要 docker.sock / egress / relay | 进实例列表 |
+| 角色 | 起什么 | 是否需要 docker.sock / egress / relay | 进实例列表 |
 |---|---|---|---|
-| `chatbot` | 只起后端 | **都不需要** | 否（不登记心跳） |
-| `taskAgent` | 后端 + 沙箱依赖 | 需要（可在管理页一键补齐） | 是 |
+| 网关（`DOUBULEA_SANDBOX_ROLE=router`） | 只起网关 | **都不需要** | 否（不写 `cp:instance`） |
+| 控制面（`backend` + `SANDBOX_EXECUTION=host`） | 业务后端，容器交给 host | 否（调 host 签名 API） | 是（`cp:instance`） |
+| sandbox-host | 执行面 | 需要 | 是（`sandbox:host`） |
 
 **镜像里已自带运维脚本**：`infra/scripts` 与 `infra/sandbox`（构建上下文）打进 `doubulea-backend:2` 的
 `/app/infra/`，因此新节点**只需要 `docker load` 这一个后端镜像**，不必再拷源码目录；自举要用脚本时
@@ -220,15 +225,11 @@ curl -s http://127.0.0.1:8080/health | node -e '…'  # load 段应同时有 A�
 只有想"热修脚本不重建镜像"时才用覆盖文件：
 `docker compose -f docker-compose.host.yml -f docker-compose.host.dev.yml ... up -d backend`。
 
-`/admin/sandbox-instances` 是**实例管理**页：每台实例一行，展开即见该实例的自检结果
-（Docker / 沙箱网 / egress / relay / 构建上下文 / toolkit / 运行时 / 工作区），并可在**那一行**上
-点「一键初始化」。**未就绪的实例可见但不可选**（表格标「未就绪」，会话的「运行位置与环境」弹窗里置灰）。
+`/admin/sandbox-instances` 是**控制面实例管理**页（P1-25e-3 起 `items` = `cp:instance:*` 的投影）：
+每台控制面一行，展开即见该实例的自检结果，并可在**那一行**上点「一键初始化」。
+host 的执行面明细走 host 管理端（`sandbox:host`）；**未就绪的实例可见但不可选**。
 
 ```bash
-# 只做对话的节点：不用挂 socket
-docker run -d --name doubulea-backend -p 13000:13000 --env-file infra/.env \
-  -e DOUBULEA_NODE_ROLE=chatbot doubulea-backend:2
-
 # 沙箱宿主节点：两种起法（效果等价）
 #   ① 一条命令（推荐；新机器只有镜像时用这个）——读 .env.node + .env.node.shared，
 #      自动建命名卷、准备 docker CLI、起后端并等 /health 就绪
@@ -245,79 +246,10 @@ curl -s -b cookies.txt -X POST -H 'content-type: application/json' \
   -d '{"instanceId":"b"}' http://10.73.100.153:8080/api/admin/node/bootstrap | jq '.data.steps'
 ```
 
-**一键初始化只修未就绪的项**（幂等；健康的项显示"跳过"，不会重建容器；全部健康时按钮禁用，防误触）：
-① 建沙箱网 ② `docker-cli` 侧车检查（缺镜像先 `docker pull $DOCKER_CLI_IMAGE`）③ **toolkit**：缺了才先
-`docker pull ${SANDBOX_TOOLKIT_PULL_FROM}`（配置了才拉）、拉不到再用仓库脚本 `--toolkit-only` 构建
-④ `egress` 未运行/未接沙箱网时重建（缺 `$EGRESS_IMAGE` 先拉）⑤ macOS/Windows 的 `relay` 未运行才拉起
-（缺 `$RELAY_IMAGE` 先拉；Linux 判定为"不需要"）。
-
-> **版本升级会被识别**（2026-11-20）：自检把 `SANDBOX_IMAGE` 的 **tag** 与仓库内
-> `infra/sandbox/versions.mjs` 的 `toolkitImageRef()` / `baseImageRef()` 对比；不一致时
-> `toolkitImage` 直接判未就绪（不再因为"旧 tag 还在本地"而显示已就绪）。一键初始化会先按期望版本
-> 构建（`--toolkit-only`，缺 base 会先补建），但仍需把 `infra/.env` 改成提示里的两行
-> `SANDBOX_IMAGE_BASE=...` / `SANDBOX_IMAGE=...` 并重启后端，再点一次；env 是启动期快照，
-> 后端无法替宿主改。旧的运行时镜像（`*-v3`）也不会被自动更新，需按变体重建。
-> 脚本本身刻意"离线可跑"（不拉镜像）；**拉取只发生在初始化**这一步，走宿主 Docker 网络。拉不到如实报
-> "请离线导入或配置内网镜像源"（`EGRESS_IMAGE` / `RELAY_IMAGE` / `DOCKER_CLI_IMAGE` 都可改指向内网）。
-> **四个命名卷**（`node-up.sh` 会建好）：`doubulea-docker-bin`（构建用 CLI）、`doubulea-docker-buildx`、
-> `doubulea-node-infra`（内置脚本中转，兄弟容器挂 `/app`）、`doubulea-egress-policy`（出网策略中转，
-> egress 挂 `/egress-allow`）。后两个存在的原因：脚本可能运行在**后端容器内**，而 `docker run -v` 的源
-> 由**宿主**解析 —— 用卷才能让"写策略的那一方"和"读策略的容器"看到同一份文件。
-
-**跨实例**：A 的后端用 `NODE_OPS_SECRET`（三台**同一份**）签发一次性令牌，转发到目标实例的
-`/internal/node/*`；目标校验签名 + 消费 nonce（Redis `SET NX`，防重放）后执行。未配置该密钥 ⇒
-只能管理本机（错误里会写明）。内部端点**只做自检/自举**，不接受任意命令。
-
-镜像只需 **toolkit**（空环境）+ 按需构建的语言运行时；`sandbox-base` 只在构建 toolkit 时用到。
-
-#### 新节点需要哪些镜像（2026-10-19）
-
-一台新节点**只靠后端镜像不够**：容器里没有 docker CLI，自举/按需构建都要它。清单：
-
-| 镜像 | 是否必需 | 153 上导出 | 195 上导入 |
-|---|---|---|---|
-| `doubulea-backend:2` | 必需 | `docker save doubulea-backend:2 -o backend.tar` | `docker load -i backend.tar` |
-| `docker:27-cli` | **必需**（`node-up` 用它填 `doubulea-docker-bin` 卷） | `docker save docker:27-cli -o docker-cli.tar` | `docker load -i docker-cli.tar` |
-| `node:22-bookworm-slim` | 必需（egress / relay 的运行时） | `docker save node:22-bookworm-slim -o node22.tar` | `docker load -i node22.tar`；能联网时初始化会自动拉 |
-| `doubulea/sandbox-toolkit:8` | 建议（空环境） | `docker save doubulea/sandbox-toolkit:8 -o toolkit.tar` | 或者在初始化时按 `SANDBOX_TOOLKIT_PULL_FROM` 拉 / 本地构建 |
-| `doubulea/sandbox-runtime:*` | 可选（语言运行时） | 按需 | 按需；也可在实例上「构建新环境」 |
-
-`node-up.sh` / `node-up.ps1` 在拉不到 `$DOCKER_CLI_IMAGE` 时会直接打印这份清单与两条命令（不静默失败）。
-内网有镜像源时，把 `.env.node` 的 `DOCKER_CLI_IMAGE` / `EGRESS_IMAGE` / `RELAY_IMAGE` 改成内网地址即可。
-
-> **`node-up` 也会带出 `docker-cli` 侧车**（`nodeBootstrap.ts#DOCKER_HOST_NAME` 按**容器名**
-> `doubulea-docker-cli` 认它；`bootstrapNode` 刻意不就地起它，见该函数注释）。侧车已在跑 ⇒ 幂等跳过；
-> 构建侧按需的 `sandbox-build.mjs` 在容器里**只认 `DOCKER_BIN` / `SANDBOX_DOCKER_BIN`**（后者即卷里那个
-> 二进制），所以 `node-up` 同时给后端注入 `PATH=/opt/doubulea-docker-bin:…` —— 缺了它，「一键初始化」
-> 的 toolkit 构建会报「找不到 docker 可执行文件」，页面则显示「侧车未运行」。
-
-#### Windows 节点（`node-up.ps1`）
-
-Windows 上 `node-up.sh` 跑不了（没有 bash），而且 **Linux 容器不支持 `--network host`**（Docker Desktop
-的已知限制），所以 `node-up.ps1` 走的是另一条腿：**发布端口** + `host.docker.internal` + relay。
-
-```powershell
-# 前提：Docker Desktop 已开「Settings → General → Expose daemon on tcp://localhost:2375 without TLS」
-docker load -i backend.tar
-powershell -ExecutionPolicy Bypass -File infra\scripts\node-up.ps1 `
-  -EnvFile infra\router\.env.node -SharedFile infra\router\.env.node.shared
-# 停止
-powershell -ExecutionPolicy Bypass -File infra\scripts\node-down.ps1
-```
-
-与 macOS/Linux 的差异（`node-up.ps1` 已内置）：
-
-| 项 | macOS / Linux | Windows |
-|---|---|---|
-| 网络 | `--network host` | `-p 13000:13000 -p 13001:13001` |
-| 后端访问宿主 Docker | 挂 `/var/run/docker.sock` | **不挂**（宿主是 named pipe）；`DOCKER_HOST=tcp://host.docker.internal:2375` |
-| socket gid | `--group-add <gid>` | 不需要（走 TCP） |
-| 出口② | listener 绑沙箱网桥网关 | relay（`DOUBULEA_HOST_PLATFORM=win32` ⇒ 自举判定需要 relay） |
-| 工作区 | `$HOME/doubulea/workspaces` | `%USERPROFILE%\doubulea\workspaces`（bind mount 必须是 Windows 绝对路径） |
-
-> ⚠️ Windows 这条路径**尚未在真机上验证**（本仓库只在 macOS/OrbStack 上跑过）：代码里
-> `needsRelayFor()` 已按 `win32` 判定、脚本已按上表实现，但 2375 的 daemon 暴露与 named pipe 的
-> 差异只有在 Windows 机器上才能最终确认。首次使用请先跑 `docker run --rm alpine nc -zv host.docker.internal 2375`。
+> **v2 起不再有"节点自举 / 一键初始化"页**（P1-25e-4 退役）：新节点按 `deploy/docs/分角色部署.md`
+> 用 `deploy/scripts/up.sh --role sandbox-host` / `sandbox-builder` 起角色；制品由 host 按
+> `release.json` 的 `{repo}@{digest}` 拉取，宿主机不再需要预置 `toolkit` / `base` tag（P1-25e-5）。
+> Windows 明确不支持 `rollout.sh` / `sandbox-host` / `sandbox-builder`，见 `deploy/docs/Windows.md`。
 
 ### 起依赖服务（postgres / redis / minio）
 
@@ -351,114 +283,57 @@ pnpm infra:down -- --purge
 > （生成：`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`）。
 > 单独只跑 PG 扩展验收：`pnpm infra:verify`（12 项检查，含 `bigm_similarity` 中文相似度）。
 
-### 构建沙箱镜像（P0-3-1 起；⚠️ 只构建，现在还派不了活）
+### 沙箱制品与构建（v2：按 digest，不再有层号 tag）
 
-TaskAgent 的沙箱是**三层结构**（`子方案③` §五）：`base`（Node + pin 版 pi + 桥扩展）、
-`toolkit`（**构建期预烘焙**的 python/pandas/openpyxl/jq/git/rg）、`workspace`（**不是镜像**，是每会话的卷）。
-版本号只有一个来源：`infra/sandbox/versions.mjs`。
-
-```bash
-pnpm sandbox:build                     # base → toolkit；末尾直接打印该写进 infra/.env 的两行
-pnpm sandbox:build -- --no-cache       # 不用 layer cache（改了 apt 源/想彻底重来时）
-pnpm sandbox:build -- --toolkit-only   # 只重建 toolkit（加了一个 python 库就用它）
-pnpm sandbox:build -- --dry-run        # 只打印将要执行的 docker 命令，不真构建
-
-# ⚠️ 本机（内网）**容器直连 registry.npmjs.org 不通** ⇒ 本机构建要换源（二选一）：
-pnpm sandbox:build -- --registry https://registry.npmmirror.com
-# 或写进 shell profile，之后照常用 pnpm sandbox:build
-#   export SANDBOX_NPM_REGISTRY=https://registry.npmmirror.com
-```
-
-> ⚠️ **这个坑的症状很有欺骗性**（P0-3-1 实测）：容器**能通 HTTPS**（`deb.debian.org`、`baidu.com`
-> 都是 200）、`apt-get update` 也过（它走**明文 HTTP**），**只有 npmjs 被拦**；而 npm 源不通时是
-> **静默挂起**（默认 5 分钟/次 × 重试）⇒ 看起来像"卡住/包很大"，不是报错。
-> base 层已配 `--fetch-timeout 90000 --fetch-retries 2`，源不通时会在 1~3 分钟内**失败**。
-
-| 项 | 值 |
-|----|----|
-| base 镜像 | `doubulea/sandbox-base:5`（P0-3-14 起；`:3` 只注册 MCP 工具，`:2` 里是**空壳**桥扩展，`:1` 还缺 `gen-models.mjs` 那一步） |
-| toolkit 镜像（**= 最终镜像**，`SANDBOX_IMAGE` 指它） | `doubulea/sandbox-toolkit:5` |
-| pin 的引擎 | `@earendil-works/pi-coding-agent@0.87.1`（Node ≥ 22.19.0，镜像内实为 22.23.3） |
-| 镜像内用户 | `agent`（uid 10001，**非 root**）；可写点只有 `/work`（卷）与 `/tmp`（P0-3-3 起是 tmpfs） |
-| pi 配置 | **只读种子**烤进 `/opt/pi/agent`（`PI_AGENT_SEED`，对 agent 只读）；入口 `entrypoint.sh` 把它 `cp -an` **播种**到可写的 `/tmp/pi-agent`（`PI_CODING_AGENT_DIR`）后再 `exec pi`。⚠️ 必须两步：pi 读 `settings.json` 会**先在同目录加锁**，只读目录上加不上锁 ⇒ 整份 settings 被判 invalid 并**静默忽略**。里面**没有 `auth.json`**（Key 走容器环境变量）；**P0-3-4 起播种后多一步 `gen-models.mjs`** ⇒ 运行期生成 `models.json`，而它的 `apiKey` 只是 `${DOUBULEA_LLM_API_KEY}` **引用**（见「沙箱 LLM 注入」一节） |
-| 依赖自检 | 构建末步跑 `toolkit/selfcheck.sh`，缺一个依赖就让 **build 失败** |
-| 桥扩展 | `/opt/pi/agent/extensions/mcp-bridge/index.ts` —— **P0-3-9b 起是真实现**（`session_start` 拉 `GET /api/sandbox/mcp/tools` 并逐个 `pi.registerTool`；MCP 调用转成 `POST /api/sandbox/mcp/call`）。**P0-3-14 起还注册内置工具**（`builtinTools` 段里的 `knowledge_search` / `list_knowledge`，转成 `POST /api/sandbox/builtin/call`）⇒ 绑知识库的 TaskAgent 能检索。它**不含任何凭据**，只读容器 env 的 `SANDBOX_BACKEND_URL` / `SANDBOX_TOKEN` / `SANDBOX_PROXY_TIMEOUT_MS`（`sandbox/spec.ts` 是这三个名字的源头） |
+v2 把 v1 的 `base` + `toolkit` 两层拆成 **base / toolbox / agent / runtime** 四类 OCI 制品，
+外加 egress / relay / docker-cli 三个侧车制品。**引用口径只有 `release.json` 的 digest**：
+`pnpm sandbox:build`、`SANDBOX_IMAGE`、`SANDBOX_IMAGE_BASE` 与 `infra/sandbox/toolkit/` 已在 P1-25e-4 退役，
+`infra/sandbox/versions.mjs` 只剩构建输入（`NODE_IMAGE` / `PI_VERSION` / 运行时变体解析）。
 
 ```bash
-# 在活容器里重跑依赖自检（排障时先跑它，能把"镜像问题"与"用法问题"分开）
-docker run --rm --entrypoint /opt/sandbox-selfcheck.sh doubulea/sandbox-toolkit:5
-# 手 run 一个"能说话"的容器（默认 CMD 就是 --mode rpc）
-docker run --rm -i -v doubulea-sandbox-smoke:/work doubulea/sandbox-toolkit:5 --help
+pnpm release:build -- --release <发布号> --registry <registry>   # 只重建 inputsHash 变了的制品
+pnpm release:build -- --release local-1 --dry-run                # 只打印计划，不碰 docker
+pnpm release:check                                              # 验签 / 平台覆盖 / 契约范围
 ```
 
-> ⚠️ **为什么 toolkit 必须构建期预烘焙**：egress 白名单只放行模型池 ⇒ 容器内 `pip install pandas` /
-> `npm i` **必然失败**，而阶段三的验收场景「分析这份 CSV 出汇总表」恰恰要 pandas（`子方案③` §五 2）。
-> 新增依赖 = 重建 toolkit 层 + 改 `versions.mjs` 里的层版本号，**不是运行时补**。
->
-> ⚠️ **P1-17b 起口径更新**：运行时（语言栈）预烘焙、**依赖运行期经注册表出网拉**（§五之二）。
-> 依赖目录（`node_modules` / `venv` / `target` / `dist` …）**不进产物 / 冷备 / 源码配额**。
+- **增删量发布**：改哪个层就只重建那个制品；未改的制品沿用上一份 digest（判据 = `inputsHash`）。
+- **分发**：把新的 `release.json`（+ `.sig` / `bundle.sha256`）交给部署侧；`sandbox-host` 冷启动按
+  `{repo}@{digest}` pull，pull 完才 `ready=true`。离线环境先 push 进本地 registry，再分发清单。
+- **构建输入**：base 的 Node 基线 / pi 版本、toolbox / agent 的层目录、runtime 的 `COMPONENTS`
+  都在 `infra/sandbox/versions.mjs` 与各层 Dockerfile 里；改它们会让对应 `inputsHash` 变化。
+- **依赖语义**：公共工具在 **toolbox** 制品里（`/opt/toolbox`），runtime 只装语言运行时、不装依赖；
+  依赖仍按 P1-17b 在运行期经注册表出网拉，**不进产物 / 冷备 / 源码配额**。
+- **本机换源**（内网实测 npmjs 不通）：`--npm-registry https://registry.npmmirror.com` /
+  `--apt-mirror mirrors.tuna.tsinghua.edu.cn`（或同名 `SANDBOX_*` env）；源不通会在 1~3 分钟内失败。
 
-**运行时层（P1-17a）—— 一变体一份镜像，按会话的 `runtime` 选**
+**运行时（P1-17a × P1-25c）—— 一变体一份制品，按会话的 `runtime` 选**
 
 ```bash
-# 构建 base → toolkit → 运行时层（默认 none/node/python/go/java/rust/multi + 版本化变体），
-# 末尾打印要写进 infra/.env 的几行（SANDBOX_IMAGE_BASE / SANDBOX_IMAGE / SANDBOX_RUNTIME_REPO）
-pnpm sandbox:build
-# 只重建某几个变体（`--runtime` 可多选：逗号分隔或重复给；不给则全建）
-pnpm sandbox:build -- --toolkit-only --runtime node22,python311
-# 造版本化 / 组合变体（变体 id = 组件按语言顺序用 '-' 连接）
-pnpm sandbox:build -- --toolkit-only --runtime python310,node22-python38
+# release:build 按 RELEASE_RUNTIME_VARIANTS 构建基线变体（none / node22 / python3.11 / …）
+pnpm release:build -- --release <发布号> --registry <registry> --only base --only runtime
+# 任意组合由 sandbox-builder 按需构建（COMPONENTS=lang=ver,...），控制面写 sandbox_runtimes 桶
 ```
 
-- **运行时列表来自后端探测**：后端扫本机镜像（`SANDBOX_RUNTIME_REPO` 前缀 + tag 约定 `<repo>:<变体>-v<层版本>`）得到"已就绪的运行时"，前端据它渲染；`SANDBOX_IMAGE` 是**回退镜像**（toolkit）。
-- **按需构建（不用运维预先猜组合）**：用户要的组合本机没有时，在工作区头部点「**+**」勾选语言/版本 ⇒ 调 `POST /api/sandbox/runtimes/build` ⇒ **后端自动 `docker build`**（串行 + 同 tag 去重），成功后自动选用。组合即镜像 tag ⇒ 第二次命中缓存。后端能否构建取决于 `SANDBOX_RUNTIME_BUILD_CONTEXT`（dev 自动推断 `infra/sandbox/runtime`；生产镜像里通常没有 ⇒ `canBuild=false`）。
-- **运行时 = 组件（语言+版本）的组合**：变体 id = 组件按语言顺序排序后用 `-` 连接（如 `node22-python310`）。组件目录在 `shared/src/runtime.ts`（与 `infra/sandbox/versions.mjs` **两处一致**）；加组件/版本要同时改这两处。
-- **多栈并存 / 版本化**：例如「Python 3.10 + Node 22」= 组件 `python310 + node22`（多版本 python 由 `runtime/install-python-version.sh` 在**构建期**用 uv 装，系统 `python3` 仍是 3.11；各版本按 `python3.10`/`python3.8` 并存）。
+- **运行时列表来自目录 ∩ 可调度 host**：`GET /api/sandbox/runtimes` 只列 host 上已就绪的 digest，
+  未安装但可构建的变体标 `buildable`（P1-25c-4）。
+- **按需构建**：用户选未安装变体 ⇒ `POST /api/sandbox/runtimes/build` ⇒ builder 构建并 push ⇒
+  host 拉到同 digest 后该变体才可调度；**没有静默回退**（缺 digest ⇒ 409 `RUNTIME_NOT_READY`）。
+- **运行时 = 组件（语言+版本）的组合**：变体 id = 组件按语言顺序排序后用 `-` 连接（如 `node22-python310`）。
+  组件目录在 `shared/src/runtime.ts`（与 `infra/sandbox/versions.mjs` **两处一致**）。
 - 只装运行时、**不装依赖**；依赖运行期在容器里经注册表出网拉，且**不进产物/冷备/源码配额**。
 
-**人工端测（P1-17 · 运行时 + 依赖 + 凭据分相）**：
-1. `pnpm sandbox:build`（本机需换源：见上 `--registry` / `--apt-mirror`）→ 把打印的几行写进 `infra/.env`（含 `SANDBOX_RUNTIME_REPO`）；
-2. `pnpm dev` 起来后开一个 Code 会话，在工作区面板头部选运行时（下拉即后端探测到的列表），发一条「建一个最小 node 项目并跑 `npm test`」；
+**人工端测（P1-25 · 运行时 + 依赖 + 凭据分相）**：
+1. `pnpm release:build` 产出签名 `release.json`，起 `sandbox-host`（`up.sh --role sandbox-host`）；
+2. `pnpm dev` 起来后开一个 Code 会话，在工作区面板头部选运行时（下拉即目录 ∩ host 的列表），发一条「建一个最小 node 项目并跑 `npm test`」；
 3. 预期：容器里 `npm ci` 成功（依赖经出网拉）、测试通过；工作区文件树里**看不到** `node_modules`（它不进索引/产物/冷备、不顶爆源码配额）；
 4. 同一会话里再让 agent `git clone` 一个私有仓库 ⇒ 因已跑过 `npm`（进入 `run` 相），凭据请求被拒（后端日志 `CREDENTIAL_ISOLATED`）：这是**分相**的兑现，新开一个没跑过代码的会话仍能 clone。
-5. ⚠️ 真跑取证由你完成（构建镜像 + 选运行时 + 真 clone）；本条只声明契约与配置已接好。
+5. ⚠️ 真跑取证由你完成（release 构建 + host pull + 选运行时 + 真 clone）；本条只声明契约与配置已接好。
 
+### 沙箱容器生命周期（P0-3-2 起；⚠️ 历史章节 · v1）
 
-**构建提速与清理（P0-3-14 起）**：
-
-- ⭐ **换 Debian 源**（本机最大的提速点）：官方 `deb.debian.org` 本机实测只 **~0.4MB/s**，而清华源
-  `mirrors.tuna.tsinghua.edu.cn` **~6MB/s**（十几倍）⇒ **默认就用清华源**；海外/CI 用
-  `--apt-mirror ''`（或 `SANDBOX_APT_MIRROR=`）显式回到官方：
-  ```bash
-  pnpm sandbox:build -- --registry https://registry.npmmirror.com --apt-mirror mirrors.tuna.tsinghua.edu.cn
-  # 等价环境变量：SANDBOX_APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-  # 显式留空（--apt-mirror ''）就是走官方源（CI / 海外环境用这个）
-  ```
-- ⭐ **apt 的三道保险**（2026-10-20；`infra/sandbox/apt-source.sh`，base/toolkit/runtime **共用一份**）：
-  ① **IPv6 兜底** —— 构建容器没有 v6 默认路由时写 `Acquire::ForceIPv4`（否则 AAAA 先解析，
-  apt 会 `Ign:` 重试 3×60s，一条 update 就是 12 分钟）；② **网速闸门** —— apt 对"慢"没有超时语义
-  （实测官方源在只放行 443 的出口上 **28 KB/s**、一条 update 5 分半，看起来就是卡死），低于
-  `--apt-min-bps`（`SANDBOX_APT_MIN_BPS`，默认 32 KB/s）就判该源不可用；③ **不通/不达标自动回落**
-  —— 替换源不行就回镜像自带的官方源再试一次，都不行才失败，并打印"该配哪个变量 / 或离线导入镜像"。
-  ⚠️ 新节点**一键初始化**构建 toolkit 时同样生效：在 `infra/router/.env.node` 里设
-  `SANDBOX_APT_MIRROR=<host>`（如内网 mirror:8080）后重启后端，再点「一键初始化」。
-- ⭐ **BuildKit 缓存挂载**：base / toolkit 的 `apt` 与 `npm` 步骤改成 `RUN --mount=type=cache` ⇒
-  包里与索引留在**构建缓存**、不进镜像层；改了扩展导致 toolkit 重跑时，**不再重新下载**同样的 deb。
-  ⚠️ 它**不需要** `# syntax=docker/dockerfile:1`（仍是刻意不写，见 Dockerfile 头部）；但要求 daemon 开 BuildKit（现代 Docker 默认开）。
-- ⭐ **`--prune` 回收**：Docker **从不自动删**旧镜像/缓存。加 `--prune` 后，构建完自动清掉
-  **不在保护名单**的旧 `doubulea/sandbox-*` tag、悬空镜像、已停的 sandbox 容器与无主卷，
-  以及 **24h 之前**的构建缓存（保护名单 = 本次构建的两个 tag + `infra/.env` 正在用的 tag）：
-  ```bash
-  pnpm sandbox:build -- --registry https://registry.npmmirror.com --prune
-  ```
-  ⚠️ 想连近 24h 的缓存也一起清：`docker builder prune -f`（本机曾一次回收 ~30GB）。
-  ⚠️ 只重建该变的层可省最多时间：`--base-only`（只改 pi/扩展）/ `--toolkit-only`（只加依赖）。
-> ⚠️ **本步不是可端测里程碑**：容器生命周期**已落地**（P0-3-2，见下一节）、两条网络出口（P0-3-3）、
-> 模型 Key 注入（P0-3-4，见后面「沙箱 LLM 注入」一节）都已落地，但**引擎桥还没接**（P0-3-5/6）
-> ⇒ **当时还不能派活**。⚠️ 那条路已经走完：**P0-3-11 是端测里程碑（已落地）**，批次的镜像版本
-> **已到 `:3`**（P0-3-9b 的桥扩展实现）—— 下面的 `:3` 才是当前该用的 tag。
-
-### 沙箱容器生命周期（P0-3-2 起；⚠️ 仍然派不了活）
+> ⚠️ **历史章节（v1）**：P0-3-2 ~ P0-3-12 记录的是 v1「后端自管 Docker」的取证步骤。
+> v2（阶段 e）已把容器生命周期与工作区字节移到 `sandbox-host`，这些命令只用于对照旧行为；
+> 镜像引用请用 `release.json` 里的 `{repo}@{digest}`（下文的 `<v2-sandbox-image-ref>` 即指它）。
 
 **这一段能验的不是"能不能发任务"**（那要等 P0-3-5/6 接上引擎桥），而是
 **「会话即容器」的记账与清道夫在真 Docker 上确实在动** —— 尤其是那条最容易被当成玄学的
@@ -487,7 +362,7 @@ docker volume create \
   doubulea-work-00000000-0000-7000-8000-000000000001
 docker create \
   --label doubulea.role=sandbox --label doubulea.conversation=00000000-0000-7000-8000-000000000001 \
-  --network none -i doubulea/sandbox-toolkit:2
+  --network none -i "<v2-sandbox-image-ref>"
 docker ps -a --filter label=doubulea.role=sandbox        # 应看到刚造的那个（Created）
 docker volume ls --filter label=doubulea.role=sandbox    # 应看到刚造的卷
 
@@ -563,7 +438,7 @@ docker run -d --name sandbox-sec-probe \
   --mount type=volume,src=doubulea-work-00000000-0000-7000-8000-000000000002,dst=/work \
   --network doubulea-sandbox \
   -e HTTP_PROXY=http://PROXY:3128 -e HTTPS_PROXY=http://PROXY:3128 -e NO_PROXY=GW:13001 \
-  doubulea/sandbox-toolkit:2
+  "<v2-sandbox-image-ref>"
 
 # ③ 逐条取证（期望值写在行尾）
 docker exec sandbox-sec-probe node -e "require('fs').writeFileSync('/x','a')"        # EROFS（只读 rootfs）
@@ -627,7 +502,7 @@ docker run -d --name sandbox-llm-probe \
   -e DOUBULEA_LLM_API=openai-completions \
   -e DOUBULEA_LLM_MODEL=probe-model \
   -e DOUBULEA_LLM_LABEL=探针模型 \
-  --entrypoint sh doubulea/sandbox-toolkit:2 -c \
+  --entrypoint sh "<v2-sandbox-image-ref>" -c \
   '/opt/pi/entrypoint.sh -p "你好" --no-approve --provider doubulea --model probe-model; echo "--- pi exit=$? ---"; sleep 900'
 #  ⚠️ macOS/OrbStack 上 host.docker.internal 指向宿主；不通就用 `docker network inspect bridge` 的网关 IP
 #  ⚠️ 假上游屏幕上应出现一行 POST（路径 = /v1/chat/completions，或 responses/messages 看 api 取值）
@@ -680,7 +555,7 @@ docker run -d -i --name sandbox-rpc-probe \
   -e DOUBULEA_LLM_BASE_URL=http://host.docker.internal:9/v1 \
   -e DOUBULEA_LLM_API=openai-completions \
   -e DOUBULEA_LLM_MODEL=probe-model \
-  --entrypoint sh doubulea/sandbox-toolkit:2 -c \
+  --entrypoint sh "<v2-sandbox-image-ref>" -c \
   '/opt/pi/entrypoint.sh --mode rpc --provider doubulea --model probe-model --no-approve; echo "--- pi exit=$? ---"; sleep 900'
 #  → baseUrl 故意指向一个**打不通的端口**：这一步验的是"协议通不通"，不是"模型答得对"
 
@@ -719,7 +594,7 @@ docker rm -f sandbox-rpc-probe
 | ⑧ | 失败码 → 出口 | `SandboxAcquireFailure` 六种 ⇒ `sandboxAcquireError()`；`TurnFailureReason` 五种 ⇒ `engineFailureError()`。★★ **两者的出口其实是同一个：流内 `error{code}` 帧**（这点容易想错）—— `producer` 是 `streamChatReply` 在 **`reply.hijack()` 之后**才调用的 ⇒ 编排层抛的 `AppError` 一定被出口层接住、走 `error` 帧（HTTP 早已是 200 的 SSE）。**JSON 信封只属于"在 `streamChatReply` 之前就抛"的那一类**（未登录 / 参数 / 会话不是我的 / 会话只读 / 缺凭据 —— 全在 `assertConversationSendable` 里）。于是"选哪个工厂"的唯一作用 = **选 `error` 帧里的 `code`**（前端按它取文案）。⚠️ **pi 的原文只进日志、不进 SSE**（用户读到的是我们自己写的中文）；⚠️ `ABORTED` **不是失败**而是"用户在排队时点了停止" ⇒ 按**中断**收尾（落库 + `done{STOPPED}`） |
 
 **想自己验一遍**（⚠️ **同上一节，这一步也是人工取证**：映射表的价值在"喂一串真事件、比结果"，
-而**沙箱路径要 `SANDBOX_IMAGE` + `SANDBOX_EGRESS_PROXY_URL` 都就绪**才会往下走 ——
+而**沙箱路径要有可调度的 `sandbox-host`（`release.json` 的 digest）+ `SANDBOX_EGRESS_PROXY_URL` 都就绪**才会往下走 ——
 `ensureSandbox()` 会**显式拒绝**没配好的环境，这一条本身就是本批的一个正确行为）：
 
 ```bash
@@ -738,14 +613,14 @@ curl -sS --noproxy '*' -X POST http://127.0.0.1:13000/api/agents \
 #    · 「本轮结束」那行带 unknownEngineEvents / engineAnomalies / tokensIn / tokensOut
 #      → 前两个**必须是 0**；非 0 就是映射表落后于引擎版本（这正是 ⑦ 的用处）
 #    · 引擎的抱怨（pi 原文）**只**出现在日志里 ⇒ 用 curl 看 SSE 流时**不应该**看到英文报错
-#    · 拿不到沙箱时（没配 SANDBOX_IMAGE 等）应当看到一帧 error{code:"INTERNAL"} 且**没有落库**
+#    · 拿不到沙箱时（没有可调度 host / digest 等）应当看到一帧 error{code:"INTERNAL"} 且**没有落库**
 #      → 换个会话翻一遍消息历史：那一轮**不该**留下"只有问题、没有答案"的记录（⑧ 的正身）
 
 # ④ 清场：容器/卷按「沙箱容器生命周期」那一节复核；新建的 agent 用 DELETE /api/agents/:id 删
 ```
 
 > ⚠️ **本批仍然不可端测**：这是第一次有了"能派活"的入口（TaskAgent 会话的 `POST /chat`），
-> 但 ① 沙箱路径要求 `SANDBOX_IMAGE` + `SANDBOX_EGRESS_PROXY_URL` 就绪、② **产物面板与预览属 P0-3-7~11**
+> 但 ① 沙箱路径要求可调度 `sandbox-host`（`release.json` digest）+ `SANDBOX_EGRESS_PROXY_URL` 就绪、② **产物面板与预览属 P0-3-7~11**
 > ⇒ 端到端仍不成立。**最早可端测的点仍是 P0-3-11**，别把上面那段当"跑通了一条业务链路"。
 
 ### 跨请求提问原语（P0-3-6b 起；⚠️ 无调用方、无 HTTP 面）
@@ -785,7 +660,7 @@ curl -sS --noproxy '*' -X POST http://127.0.0.1:13000/api/agents \
 单文件 > `ARTIFACT_MAX_FILE_MB`（50MB）或单轮 > `ARTIFACT_SCAN_MAX_FILES`（200 个）跳过/截断并告警；
 **先传对象再建行**，建行失败补偿删对象；**收集失败 ≠ 这一轮失败**（编排层只 warn）。
 
-真跑一轮后的人工观察步骤（前提 = `SANDBOX_IMAGE` + `SANDBOX_EGRESS_PROXY_URL` 已就绪，
+真跑一轮后的人工观察步骤（前提 = 可调度 `sandbox-host`（`release.json` digest）+ `SANDBOX_EGRESS_PROXY_URL` 已就绪，
 即「沙箱派活与事件映射」那节能真派活）：
 
 ```bash
@@ -812,7 +687,7 @@ curl -sS --noproxy '*' -X POST http://127.0.0.1:13000/api/agents \
 > **P0-3-9** 落地（见后面的「产物列表与下载」一节，那里有可照抄的 curl），`/content`（预览）已在
 > **P0-3-10** 落地（见再后面的「产物预览」一节）⇒ 现在**浏览器里**仍然只能在 MinIO / psql 里看产物
 > （界面入口属 P0-3-11）。**最早可端测的点仍是 P0-3-11**。
-> ⚠️ 清理挂在沙箱对账器里 ⇒ **未配置 `SANDBOX_IMAGE` 时清理不跑**（没有镜像就没有 TaskAgent、
+> ⚠️ 清理挂在沙箱对账器里 ⇒ **没有可调度 host / digest 时清理不跑**（没有执行面就没有 TaskAgent、
 > 产物不再新增；存量要清可手工删或临时配回镜像）。
 
 ### 沙箱停止（P0-3-8 起；⚠️ 不可端测，只能在 Docker 侧观察）
@@ -906,7 +781,7 @@ curl -sS --noproxy '*' -b cookies.txt \
 > ⚠️ **浏览器里还没有入口**：产物面板 + 预览弹层属 **P0-3-11**（预览端点 `/content` 已于 **P0-3-10**
 > 落地，见下一节）⇒ 上面这段是**命令行档**（能亲手跑通"列表 → 下载 → 越权 404"这条链），
 > **最早可端测的点仍是 P0-3-11**。
-> 要真看到产物，得先跑出一轮 TaskAgent（前提 = `SANDBOX_IMAGE` + `SANDBOX_EGRESS_PROXY_URL` 就绪，
+> 要真看到产物，得先跑出一轮 TaskAgent（前提 = 可调度 `sandbox-host`（`release.json` digest）+ `SANDBOX_EGRESS_PROXY_URL` 就绪，
 > 见「沙箱产物收集」那一节；也可以按那一节的 ③ 直接从 psql 里取 `artifacts.id` 填进 ④）。
 > ⚠️ 下载**不支持 Range**（`子方案④` §八 2）⇒ 大文件整份下载后才显示；产物单文件 ≤ `ARTIFACT_MAX_FILE_MB`（50MB）。
 
@@ -988,20 +863,19 @@ pi（容器内）的 mcp_* 工具（桥扩展在 session_start 里注册的）
 **前置**（四样，缺一样就走不到后面）：
 
 1. 依赖服务 + 后端（13000）起着；
-2. ⭐ **镜像必须重建到当前版本（`:5`）** —— 桥扩展在 P0-3-1 只是个**空壳**（当时只证明"扩展能被 pi 加载"），
-   真实现是 P0-3-9b 落的、P0-3-14 又加了内置工具注册：
-   `pnpm sandbox:build -- --registry https://registry.npmmirror.com`，
-   再把 `infra/.env` 的 `SANDBOX_IMAGE` 改成打印出来的 `doubulea/sandbox-toolkit:5`；
-   ⚠️ 不重建的症状最隐蔽：后端日志**一条错都没有**，只是"模型从来不调 MCP 工具"（空壳没注册任何工具）；
+2. ⭐ **制品必须是与当前代码同批的 digest** —— 桥扩展由 `agent` / base 制品提供（P1-25b-1 起 seed 与
+   tools 已从 base 拆出）。跑 `pnpm release:build` 产出新的 `release.json`，`sandbox-host` 按
+   `{repo}@{digest}` pull 后 `ready=true`；**不再有** `SANDBOX_IMAGE` 或固定的 toolkit tag。
+   ⚠️ 不重建的症状最隐蔽：后端日志**一条错都没有**，只是"模型从来不调 MCP 工具"（旧制品里没有该扩展）；
 3. ⭐ **一个绑了 MCP server 的 `TASK_AGENT`** —— 绑定入口见「浏览器端测 · MCP」那一节（管理页）或
    `POST /api/agents/:id/components`；⚠️ **那台 server 必须有工具缓存**（在 `/mcp` 点一次「测试」拉
    `tools/list`），否则清单是空的（后端日志有一行 warn 会指出这一点）；
 4. 一个**会去调工具**的模型 —— 真厂商模型，或一句明确到不能再明确的提示（"用你手上的 MCP 工具把 X 查一下"）。
 
 ```bash
-# ① 重建镜像（base 层内容变了 ⇒ base 与 toolkit 的层版本号都 +1 到 3）
-pnpm sandbox:build -- --registry https://registry.npmmirror.com
-#   → 末尾打印该写进 infra/.env 的两行（SANDBOX_IMAGE_BASE / SANDBOX_IMAGE），照抄
+# ① 重新产出制品清单（改了 base / agent ⇒ inputsHash 变化 ⇒ release:build 重建对应制品）
+pnpm release:build -- --release <发布号> --registry <registry>
+#   → 分发新的 release.json；sandbox-host 按 {repo}@{digest} 拉取后 ready=true
 
 # ② 派活之后，**在容器里**直接打一次代理端点。
 #    ⚠️ 镜像刻意**没有 curl / wget**（toolkit Dockerfile 第 ② 条），但 Node 在 —— 用全局 fetch 当探针。
@@ -1107,7 +981,7 @@ docker exec "$CID" node -e 'fetch(process.env.SANDBOX_BACKEND_URL+"/api/sandbox/
 | **`created_at` 由 JS 侧写** | 本机 PG 会话时区非 UTC ⇒ 凡参与 JS 侧比较的时间列都由 JS 侧显式写入（`02` §3.1 已知问题） |
 | **按月分区** | `PARTITION BY RANGE (created_at)` + 复合主键 `(id, created_at)`；`ensure_usage_records_partition()` 动态建窗口、`pnpm db:partitions` 幂等续期 |
 
-**人工观察步骤**（前置 = 同「沙箱派活与事件映射」：能**真派活** —— `SANDBOX_IMAGE` +
+**人工观察步骤**（前置 = 同「沙箱派活与事件映射」：能**真派活** —— 可调度 `sandbox-host`（`release.json` digest）+
 `SANDBOX_EGRESS_PROXY_URL` 就绪 + 一个 `TASK_AGENT` + 一个会干活的模型）：
 
 ```bash
@@ -1149,7 +1023,7 @@ stdio 桥 / 事件映射 / 产物收集 / 停止回收 / 列表与下载 / 五�
 
 **前置**（四样，缺一样就走不到后半段）：
 1. 同「浏览器端测」首节：**依赖服务 + 迁移 + 后端（13000）+ 前端（5174）**两个进程都起着；
-2. ⭐ **沙箱镜像 + 出口代理** —— `SANDBOX_IMAGE` 与 `SANDBOX_EGRESS_PROXY_URL` 两个 env 必须就绪，
+2. ⭐ **沙箱制品 + 出口代理** —— `release.json` 的沙箱 digest（host `ready=true`）与 `SANDBOX_EGRESS_PROXY_URL` 必须就绪，
    否则 TaskAgent 一发消息就会被 `ensureSandbox` **显式拒绝**（会话里出现一条错误卡，而不是"卡住不动"）。
    镜像构建见「构建沙箱镜像」，出口代理见「沙箱安全与网络」；
 3. ⭐ **一个会真的去写文件的"模型"** —— **真模型不会主动写文件**。用假 LLM，或给一句**明确到不能再明确**的
@@ -1673,7 +1547,7 @@ srv.listen(0, "127.0.0.1", () => console.log("AUTHMCPURL=http://127.0.0.1:" + sr
 | # | 做什么 | 为什么 |
 |---|--------|--------|
 | ① | `pnpm infra:up && pnpm db:deploy && pnpm db:seed && pnpm db:partitions` | 依赖 + 表 + 两个种子账号（**记下 admin 的初始密码**）；⭐ `db:partitions` 是为 `usage_records`（R3 要查它） |
-| ② | ⭐ `pnpm sandbox:build -- --registry https://registry.npmmirror.com`，把末尾打印的两行写回 `infra/.env`（`SANDBOX_IMAGE` / `SANDBOX_IMAGE_BASE`） | **当前是 `:5`**（P0-3-14：桥扩展注册 MCP + 内置知识库工具）。⚠️ 若 `.env` 还停在老 tag，症状最隐蔽：**后端日志一条错都没有**，只是"模型从来不调 MCP / 知识库工具" |
+| ② | ⭐ `pnpm release:build` 产出签名 `release.json`，起 `sandbox-host` 让它按 `{repo}@{digest}` 拉制品 | v2 不再有 `SANDBOX_IMAGE` / 固定 tag。⚠️ 若 host 还在旧 digest，症状最隐蔽：**后端日志一条错都没有**，只是"模型从来不调 MCP / 知识库工具" |
 | ③ | ⭐ 准备一个 **egress 正向代理**，把地址填进 `SANDBOX_EGRESS_PROXY_URL` | 它是容器出公网的**唯一**出口（出口①）。⚠️ **仓库不提供生产级代理**（`子方案③` §四 3 写明"代理本身不属 P0 加固范围"），但**自 2026-09-28 起有一个开发用最小实现**（`egress-up.sh`，见下面「③ 的代理」）；留空 ⇒ `ensureSandbox()` **显式拒绝**、一发消息就是错误卡（不是"卡住不动"） |
 | ④ | 让模型池**可达**：真 Provider，或一台**假 LLM**（它同样要经 ③ 被容器摸到） | 真模型**不会主动写文件**、也不会主动去调刚注册的工具 ⇒ 要么用假 LLM，要么给一句**明确到不能再明确**的提示词（同「浏览器端测 · 任务型对话页」前置 3） |
 | ⑤ | 一个 `TASK_AGENT` 智能体（「智能体」页建，或 curl `POST /api/agents`） | 沙箱路径**只**由库里的 `agent.type` 分流（`resolveChatProducer`），**不加前端参数、也不信前端参数**；⚠️ 类型在库里，不在请求里 |

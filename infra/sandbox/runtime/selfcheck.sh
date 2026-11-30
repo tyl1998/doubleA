@@ -7,9 +7,15 @@
 #   症状就是"派活时模型写 `npm test` → 失败 → 一条含糊的引擎 stderr"（前端看不到）。
 #
 # 【参数】$1 = COMPONENTS（`lang=ver,lang=ver,…`，与 Dockerfile 的 build-arg 同形）
-#   空 = 不装语言运行时（只有 toolkit），仅做公共自检。
-#   ⚠️ node / python 有 base/toolkit 自带的固定版本 ⇒ 非自带版本用带版本号的命令名（`node20` / `python3.12`）；
-#      go / java / rust 在本层独占 ⇒ 用系统命令名（`go` / `java` / `rustc`）。
+#   空 = 不装语言运行时（只有 base），仅做公共自检。
+#   ⚠️ node / python 受"base 自带 / toolbox 提供"两条固定版本约束 ⇒ 非自带版本用带版本号的命令名
+#      （`node20` / `python3.12`）；go / java / rust 在本层独占 ⇒ 用系统命令名（`go` / `java` / `rustc`）。
+#
+# 【P1-25b-1：selfcheck 拆分了】
+#   · **工具断言（python3/pandas/jq/git/rg/ssh、git helper、CSV 往返）归 `toolbox` 制品的构建**；
+#   · **扩展 / settings / gen-models 断言归 `agent` 制品的构建**；
+#   · 本脚本只留**运行时自己的断言**：身份 / base 前提 / 语言命令 / 裸命令名负向约束。
+#   本层不再 FROM toolkit（设计稿 §5.3）⇒ 这里**不能**再假设 `python3`/`git`/`jq` 在镜像里。
 #
 # 【跑在什么身份下】runtime/Dockerfile 里是 `USER agent` 之后才跑它 —— 顺带验非 root 可用。
 #
@@ -43,12 +49,19 @@ printf '沙箱运行时自检（P1-17a）｜ COMPONENTS=%s\n' "${COMPONENTS:-（
 
 section '身份与公共前提'
 check '非 root（镜像默认用户是 agent）' bash -c 'test "$(id -u)" != "0" && id'
-# 运行时由 base/toolkit 继承；这两条是"跑项目"的前提，与具体语言无关。
+# 运行时由 base 继承；这两条是"跑项目"的前提，与具体语言无关。
 check 'pi（引擎）可执行' bash -c 'pi --version'
 check '/work 可写（work 卷挂载点）' bash -c 'touch /work/.selfcheck && rm -f /work/.selfcheck && echo ok'
+# ★ P1-25b-1 的裸命令名负向约束（与 Dockerfile 同一条，重复一道是为了"活容器里也能重跑"）。
+#   本变体不得提供裸 python3 / python：那是 toolbox 的 3.11，PATH 前置 `/opt/toolbox/bin` 后由它解析。
+if [ -e /usr/local/bin/python3 ] || [ -e /usr/local/bin/python ]; then
+  bad 'runtime 变体提供了裸 python3 / python（会与 toolbox 抢名，见设计稿 §5.3）'
+else
+  ok 'runtime 不提供裸 python3 / python（Python 解释器归 toolbox）'
+fi
 
 if [ -z "${COMPONENTS}" ]; then
-  section '无语言组件（只有 toolkit）'
+  section '无语言组件（只有 base）'
   ok 'COMPONENTS 为空：不检查语言运行时'
 else
   section "语言组件：${COMPONENTS}"
@@ -58,7 +71,7 @@ else
     case "${lang}" in
       node)
         if [ "${ver}" = "22" ]; then
-          # 22 = base 自带（系统 node/npm）
+          # 22 = base 自带（系统 node/npm；pi 依赖它）
           check "node 可跑（${component}）" bash -c 'node --version'
           check "npm 可跑（${component}）" bash -c 'npm --version'
         else
@@ -69,8 +82,9 @@ else
         ;;
       python)
         if [ "${ver}" = "3.11" ]; then
-          check "python3 可跑（${component} = 系统自带）" bash -c 'python3 -VV'
-          check "pip 可跑（${component}）" bash -c 'python3 -m pip --version'
+          # 3.11 = **toolbox 制品**提供的 python3（本层不装）；这里只做"不抢名"的断言，
+          # 真在不在由 toolbox 的 selfcheck 与 `toolbox:regression`（每个变体各跑一遍）负责。
+          ok "python 3.11 = toolbox 提供（runtime 不装、不抢名；工具断言归 toolbox 构建）"
         else
           check "python${ver} 可跑（${component}）" bash -c "python${ver} -VV"
           check "python${ver} 有 pip（${component}）" bash -c "python${ver} -m pip --version"

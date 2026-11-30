@@ -88,9 +88,8 @@ WORKSPACE_ROOT=/Users/you/data/doubulea-workspaces
 
 ## 只跑对话（不跑沙箱）
 
-```ini
-DOUBULEA_NODE_ROLE=chatbot
-```
+> P1-25e-3 起 `DOUBULEA_NODE_ROLE=chatbot` **已删除**。v2 的"只做控制面"按
+> `deploy/docs/分角色部署.md` 起 backend + `SANDBOX_EXECUTION=host`（容器交给 sandbox-host）。
 
 ## 常见坑
 
@@ -110,3 +109,9 @@ docker logs -f doubulea-backend  # 后端日志
 bash scripts/down.sh             # 停应用容器（基础服务不动）
 bash scripts/up.sh --force       # 换了镜像后重建
 ```
+
+## v2 五角色 / 滚动发布
+
+与 Linux 相同：`bash scripts/up.sh --role <role>` 首次起角色，
+`bash scripts/rollout.sh --role <role> --manifest release.json` 滚动替换。
+完整说明见 `docs/rollout.md`；v1 → v2 一次性迁移见 `docs/迁移-v1到v2.md`。

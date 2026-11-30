@@ -1,0 +1,27 @@
+{
+  "name": "@doubulea/sandbox-builder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "运行时构建面（sandbox-builder）：签名 Build API / 有限并发队列 / buildx manifest list push + digest 回传（P1-25c-1）",
+  "type": "module",
+  "main": "./dist/sandbox-builder/src/main.js",
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/sandbox-builder/src/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "config:check": "pnpm run build && node dist/sandbox-builder/src/main.js --check-config",
+    "build-api:regression": "node --import tsx scripts/build-api-regression.ts",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@doubulea/shared": "workspace:*",
+    "pino": "^10.3.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.6.3"
+  }
+}

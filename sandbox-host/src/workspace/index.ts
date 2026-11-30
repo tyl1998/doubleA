@@ -1,0 +1,10 @@
+/** workspace 数据面子模块（P1-25d）：路径判据 / 版本 / 历史字节 / 打包 / 服务 / watcher / 冷备 / GC */
+export * from './paths.js'
+export * from './version.js'
+export * from './blobs.js'
+export * from './zip.js'
+export * from './s3.js'
+export * from './backup.js'
+export * from './gc.js'
+export * from './watcher.js'
+export * from './service.js'

@@ -31,6 +31,10 @@ export UV_PYTHON_PREFER_SYSTEM=0
 
 # 1) uv 从 pypi 装（构建期出网；pypi/files.pythonhosted 在 REGISTRY 放行集里）。
 #    bookworm 的 python3 是 externally-managed ⇒ 需要 --break-system-packages。
+#    ⚠️ P1-25b-1：v2 的 runtime **不再 FROM toolkit**（公共工具在 toolbox 制品里），所以这里的
+#    `python3` 是 **base 的 Debian 3.11**（runtime/Dockerfile 的 python 分支已 ensure pip）。
+#    运行期容器里 `python3` 会被 toolbox 的 `/opt/toolbox/bin` 抢先解析 —— 但这是**构建期**，
+#    toolbox 还没物化进来，所以本脚本装 uv 时用到的一定是 Debian 的那份（语义正确）。
 python3 -m pip install --no-cache-dir --break-system-packages uv
 
 # 2) 装指定 CPython（独立发行版）

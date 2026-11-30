@@ -229,6 +229,9 @@ export interface WorkspaceRuntimeControls {
   /** 用户点名的实例（P1-14 多机；`null` = 自动） */
   preferredInstance?: string | null
   onPreferredInstanceChange?: (instanceId: string | null) => void
+  /** 构建任务的归属 / 审计键（P1-25c-4；新会话没有 id 时 `conversationId` 为空） */
+  agentId?: string
+  conversationId?: string
 }
 
 export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls) {
@@ -248,6 +251,8 @@ export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls) {
             onSelect={props.onSelectRuntime}
             preferredInstance={props.preferredInstance ?? null}
             onPreferredInstanceChange={props.onPreferredInstanceChange}
+            agentId={props.agentId}
+            conversationId={props.conversationId}
           />
         </div>
       </header>
@@ -1097,6 +1102,8 @@ export function WorkspacePanel({
             onSelect={runtimeControls.onSelectRuntime}
             preferredInstance={runtimeControls.preferredInstance ?? null}
             onPreferredInstanceChange={runtimeControls.onPreferredInstanceChange}
+            agentId={runtimeControls.agentId}
+            conversationId={conversationId}
           />
           {/*
             ★ 2026-10-28（浏览器实测发现）：这里原来套着 `Popconfirm`（"撤销本轮？…"），
@@ -1159,6 +1166,23 @@ export function WorkspacePanel({
           {treeQuery.isLoading ? (
             <div className="ws__loading">
               <Spin />
+            </div>
+          ) : treeQuery.isError ? (
+            /*
+             * 读失败**不能**渲染成"空工作区"（0 个文件）：那会让"没有 host / 数据面不可达"
+             * 看起来像"文件被清空了"。如实给出原因 + 重试（`useWorkspaceTree` 不做自动重试，
+             * 502 这种确定性失败重试只会把等待时间乘三）。
+             */
+            <div className="ws__error" role="alert">
+              <Alert
+                type="error"
+                showIcon
+                message={t('workspace.treeLoadFailed')}
+                description={treeQuery.error instanceof ApiError ? treeQuery.error.message : undefined}
+              />
+              <Button size="small" onClick={() => void treeQuery.refetch()}>
+                {t('common.retry')}
+              </Button>
             </div>
           ) : (
             <WorkspaceTree

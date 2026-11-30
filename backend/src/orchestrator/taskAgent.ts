@@ -118,6 +118,7 @@ import { appMsg,
   MEMORY_TOOL_SERVER_NAME,
   RECALL_MEMORY_TOOL_NAME,
   REMEMBER_TOOL_NAME,
+  SANDBOX_RUNTIME_NOT_READY,
   SEND_NOTIFICATION_TOOL_NAME,
   SKILL_ERROR_CODES,
   SKILL_TOOL_SERVER_NAME,
@@ -194,6 +195,7 @@ import { MCP_GATEWAY_TOOL_SERVER_NAME } from './mcpGatewayTools.js'
 import { NOTIFY_TOOL_SERVER_NAME } from '../notify/index.js'
 import { getMemorySettings } from '../services/memory.service.js'
 import {
+  flushWorkspaceBackupsForConversation,
   recordWorkspaceRoundEnd,
   recordWorkspaceRoundStart,
   listWorkspaceChanges,
@@ -1030,6 +1032,9 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       // 工作区**轮次终点**（P1-9 · P4 · R2）：圈定本轮窗口右界（含异常/被停止的轮）。
       // ⚠️ 即便起点没记成（Redis 失败），这里也照记 —— 端点会据"无起点"报明确错误，不会误撤。
       await recordWorkspaceRoundEnd(conversationId)
+      // ★ P1-25d-2 / §8.3：**turn 结束必须 flush 冷备**（计划内停机 RPO = 0）。本地队列与 host 模式
+      //   共用同一条入口；失败只 warn，不让"备份没传完"把这一轮的收尾打成失败。
+      await flushWorkspaceBackupsForConversation(conversationId)
     }
   }
 
@@ -1354,6 +1359,7 @@ function toEngineUsage(total: ChatUsage | null): EngineUsage | null {
  * | `CREATE_FAILED` | `INTERNAL` 500 | 建容器失败（镜像缺失 / 卷建不出来 / Docker 不可达）：基础设施故障 |
  * | `OUTBOUND_UNAVAILABLE` | `INTERNAL` 500 | 出口①/② 的 egress / relay 容器没在跑：容器建了也通讯不了（C 端无解，管理员 `pnpm egress:up` / `pnpm relay:up`） |
  * | `STARTING` | `BUSY` 429 | 实例刚重启、启动对账未完成：**可自愈**，等几十秒重发（不是配置错） |
+ * | `RUNTIME_NOT_READY` | `CONFLICT` 409 + `data.code=RUNTIME_NOT_READY` | 会话选的运行时还没构建（v1 无镜像 / v2 无 digest）：**用户先构建或改选**（P1-25c-3；不回退 `none`） |
  * | `ABORTED` | `BUSY` 429 | ⚠️ **理论上不可达**：取消一定经 `signal` ⇒ 调用方在 `!acquired.ok` 那一支已经先按"用户已停止"处理。真到了这里说明有人绕过了信号，按"暂时不可用"报（比编一个"已取消"更像事实） |
  *
  * ⚠️ `message` **原样透传**：`ensureSandbox` 的文案本来就是写给用户的中文（哪一项没配、
@@ -1371,12 +1377,14 @@ export function sandboxAcquireError(code: SandboxAcquireFailure, message: string
       return AppError.conflict(message)
     case 'CREATE_FAILED':
       return AppError.internal(message)
-    // ★ 出口基础设施（egress / relay 容器）没在跑：管理员动作，用户重发无解
-    case 'OUTBOUND_UNAVAILABLE':
-      return AppError.internal(message)
     // ★ 实例刚重启、对账还没跑完：可自愈（等几十秒重发），与 QUEUE_TIMEOUT 同族（429 BUSY）
     case 'STARTING':
       return AppError.busy(message)
+    // ★ P1-25c-3：运行时未就绪 ⇒ 409 + 子码（不是"服务坏了"，而是"用户选的环境还没构建"）。
+    //   状态码在 SSE 里不可见，但 `data.code` 仍会随 AppError 带去日志 / 非流式出口；
+    //   `/chat` 之前那条 `POST /:id/runtime` 会在写库前先回同一个 409 信封。
+    case 'RUNTIME_NOT_READY':
+      return AppError.conflict(message, { code: SANDBOX_RUNTIME_NOT_READY })
     case 'ABORTED':
       return AppError.busy(message)
   }

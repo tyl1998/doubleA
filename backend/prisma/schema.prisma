@@ -200,6 +200,32 @@ enum SandboxStatus {
   @@map("sandbox_status")
 }
 
+/// `sandbox_runtimes.status`（P1-25a-3；取值域与 `shared#SANDBOX_RUNTIME_STATUSES` **逐字对齐**，
+/// `runtime-catalog:regression` 逐条对拍这两个来源，改一处必须改另一处）：
+///   · `CURRENT`    —— 本桶的生效行（每个桶最多一个，top digest 覆盖全平台）；
+///   · `PARTIAL`    —— 只覆盖部分平台（按 `platforms` 匹配 host，**不进 current**）；
+///   · `FAILED`     —— 上次构建失败（登记出来给前端看，`digest` 为空）；
+///   · `SUPERSEDED` —— 被同桶新行取代 / base 升级后旧桶失效（只供已在跑的容器复用与 GC）。
+enum SandboxRuntimeStatus {
+  CURRENT
+  PARTIAL
+  FAILED
+  SUPERSEDED
+
+  @@map("sandbox_runtime_status")
+}
+
+/// 构建任务状态（P1-25c-2；`shared#SANDBOX_BUILD_STATUSES` 的 DB 侧，`queued` 也归 RUNNING）
+enum BuildJobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELED
+
+  @@map("build_job_status")
+}
+
 /// 定时任务最近一次运行的状态（P1-6）。终态只有 SUCCESS/FAILED；RUNNING 是调度器置的中间态
 /// （进程崩溃会残留，下次启动可自愈）。
 enum ScheduledRunStatus {
@@ -1062,10 +1088,17 @@ model Sandbox {
   /// **哪台实例建的**（P1-14 沙箱多机部署）。对账按它过滤（每实例只清自己名下的行）；
   /// 建行时由本实例**显式写入**（同 `createdAt`/`lastActiveAt` 的纪律，不用 DB 默认值）。
   /// ⚠️ 存量行（单机时代）回填为约定默认 id `default`（P1-14 §七）。
+  /// ⚠️ P1-25e-2 迁移把 `instanceId` 映射为 host id（那时列语义变成 `hostId`，本批只改注释不改列）。
   instanceId     String        @map("instance_id") @db.VarChar(120)
   status         SandboxStatus @default(CREATING)
-  /// 创建时用的镜像名（= `SANDBOX_IMAGE`）。留痕：换过镜像后仍能看出某个会话跑在哪一版上
+  /// 创建时用的镜像名（= `SANDBOX_IMAGE` 的 tag）。**P1-25a-3 起仅审计**：权威引用是 `imageDigest`，
+  /// 容器 label 的 `doubulea.image` 写 digest（设计稿 §5.2「存量行同时保留 `image` 与 `image_digest`」）。
+  /// ⚠️ v2 不再有任何 tag 形式的回退默认值（`SANDBOX_IMAGE` 整体消失，§5.3），这里也不做默认值。
   image          String        @db.VarChar(255)
+  /// 镜像的 **top digest**（`sha256:<64hex>`，buildx manifest list 口径）—— **权威引用**。
+  /// 可空：v1 的行只有 tag（补列前写入 / 本机镜像也未必带 RepoDigest）⇒ 由
+  /// `backend/scripts/backfill-sandbox-image-digest.ts` 回填；回填不上的行留 `NULL`（仍按 `image` 认）。
+  imageDigest    String?       @map("image_digest") @db.VarChar(120)
   /// 失败原因（**给人看的**：按"用户能不能照着做点什么"写；连接串/堆栈只进日志）
   errorMsg       String?       @map("error_msg") @db.Text
   /// ⚠️ 由**调用方显式传入**（`manager.ts#createSandbox` 传同一个 `startedAt`），不要依赖这个默认值：
@@ -1086,8 +1119,119 @@ model Sandbox {
   @@map("sandboxes")
 }
 
-/// scheduled_tasks —— 定时任务（P1-6，2026-10-09 需求变更：任务中心 = 定时任务）
+/// sandbox_runtimes —— 运行时目录（**DB 是唯一权威**；P1-25a-3 建表，设计稿 §5.2）
 ///
+/// 一条行 = 「某个 runtime 变体在**某个 base digest + 某个 builder profile** 下的一份镜像 digest」。
+/// 桶键 = `(variant, baseDigest, builderProfileDigest)`（本文件的复合唯一索引 = 判据的来源，
+/// 与 `shared#sandboxRuntimeBucketId` 的字符串口径一致）：
+///   · **每个桶最多一个 `current`**（top digest，覆盖 `release.json.platforms` 全平台）；
+///   · 不同 profile 的 builder 产出的 digest 各占一个桶、**互不覆盖**；
+///   · `baseDigest` 不等于当前 `release.json.sandbox.base` 的桶整体失效（只供已在跑的容器复用与 GC）。
+///
+/// ⚠️ 生效行的**唯一写入口** = `backend/src/sandbox/runtimeCatalog.ts#writeRuntimeRow`（同 `token.ts`
+///    与 `owner.ts` 的纪律：写入口只此一处）；读出口是 `listRuntimeRows` / `readRuntimeCatalog`
+///    （Redis `runtime:catalog:*` 只是缓存视图，丢了可从本表重建）。
+///
+/// 为什么 `digest` 可空：构建失败也要登记一行（`status=failed`），好让前端展示"上次失败"而不是
+/// 一片空白（设计稿 §5.2）。此时没有镜像可引用 ⇒ `builtAt` 记失败时刻。
+///
+/// ⚠️ 刻意**不建** `variant` 的外键 / 枚举：变体由 `release.json.runtimes` 与前端"任意版本"共同决定，
+///    DB 不该是"能建哪些运行时"的第二个来源。
+model SandboxRuntime {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  /// runtime 变体 id（`python310` / `node22-python38`…；同 `runtimeImages.ts` 的 id 口径）
+  variant              String              @db.VarChar(200)
+  /// `FROM base@sha256:…` 的那个 digest（base 升级后旧桶整体失效）
+  baseDigest           String              @map("base_digest") @db.VarChar(120)
+  /// builder 自己的源/镜像基线配置摘要；基线 runtime 由 release 以字面量 `release` 写入
+  builderProfileDigest String              @map("builder_profile_digest") @db.VarChar(200)
+  /// 本行的镜像 top digest（`status=failed` 时为 `NULL`）
+  digest               String?             @db.VarChar(120)
+  status               SandboxRuntimeStatus @default(CURRENT)
+  /// 本 digest 覆盖的平台（`os/arch[/variant]`；`partial` 时只覆盖其中一部分）
+  platforms            String[]            @default([])
+  /// 构建者（builder id / `release`）；基线行可为 `NULL`
+  builtBy              String?             @map("built_by") @db.VarChar(200)
+  /// 构建（或失败）时刻 epoch ms。**由调用方显式传入**（不参与调度比较的 JS/PG 时区问题，
+  /// 但保持与本仓其它"精确到毫秒的时刻"同一条纪律：不让 DB 默认值成为第二来源）。
+  builtAt              BigInt?             @map("built_at")
+  /// 行写入时刻（本表自己的记账，非业务判据）
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  /// 桶键（**唯一判据**：每桶一行 ⇒ "每桶最多一个 current" 由写入方在该行上就地更新得到）
+  @@unique([variant, baseDigest, builderProfileDigest])
+  /// 调度扫描键：`variant = ? AND base_digest = ?`（`selectRuntimeForHost` 的候选集）
+  @@index([variant, baseDigest, status])
+  /// 失效 / GC：按 status 扫（`superseded` / `failed` 清理）
+  @@index([status])
+  @@map("sandbox_runtimes")
+}
+
+/// build_jobs —— runtime 按需构建任务（P1-25c-2；设计稿 §7.2）
+///
+/// 权威在 DB：控制面选 builder、算幂等键后先写本表，再调 builder；`build:job:{id}` 只是本表的
+/// Redis 缓存视图。builder 不接 PG —— 它重启后由控制面用 `builder_job_id` 重新拉快照。
+///
+/// 归属键 = `(user_id, agent_id)`（新会话在构建成功前不存在），`conversation_id` 可空、**仅审计**，
+/// 也不进幂等键（设计稿 §7.2 第 1 步注）。
+///
+/// `idempotency_key` 唯一：同 `(variant, baseDigest, buildContextDigest, builderProfileDigest)` 只一行；
+/// `failed` / `canceled` 释放 Redis 锁后允许新的任务（本表的旧行保留审计）。
+model BuildJob {
+  id                   String         @id @default(uuid(7)) @db.Uuid
+  /// 归属（userId 是真实用户；agentId 缺省 `unknown`，旧前端不带该字段）
+  userId               String         @map("user_id") @db.VarChar(64)
+  agentId              String         @map("agent_id") @db.VarChar(64)
+  /// 仅审计：已有会话切换环境时带上；新会话在构建成功前还没有 id
+  conversationId       String?        @map("conversation_id") @db.VarChar(64)
+  /// 发起任务的控制面副本（审计：任务本身 Global，任何副本都能轮询 / 取消）
+  originInstanceId     String?        @map("origin_instance_id") @db.VarChar(120)
+
+  variant              String         @db.VarChar(200)
+  label                String         @db.VarChar(200)
+  /// `[{language, version}]`（原样保留请求；展示与审计用）
+  components           Json
+  /// 四段幂等键（唯一；见 `shared#buildIdempotencyKey`）
+  idempotencyKey       String         @unique @map("idempotency_key") @db.VarChar(512)
+  baseDigest           String         @map("base_digest") @db.VarChar(120)
+  buildContextDigest   String         @map("build_context_digest") @db.VarChar(120)
+  builderProfileDigest String         @map("builder_profile_digest") @db.VarChar(200)
+  platforms            String[]       @default([])
+
+  /// 选中 / 实际接活的 builder
+  builderId            String         @map("builder_id") @db.VarChar(200)
+  /// builder 自己的 job id（`bld_*`；控制面轮询 / 取消用它，**不**暴露给前端）
+  builderJobId         String?        @map("builder_job_id") @db.VarChar(200)
+
+  status               BuildJobStatus @default(QUEUED)
+  phase                String         @db.VarChar(40)
+  detail               String?        @db.Text
+  /// 0..1（来自 builder；只增不减）
+  progress             Float          @default(0)
+  /// 日志**尾部**（持久化；完整流仍可由 builder 按 `builder_job_id` 重放）
+  logTail              String         @default("") @map("log_tail") @db.Text
+  error                String?        @db.Text
+  /// 成功的 top digest / 覆盖平台（builder 回传后写入 catalog）
+  imageDigest          String?        @map("image_digest") @db.VarChar(120)
+  platformsCovered     String[]       @default([]) @map("platforms_covered")
+  partial              Boolean        @default(false)
+  startedAt            BigInt?        @map("started_at")
+  finishedAt           BigInt?        @map("finished_at")
+
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  /// 归属查询（"我的构建" / 权限判据）
+  @@index([userId, agentId])
+  /// 轮询活跃任务 / 终态清理
+  @@index([status])
+  /// builder 任务反查（builder 重启后由控制面重新拉快照）
+  @@index([builderId, builderJobId])
+  @@map("build_jobs")
+}
+
+/// scheduled_tasks —— 定时任务（P1-6，2026-10-09 需求变更：任务中心 = 定时任务）
 /// 一条定时任务 = 「某个 **TaskAgent** + 一段**指令** + 一个 **cron 周期**」。到点由进程内的
 /// 调度器（`scheduler/scheduledTasks.ts`）**新建一个会话**把指令发给该 TaskAgent —— 消息与产物
 /// 因而按会话归档，**复用既有 TaskAgent 链路**，本表不新造执行器（见 `docs/02` §4.8）。

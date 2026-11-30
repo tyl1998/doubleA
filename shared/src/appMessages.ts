@@ -707,5 +707,64 @@ export const APP_MESSAGES: Readonly<Record<string, AppMessageEntry>> = {
   // Proposal：本批只支持「我的建议」
   "这个列表只支持查看我提交的更新建议": { key: "app.m339", names: [] },
   // Proposal 草稿：提交审核 / 已通过后只读，不能编辑或重复提交
-  "这份草稿已提交审核或已通过，不能修改或删除；被打回后可以继续编辑并重新提交": { key: "app.m340", names: [] }
+  "这份草稿已提交审核或已通过，不能修改或删除；被打回后可以继续编辑并重新提交": { key: "app.m340", names: [] },
+  // 控制面接 host（P1-25b-6）：没有在线就绪的 host
+  "没有在线且就绪的沙箱 host（检查 sandbox:host 心跳与 SANDBOX_HOST_SIGNING_KEY）": { key: "app.m341", names: [] },
+  // 控制面接 host（P1-25b-6）：没有 host 具备所选运行时
+  "没有在线沙箱 host 具备「{0}」运行时（先让 host 拉取该运行时，或检查 release.json 与 host 心跳）": {
+    key: "app.m342",
+    names: ["p0"]
+  },
+  // 控制面接 host（P1-25b-6）：制品目录不可用
+  "沙箱制品目录不可用：{0}（先部署 release.json 并设置 SANDBOX_RELEASE_FILE）": { key: "app.m343", names: ["p0"] },
+  // 控制面接 host（P1-25b-6）：host API 调用失败
+  "host「{0}」调用失败：{1}": { key: "app.m344", names: ["p0", "p1"] },
+  // host 管理页（P1-25b-7）：目标 host 不在注册表里（已离线 / id 敲错）
+  "沙箱 host 不存在或已离线：{0}": { key: "app.m345", names: ["p0"] },
+  // 控制面编排 builder（P1-25c-2）：未配置构建机
+  "没有配置构建机（设置 SANDBOX_BUILDER_TARGETS 或 SANDBOX_BUILDER_ID + SANDBOX_BUILDER_URL）": {
+    key: "app.m346",
+    names: []
+  },
+  // 控制面编排 builder（P1-25c-2）：没有在线 builder
+  "没有在线的 sandbox-builder（检查 SANDBOX_BUILDER_TARGETS / 地址与 SANDBOX_BUILDER_SIGNING_KEY）": {
+    key: "app.m347",
+    names: []
+  },
+  // 控制面编排 builder（P1-25c-2）：老 builder 没上报构建上下文摘要
+  "builder「{0}」未上报 buildContextDigest（版本过旧），无法计算构建幂等键": {
+    key: "app.m348",
+    names: ["p0"]
+  },
+  // 控制面编排 builder（P1-25c-2）：平台覆盖不足
+  "没有 builder 覆盖构建平台：{0}": { key: "app.m349", names: ["p0"] },
+  // 控制面编排 builder（P1-25c-2）：builder API 调用失败
+  "builder「{0}」调用失败：{1}": { key: "app.m350", names: ["p0", "p1"] },
+  // 控制面编排 builder（P1-25c-2）：任务不存在 / 已过期
+  "构建任务不存在或已过期：{0}": { key: "app.m351", names: ["p0"] },
+  // 控制面编排 builder（P1-25c-2）：语言 / 版本不可识别
+  "没有可识别的语言+版本（语言或版本不合法）": { key: "app.m352", names: [] },
+  // 控制面编排 builder（P1-25c-2）：构建任务与调用者不匹配
+  "这个构建任务不属于你": { key: "app.m353", names: [] },
+  // 控制面编排 builder（P1-25c-2）：builder 报告成功但没有 digest
+  "builder 报告成功但没有返回 digest": { key: "app.m354", names: [] },
+  // 控制面编排 builder（P1-25c-2）：目标 builder 已从配置移除
+  "目标 builder 已从配置中移除": { key: "app.m355", names: [] },
+  // 控制面编排 builder（P1-25c-2）：builder 重启后内存态任务丢失
+  "builder 重启后已丢失这个构建任务（builder 只保留内存态），请重新发起构建": {
+    key: "app.m356",
+    names: []
+  },
+  // 运行时未就绪（P1-25c-3）：会话选的变体还没有可调度 digest / 镜像
+  "「{0}」运行时未就绪：请先在环境选择器里构建它，或改选一个已就绪的运行时": {
+    key: "app.m357",
+    names: ["p0"]
+  },
+  // 工作区数据面切 host（P1-25d-3）：没有可用 host
+  "工作区数据面已切到 host，但没有可用的沙箱 host（检查 sandbox:host 心跳、host 是否 ready=true，以及 SANDBOX_HOST_SIGNING_KEY）": {
+    key: "app.m358",
+    names: []
+  },
+  // 工作区数据面切 host（P1-25d-3）：host 拒绝路径
+  "工作区路径被 host 拒绝：{0}": { key: "app.m359", names: ["p0"] }
 }

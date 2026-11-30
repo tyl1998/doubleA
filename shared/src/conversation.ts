@@ -334,7 +334,8 @@ export type SetConversationCodeModeResult = z.infer<typeof setConversationCodeMo
  * ⚠️ 与 `code-mode` 同款（改一个会话级设置 + 回带落定值）—— 取值是**后端探测出的运行时 id**
  *    （自由字符串，不是枚举）：前端只提交它从 `GET /api/sandbox/runtimes` 拿到的 id。
  * ⚠️ **空串是合法值**（产品反馈 2026-10-14）：表示**空环境**（只带基础工具链、不额外装语言运行时），
- *    也是"用户不选任何环境"的默认落点 —— 后端 `ensureSandbox` 找不到该 runtime 时回退 `SANDBOX_IMAGE`。
+ *    也是"用户不选任何环境"的默认落点。★ P1-25c-3：空串按显式变体 `none` 解析（`shared#SANDBOX_VARIANT_EMPTY`），
+ *    它**同样要有已构建的 runtime 镜像 / digest** —— 不再回退 `SANDBOX_IMAGE`。
  */
 export const setConversationRuntimeBodySchema = z.object({
   runtime: z
@@ -457,6 +458,19 @@ export const conversationActiveSnapshotSchema = z.object({
    * ⚠️ 取值只为"说清是谁"服务，不参与任何权限/计费判据（那些各有自己的来源字段）。
    */
   startedBy: z.enum(CONVERSATION_RUN_ORIGINS).nullable(),
+  /**
+   * 持有这一轮的**控制面副本 id**（P1-25a-1 契约增量；设计稿 §四「`chat.active` 快照加 `controlPlaneId`」）。
+   *
+   * 为什么需要它：v2 里容器 → host → 控制面这条回调链路上，**确认类回调**
+   * （`/api/sandbox/mcp/call`、`/api/sandbox/builtin/call` 中需要向用户提问的分支）最终要投进
+   * **持有该会话 SSE 通道的那台控制面**（v1 是进程内 `activeChannels` Map）。gateway 对这两个路径
+   * 按本字段粘性转发；`stop` / `steer` / `confirm` 仍走 Redis 信号、**不粘**。
+   *
+   * ⚠️ P1-25e-3 起 gateway 只读它：`sandbox:instance` 旧上游表已删除。
+   * ⚠️ `null` = 旧快照 / 摘流前的值（读侧按"未知"处理，**不许**回落成"本机"—— 那正是
+   *    "锁在 A、owner 在 B"这类问题的另一种形态）。
+   */
+  controlPlaneId: z.string().trim().min(1).max(120).nullable(),
 })
 
 export type ConversationActiveSnapshot = z.infer<typeof conversationActiveSnapshotSchema>
@@ -493,13 +507,14 @@ export const conversationActiveSchema = conversationActiveSnapshotSchema.extend(
 })
 export type ConversationActive = z.infer<typeof conversationActiveSchema>
 
-/** 无流时的快照（五个字段全是 `null`） */
+/** 无流时的快照（所有字段全是 `null`） */
 export const EMPTY_ACTIVE_SNAPSHOT: ConversationActiveSnapshot = Object.freeze({
   queuedPosition: null,
   currentTool: null,
   startedAt: null,
   pendingConfirmId: null,
   startedBy: null,
+  controlPlaneId: null,
 })
 
 /**
@@ -526,7 +541,7 @@ export function parseActiveSnapshot(raw: string | null | undefined): Conversatio
   if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) return empty()
 
   const record = decoded as Record<string, unknown>
-  const { queuedPosition, currentTool, startedAt, pendingConfirmId, startedBy } = record
+  const { queuedPosition, currentTool, startedAt, pendingConfirmId, startedBy, controlPlaneId } = record
   return {
     queuedPosition:
       typeof queuedPosition === 'number' && Number.isInteger(queuedPosition) && queuedPosition >= 1
@@ -550,6 +565,12 @@ export function parseActiveSnapshot(raw: string | null | undefined): Conversatio
       typeof startedBy === 'string' &&
       (CONVERSATION_RUN_ORIGINS as readonly string[]).includes(startedBy)
         ? (startedBy as ConversationRunOrigin)
+        : null,
+    // 控制面副本 id（P1-25a-1）：非空字符串才算；旧快照 / 值坏一律 `null`（= 未知）。
+    // ⚠️ 与 `startedBy` 同款 —— **不许**回落成本机 id：读侧要靠"不知道"与本机区分开。
+    controlPlaneId:
+      typeof controlPlaneId === 'string' && controlPlaneId.trim() !== ''
+        ? controlPlaneId.trim()
         : null,
   }
 }

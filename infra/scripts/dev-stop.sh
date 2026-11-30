@@ -2,15 +2,17 @@
 # =====================================================================
 # dev-stop.sh — 收掉 dev-run.sh 起的后台进程
 #
-# 默认只停**应用层**（前端 + 网关 + 后端），依赖服务（pg/redis/minio）留着。
+# 默认只停**应用层**（前端 + 网关 + sandbox-host / builder + 后端），依赖服务（pg/redis/minio）留着。
+# P1-25 的两个服务只在**本脚本起了它们**（存在 .pids/*.pid）时才收；--force 时也按端口兜底。
 #
 # 用法：
-#   bash infra/scripts/dev-stop.sh              # 停前端 + 网关 + 后端
+#   bash infra/scripts/dev-stop.sh              # 停前端 + 网关 + host/builder（若起过） + 后端
 #   bash infra/scripts/dev-stop.sh --infra      # 连依赖服务一起停（保留数据卷）
 #   bash infra/scripts/dev-stop.sh --purge      # 已废弃（不会删数据卷，见 dev-down.sh 文件头）
 #   bash infra/scripts/dev-stop.sh --force      # pid 文件丢了也按端口强收
 #
-# 顺序：前端 → 网关 → 后端（先断入口，再收最后面的后端；网关先死就不会再有新请求转过去）。
+# 顺序：前端 → 网关 → host/builder（若起过）→ 后端（先断入口，再收最后面的后端；
+# 网关先死就不会再有新请求转过去）。
 #
 # ⚠️ 端口口径与 dev-run.sh 一致：网关时钟（默认）后端在 `BACKEND_PORT + 1`（内网），
 #   网关占 `BACKEND_PORT`（infra/.env）。两者都按 pid 文件 + 端口一起收，旧的单进程形态
@@ -111,7 +113,7 @@ stop_one() { # <名称> <pid文件> <端口…>
 
   # pid 文件丢了/失效但端口被占：可能是别的项目或你手工起的 ⇒ 非 --force 不动
   if ! alive "$pid" && [ -n "$portpids" ] && [ "$FORCE" -ne 1 ]; then
-    warn "${name}：没有有效 pid 文件，但端口 $ports 被占（$portpids）"
+    warn "${name}：没有有效 pid 文件，但端口 $ports 被占（${portpids}）"
     warn "不敢动它（可能是别的项目 / 你手工起的）⇒ 跳过。确定要收加 --force"
     return 0
   fi
@@ -153,12 +155,16 @@ stop_one() { # <名称> <pid文件> <端口…>
     pkill -KILL -f "pnpm dev:backend" 2>/dev/null
     pkill -KILL -f "pnpm router:dev" 2>/dev/null
     pkill -KILL -f "pnpm dev:frontend" 2>/dev/null
+    # P1-25：dev-run.sh 用绝对路径直接跑这两个入口，因此这里也按本仓路径限定
+    pkill -KILL -f "$REPO_ROOT/sandbox-host/src/main.ts" 2>/dev/null
+    pkill -KILL -f "$REPO_ROOT/sandbox-builder/src/main.ts" 2>/dev/null
+    pkill -KILL -f "pnpm sandbox:host:dev" 2>/dev/null
     sleep 1
   fi
 
   rm -f "$pidf"
   if alive "$pid" || ports_busy $ports; then
-    warn "${name}：仍未收干净（pid=$pid，端口 $ports 占用者=$(port_pids_multi $ports)）"
+    warn "${name}：仍未收干净（pid=${pid}，端口 $ports 占用者=$(port_pids_multi $ports)）"
     return 1
   fi
   ok "$name 已停止"
@@ -168,17 +174,39 @@ env_value() {
   [ -f "$ENV_FILE" ] || { echo ''; return; }
   awk -F= -v k="$1" '$1==k {print $2; found=1} END{if(!found) print ""}' "$ENV_FILE" 2>/dev/null
 }
+env_any() {
+  local v="${!1-}"
+  [ -n "$v" ] || v="$(env_value "$1")"
+  printf '%s' "$v"
+}
 
 cd "$REPO_ROOT" || exit 1
 BACKEND_PORT="$(env_value BACKEND_PORT)"; [ -n "$BACKEND_PORT" ] || BACKEND_PORT=13000
 BACKEND_INTERNAL_PORT=$((BACKEND_PORT + 1))
 FRONTEND_PORT=5174
+# P1-25：sandbox-host / sandbox-builder 的端口口径与 dev-run.sh 一致
+HOST_PORT="$(env_any SANDBOX_HOST_PORT)";       [ -n "$HOST_PORT" ] || HOST_PORT=7300
+BUILDER_PORT="$(env_any SANDBOX_BUILDER_PORT)"; [ -n "$BUILDER_PORT" ] || BUILDER_PORT=7400
 
 # ⚠️ 两个端口都要收后端：网关形态下后端在 BACKEND_PORT+1，`--no-gateway` 形态下在 BACKEND_PORT。
 #    传 BACKEND_PORT 给 stop_one 还有一层用处 —— 万一网关的 pid 文件丢了，那边的模式清理能顺手收掉。
 step '停止应用层'
 stop_one '前端' "$PID_DIR/frontend.pid" "$FRONTEND_PORT"
 stop_one '网关' "$PID_DIR/gateway.pid"  "$BACKEND_PORT"
+
+# P1-25 执行面 / 构建面：只有 dev-run.sh 起过（有 pid 文件）才自动收；
+# 否则可能是部署形态或你手工在别的目录起的，--force 才按端口兜底。
+if [ -f "$PID_DIR/builder.pid" ] || [ "$FORCE" -eq 1 ]; then
+  stop_one 'sandbox-builder' "$PID_DIR/builder.pid" "$BUILDER_PORT"
+else
+  info "sandbox-builder：未由 dev-run.sh 启动（保留；要按端口强收加 --force）"
+fi
+if [ -f "$PID_DIR/host.pid" ] || [ "$FORCE" -eq 1 ]; then
+  stop_one 'sandbox-host' "$PID_DIR/host.pid" "$HOST_PORT"
+else
+  info "sandbox-host：未由 dev-run.sh 启动（保留；要按端口强收加 --force）"
+fi
+
 # 后端收**两个**端口：网关形态在 BACKEND_PORT+1，`--no-gateway` 形态在 BACKEND_PORT —— 哪个是它，
 # 由 pid 文件里的进程树说了算；两个都给，pid 文件丢了时 `--force` 也能按端口兜住。
 stop_one '后端' "$PID_DIR/backend.pid"  "$BACKEND_INTERNAL_PORT" "$BACKEND_PORT"

@@ -149,7 +149,7 @@ export function McpServerToolsModal({ server, onClose }: McpServerToolsModalProp
             size="small"
             columns={columns}
             dataSource={data.tools}
-            pagination={false}
+            pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
           />
           <p className="ratio" style={{ marginTop: 'var(--sp-3)' }}>
             <Tag>{t('mcpTools.count', { count: data.tools.length })}</Tag>

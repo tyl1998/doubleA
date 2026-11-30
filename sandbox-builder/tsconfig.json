@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"],
+    // ⚠️ 同 sandbox-host/backend：root tsconfig.base.json 把 `@doubulea/shared` 指到 shared/src，
+    // 那个文件会进入本包编译程序；rootDir 收回 ./src 会报 TS6059。
+    // ⇒ rootDir = monorepo 根，产物落 dist/sandbox-builder/src/**（见 package.json 的 start）。
+    "rootDir": "../",
+    "outDir": "./dist",
+    "tsBuildInfoFile": "./dist/.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}

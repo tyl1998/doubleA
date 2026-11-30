@@ -15,7 +15,13 @@
 
 import { Redis } from 'ioredis'
 
-import { isSandboxInstanceId, sandboxOwnerKey } from '@doubulea/shared'
+import {
+  chatActiveKey,
+  cpInstanceKey,
+  isSandboxInstanceId,
+  parseActiveSnapshot,
+  parseControlPlaneRegistrationWithPort,
+} from '@doubulea/shared'
 
 import { loadRouterConfig, loadRouterEnvFile } from './config.js'
 import { InstanceDiscovery } from './discovery.js'
@@ -51,17 +57,16 @@ const discovery = new InstanceDiscovery(redis, {
 
 const deps: RouterDeps = {
   config,
-  resolveOwner: async (conversationId) => {
-    const payload = await redis.get(sandboxOwnerKey(config.ownerKeyPrefix, conversationId))
-    if (payload === null) return undefined
-    try {
-      const parsed: unknown = JSON.parse(payload)
-      if (typeof parsed !== 'object' || parsed === null) return undefined
-      const { instanceId } = parsed as { instanceId?: unknown }
-      return isSandboxInstanceId(instanceId) ? instanceId : undefined
-    } catch {
-      return undefined
-    }
+  resolveControlPlane: async (conversationId) => {
+    // 值形态的唯一判据在 `shared#parseActiveSnapshot`（后端写侧也用它解析）；值坏 ⇒ `null` ⇒ 轮询。
+    const payload = await redis.get(chatActiveKey(conversationId))
+    const controlPlaneId = parseActiveSnapshot(payload).controlPlaneId
+    return isSandboxInstanceId(controlPlaneId) ? controlPlaneId : undefined
+  },
+  // 关闭自动发现时的粘性兜底：直接读 `cp:instance:{id}` 拿 advertiseAddr（端口缺失按 BACKEND_PORT 补）。
+  lookupControlPlaneTarget: async (controlPlaneId) => {
+    const raw = await redis.get(cpInstanceKey(controlPlaneId))
+    return parseControlPlaneRegistrationWithPort(raw, config.fallbackBackendPort, controlPlaneId)?.advertiseAddr
   },
   // 只有开了自动发现才接上：关掉时 `selectUpstream` 拿到的是 `undefined` ⇒ 退回 `config.upstreams`，
   // 与 R9 的静态表行为逐字一致（含"粘性命中要求 owner 正好写在上游表里"的老口径）。
@@ -100,9 +105,9 @@ try {
   const active = config.discoveryIntervalMs > 0 ? discovery.current().upstreams : config.upstreams
   console.log(
     `[router] 已启动：http://${config.host}:${config.port} → 上游 [${active.join(', ')}]` +
-      `（目录前缀 ${config.ownerKeyPrefix}；SSE 透传、不设 idle 超时；` +
+      `（粘性来源 chat.active；SSE 透传、不设 idle 超时；` +
       (config.discoveryIntervalMs > 0
-        ? `自动发现每 ${config.discoveryIntervalMs / 1000}s 扫 sandbox:instance:*，缺端口时补 ${config.fallbackBackendPort}）`
+        ? `自动发现每 ${config.discoveryIntervalMs / 1000}s 扫 cp:instance:*，缺端口时补 ${config.fallbackBackendPort}）`
         : '自动发现关闭，只用静态 ROUTER_UPSTREAMS）') +
       `\n[router] env 文件：${envFile.path ?? envFile.note}`,
   )

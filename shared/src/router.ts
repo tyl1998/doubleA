@@ -1,25 +1,25 @@
 /**
  * 沙箱多机路由契约（P1-14「沙箱多机部署 · 路线 A」/ P1-9 · R9「多机粘性路由」）
  *
- * 依据：`docs/子方案/沙箱多机部署.md` §三 5/§三 6（会话→实例目录 + 路由分类表）、
- *      `docs/子方案/Code模式工作区.md` §十六 A–C（工作区路由纳入粘性 + 钉机记录寿命跟随工作区）。
+ * 依据：`docs/子方案/沙箱制品与部署解耦.md` §四（身份、注册与路由）；P1-25e-3 起 v1 的
+ *      `sandbox:instance` / 工作区粘性已切换为"控制面 + chat.active"。
  *
  * ─────────────────────────────────────────────────────────────────────
  * ① 为什么有这张表：**只有一部分路由能轮询到任意实例**
  * ─────────────────────────────────────────────────────────────────────
- * 后端本身无状态可水平扩（会话/锁/停止/确认在 Redis，数据在 PG/S3）⇒ **大多数路由**落到任意
- * 实例都正确。真正有状态的只有两样：
- *   · **容器**（建在本机 Docker 上）⇒ `/chat`、`/stream`、`/regenerate` 必须落到持有它的实例；
- *   · **工作区字节**（P1-9 起是**宿主本地盘** bind mount，不在 PG/S3）⇒ `/workspace*` 全部路由
- *     必须落到持有该工作区的那台机器（落错 ⇒ 读/写**别的机器**的本地盘 ⇒ **丢改**）。
- * `stream` / `workspace/events` 是 SSE，而**帧总线与工作区 watcher 都是进程内**的 ⇒ 同样必须粘性。
+ * 控制面本身无状态可水平扩（会话/锁/停止/确认在 Redis，数据在 PG/S3）⇒ **大多数路由**落到任意
+ * 控制面都正确。真正有状态的是**进程内的 SSE 帧总线**：
+ *   · `/chat`、`/stream`、`/regenerate`（含 `/open/v1/**` 同一链路）必须落到持有本轮流的控制面；
+ *   · **工作区字节**在 v2 归 sandbox-host（`WORKSPACE_DATA_PLANE=host`）⇒ `/workspace*` 不再需要
+ *     控制面粘性：任意控制面都能经 `sandbox:owner` / `workspace:owner` 找到 host。
+ * 粘性来源 = `chat.active:{conversationId}` 里的 `controlPlaneId`（**不是** `sandbox:owner`）。
  *
  * ─────────────────────────────────────────────────────────────────────
  * ② 判据是"目录"不是"哈希"（这里只定义**读目录用的键**与**路由分类**）
  * ─────────────────────────────────────────────────────────────────────
- * 容器落点是**运行期事实**（按需创建、可能落在任意实例），不是 `hash(conversationId) % N`
- * 能算出来的 ⇒ 目录表（Redis `sandbox:owner:{conversationId}`）是唯一事实来源。本文件只提供
- * **键名构造**与**纯函数路由分类**（网关与后端共用一份判据，§六 第 5 条：判据只有一处）。
+ * 流落点是**运行期事实**（可能落在任意控制面），不是哈希能算出来的 ⇒ 由控制面在处理请求时写
+ * `chat.active.controlPlaneId`。本文件只提供**键名构造**与**纯函数路由分类**（网关与后端共用
+ * 一份判据：判据只有一处）。`sandbox:owner` 仍存在，但读者只有控制面→host，不是网关。
  *
  * ⚠️ 本文件**零 IO**（不碰 Redis/PG/FS），只放契约与纯函数 —— 于是它能被回归脚本逐条核对
  *    （见 `backend/scripts/router-regression.ts`），也能被 `infra` 侧网关进程直接 `import`。
@@ -27,45 +27,71 @@
 
 // ═════════════════════════════ 键名 ═════════════════════════════
 
-/** 会话→实例目录的键前缀默认值（`SANDBOX_OWNER_KEY_PREFIX`） */
+/** 会话→执行面目录的键前缀默认值（`SANDBOX_OWNER_KEY_PREFIX`；值 = hostId） */
 export const SANDBOX_OWNER_KEY_PREFIX_DEFAULT = 'sandbox:owner'
 
 /**
- * 实例在线注册表的键前缀（`sandbox:instance:{instanceId}`）。
- * 与 §五 1 的"同名实例抢注"自检**共用同一个键**：抢不到 = 有同名实例在线 ⇒ 拒启。
+ * 会话活跃流锁（`chat.active:{conversationId}`）。
+ *
+ * P1-25e-3 起它是网关**唯一**的粘性来源：锁值里的 `controlPlaneId` 指到持有本轮 SSE 通道的
+ * 控制面副本（`shared/src/conversation.ts#parseActiveSnapshot`）。网关不再读 `sandbox:owner`
+ * —— 工作区字节在 v2 归 host，控制面各自经 host API 触达。
  */
-export const SANDBOX_INSTANCE_KEY_PREFIX = 'sandbox:instance'
+export const CHAT_ACTIVE_KEY_PREFIX = 'chat.active'
 
-/** 会话→实例目录的键（`{prefix}:{conversationId}`） */
+/** 会话→执行面目录的键（`{prefix}:{conversationId}`） */
 export function sandboxOwnerKey(prefix: string, conversationId: string): string {
   return `${prefix}:${conversationId}`
 }
 
-/** 实例在线注册表的键（`sandbox:instance:{instanceId}`） */
-export function sandboxInstanceKey(instanceId: string): string {
-  return `${SANDBOX_INSTANCE_KEY_PREFIX}:${instanceId}`
-}
-
-/**
- * **摘流标记**的键前缀（`sandbox:drain:{instanceId}`）。
- *
- * 为什么不能直接删 `sandbox:instance:{id}`：注册键由**那台实例自己**的心跳续期，删掉后一个心跳周期
- * 就长回来了 —— "从服务里摘掉"必须是一个**别人写入、被摘的那台自己读到并上报**的标记，
- * 而不是一次会自愈的删除。
- *
- * 语义（刻意收窄）：`drained=true` = **不再成为新会话的 owner**。已钉在这台的会话仍可继续
- * （它们的字节/容器本来就在本机），运维想让它们也走开就等空闲回收或重启。
- */
-export const SANDBOX_DRAIN_KEY_PREFIX = 'sandbox:drain'
-
-/** 摘流标记的键（`sandbox:drain:{instanceId}`） */
-export function sandboxDrainKey(instanceId: string): string {
-  return `${SANDBOX_DRAIN_KEY_PREFIX}:${instanceId}`
+/** `chat.active:{conversationId}`（网关每请求读一次；与后端 `infra/redis.ts#chatActiveKey` 同源） */
+export function chatActiveKey(conversationId: string): string {
+  return `${CHAT_ACTIVE_KEY_PREFIX}:${conversationId}`
 }
 
 /** 在线的实例 id 是否合法（非空、无空白、不太长）—— 网关与自检都按它筛 */
 export function isSandboxInstanceId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 120 && !/\s/u.test(value)
+}
+
+/**
+ * `host:port`（端口**必填**）。
+ *
+ * 控制面注册值里的 `advertiseAddr` 少了端口意味着配置漏写（网关会往 80 端口转发、表现为
+ * "实例不可达"）⇒ 宁可判它无效、让网关退回静态表。兼容补全见
+ * `parseControlPlaneRegistrationWithPort`。
+ */
+export function isAdvertiseAddr(value: string): boolean {
+  const trimmed = value.trim()
+  const match = /^([a-z0-9._-]+):(\d{1,5})$/iu.exec(trimmed)
+  if (match === null) return false
+  const port = Number(match[2])
+  return port >= 1 && port <= 65_535
+}
+
+/**
+ * 把在线注册表**归一成网关用的上游表**（纯函数）：
+ *   · 按 `advertiseAddr` 去重；
+ *   · 以**静态种子在前、发现到的在后**的顺序给出（静态表是运维手写的冷启动兜底）。
+ *
+ * 入参只要"有地址"，控制面注册值与测试夹具都能直接喂进来。
+ */
+export function mergeUpstreams(
+  seed: readonly string[],
+  registrations: readonly { advertiseAddr: string }[],
+): { upstreams: string[]; discovered: string[] } {
+  const upstreams: string[] = []
+  for (const target of seed) {
+    if (target.trim() !== '' && !upstreams.includes(target)) upstreams.push(target)
+  }
+  const discovered: string[] = []
+  for (const registration of registrations) {
+    const target = registration.advertiseAddr
+    if (upstreams.includes(target)) continue
+    upstreams.push(target)
+    discovered.push(target)
+  }
+  return { upstreams, discovered }
 }
 
 // ═════════════════════════════ 路由分类 ═════════════════════════════
@@ -102,33 +128,26 @@ const CONVERSATION_ENDPOINT = /^\/api\/conversations\/([^/?#]+)\/([^/?#]+)\/?$/
  * 用同一个正则去匹配会漏掉这一族，所以单列一个常量（判据仍然只有 `classifyRoute` 一处）。
  */
 const OPEN_CONVERSATION_ENDPOINT = /^\/open\/v1\/conversations\/([^/?#]+)\/([^/?#]+)\/?$/
-/** `/workspace` 及其全部子路由（树/读/写/建/移/删/changes/revert/file/raw/events），任意方法 */
-const WORKSPACE_ROUTE = /^\/api\/conversations\/([^/?#]+)\/workspace(?:\/(?:[^?#]*))?$/
 
 /**
- * 一条请求该落到**持有其工作区的实例**还是**任意实例**？
+ * 一条请求该落到**持有其流的控制面**还是**任意实例**？
  *
  * @param method   HTTP 方法（大写或小写都接受）
  * @param pathname 请求路径（可带 query，本函数会先剥掉 `?...`；也接受绝对 URL）
  *
- * 粘性清单（`子方案` §三 6 + `Code模式工作区.md` §十六 A）：
- *   · `POST /api/conversations/:id/chat`（建/用本机会话容器、推帧）
- *   · `GET  /api/conversations/:id/stream`（读本机帧总线）
+ * 粘性清单（设计稿 §四；P1-25e-3 起网关只按 `chat.active.controlPlaneId` 路由）：
+ *   · `POST /api/conversations/:id/chat`（帧总线与容器桥在控制面进程内）
+ *   · `GET  /api/conversations/:id/stream`（读进程内帧总线）
  *   · `POST /api/conversations/:id/regenerate`（同 `/chat` 链路）
- *   · `/api/conversations/:id/workspace` 及**全部**子路由（字节在本机本地盘）
+ *   · `/open/v1/conversations/:id/{chat,regenerate,stream}`（同一链路）
  *
- * ⚠️ **刻意不粘性**：`stop` / `confirm` / `steer` / `auto-approve`（写 Redis 信号）、`active`
- *    （读 Redis + 库）、**`code-mode`**（只写 `conversations.code_mode` 一列，不碰本地盘）——
- *    它们落哪台都正确（`子方案` §三 6）。`code-mode` 的"提前钉机"由**处理它的实例**顺手
- *    `ensureWorkspaceOwner`（§十六 B）：开启即"首次 code 触达"，之后的 `/workspace*` 便命中同一台。
+ * ⚠️ **工作区路由刻意不粘性**：v2 的字节在 host（`WORKSPACE_DATA_PLANE=host`），任意控制面都能
+ *    经 `sandbox:owner`/`workspace:owner` 找到 host；卡在"某个控制面"反而会让滚动期间断服务。
+ * ⚠️ **其余会话端点也不粘性**：`stop` / `confirm` / `steer` / `auto-approve` 写 Redis 信号，
+ *    `active` 读 Redis + 库，`code-mode` 只写一列 —— 落哪台都正确（设计稿 §四）。
  */
 export function classifyRoute(method: string, pathname: string): RouteDispatch {
   const path = pathnameOnly(pathname)
-  const workspace = WORKSPACE_ROUTE.exec(path)
-  if (workspace !== null) {
-    const conversationId = workspace[1]
-    return conversationId === undefined ? { kind: 'round-robin' } : { kind: 'sticky', conversationId }
-  }
   for (const pattern of [CONVERSATION_ENDPOINT, OPEN_CONVERSATION_ENDPOINT]) {
     const matched = pattern.exec(path)
     if (matched === null) continue

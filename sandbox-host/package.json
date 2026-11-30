@@ -1,0 +1,33 @@
+{
+  "name": "@doubulea/sandbox-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "\u6c99\u7bb1\u6267\u884c\u9762\uff08sandbox-host\uff09\uff1a\u7b7e\u540d Host API / \u5236\u54c1 pull \u4e0e\u7269\u5316 / \u51b7\u542f\u52a8\u6ce8\u518c\uff08P1-25b-2 \u8d77\u7684 b-3~b-5 \u5728\u540c\u4e00\u5305\u91cc\u7ee7\u7eed\uff09",
+  "type": "module",
+  "main": "./dist/sandbox-host/src/main.js",
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/sandbox-host/src/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "config:check": "pnpm run build && node dist/sandbox-host/src/main.js --check-config",
+    "host-bootstrap:regression": "node --import tsx scripts/host-bootstrap-regression.ts",
+    "artifact-gc:regression": "node --import tsx scripts/artifact-gc-regression.ts",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "capacity:regression": "node --import tsx scripts/capacity-regression.ts",
+    "host-api:regression": "node --import tsx scripts/host-api-regression.ts",
+    "egress-policy:regression": "node --import tsx scripts/egress-policy-regression.ts",
+    "workspace:regression": "node --import tsx scripts/workspace-regression.ts"
+  },
+  "dependencies": {
+    "@doubulea/shared": "workspace:*",
+    "minio": "^8.0.7",
+    "pino": "^10.3.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.6.3"
+  }
+}

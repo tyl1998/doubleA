@@ -58,6 +58,7 @@ import {
   skillManifestFingerprint,
   skillManifestSchema,
   type SkillManifest,
+  type HostSkillOperationInput,
   type SkillAnyToolName,
   type SkillManifestEntry,
   type SkillRuntime,
@@ -70,6 +71,7 @@ import { getRedis, skillSyncLockKey } from '../infra/redis.js'
 import { getS3Client, isS3NoSuchKey } from '../infra/s3.js'
 import { alignAgentOwnership } from '../workspace/store.js'
 import { SKILL_SCRIPT_RULES } from './skillScript.js'
+import { applySkillsOnHost, probeSkillsOnHost, type HostTarget } from './hostClient.js'
 
 // ═════════════════════════════════════════════════════════════════════
 // 纯函数（可无 env / 无 DB / 无 S3 逐条核对；`skill-sync-regression` 直测）
@@ -609,6 +611,10 @@ export async function syncConversationSkills(input: {
   const { conversationId, agentId } = input
   const desired = await resolveDesiredSkills(agentId, conversationId)
   const expected = buildSkillManifest({ conversationId, entries: desired })
+
+  // ★ v2 的副本在 host 上（控制面不碰 FS），走 host 的 `skills/probe` + `skills/apply`。
+  return await syncConversationSkillsOnHost({ conversationId, agentId, expected, desired })
+
   const root = skillRuntimeDirOf(conversationId)
 
   // 根目录必须先建好（首次派活 / reaper 清过）：容器创建时 bind 的就是它，建晚了容器读不到
@@ -616,7 +622,7 @@ export async function syncConversationSkills(input: {
     await mkdir(root, { recursive: true, mode: 0o755 })
     await alignAgentOwnership(root)
   } catch (error) {
-    throw syncFailure(`无法创建技能目录：${error instanceof Error ? error.message : String(error)}`)
+    throw syncFailure(`无法创建技能目录：${String(error)}`)
   }
 
   return await withSkillSyncLock(conversationId, async () => {
@@ -686,6 +692,176 @@ export async function syncConversationSkills(input: {
   })
 }
 
+/** manifest 原文 → 结构（缺失 / 坏 JSON / 形状不符 ⇒ `null`；host / 本地共用） */
+function parseManifestText(text: string | null): SkillManifest | null {
+  if (text === null) return null
+  try {
+    const parsed = skillManifestSchema.safeParse(JSON.parse(text) as unknown)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+async function hostForSkills(conversationId: string): Promise<HostTarget> {
+  // 动态 import：`dataPlane` → `owner` → `manager` → 本文件，静态会成环
+  const { resolveWorkspaceHost } = await import('../workspace/dataPlane.js')
+  return await resolveWorkspaceHost(conversationId)
+}
+
+/** 按 host 的 body 上限切块（base64 会让字节膨胀 4/3；留一半余量） */
+async function applySkillOperations(host: HostTarget, conversationId: string, operations: HostSkillOperationInput[]): Promise<void> {
+  const maxBytes = 8 * 1024 * 1024
+  let batch: HostSkillOperationInput[] = []
+  let size = 0
+  const flush = async (): Promise<void> => {
+    if (batch.length === 0) return
+    const result = await applySkillsOnHost({ host, conversationId, operations: batch })
+    if (result.failedAt !== null) throw syncFailure(`host 写入 Skill 副本失败（第 ${String(result.failedAt + 1)} 步）：${result.error ?? '未知原因'}`)
+    batch = []
+    size = 0
+  }
+  for (const operation of operations) {
+    const encoded = operation.op === 'write' ? operation.contentBase64.length : 0
+    if (batch.length > 0 && size + encoded > maxBytes) await flush()
+    batch.push(operation)
+    size += encoded
+  }
+  await flush()
+}
+
+/** 从 S3 读整版文件并写进 host 的暂存目录，最后原子 rename 就位（与本地材质化同语义） */
+async function materializeSkillDirOnHost(input: {
+  host: HostTarget
+  conversationId: string
+  relative: string
+  slug: string
+  files: readonly { path: string; key: string }[]
+}): Promise<void> {
+  const bucket = config.s3.bucket
+  const parent = input.relative.includes('/') ? input.relative.slice(0, input.relative.lastIndexOf('/')) : ''
+  const staging = `${parent === '' ? '' : `${parent}/`}.${input.slug}.tmp-${String(Date.now())}`
+  const operations: HostSkillOperationInput[] = [
+    { op: 'remove', path: staging, recursive: true },
+    { op: 'mkdir', path: staging },
+  ]
+  for (const file of input.files) {
+    if (!isSafeSkillPath(file.path)) throw syncFailure(`Skill「${input.slug}」含不安全路径：${file.path}`)
+    if (file.key === '') throw syncFailure(`Skill「${input.slug}」正文已归档（对象已回收）`)
+    let bytes: Buffer
+    try {
+      bytes = await readObjectOnce(bucket, file.key)
+    } catch (error) {
+      if (isS3NoSuchKey(error)) throw syncFailure(`Skill「${input.slug}」缺少对象：${file.path}`)
+      throw error
+    }
+    operations.push({ op: 'write', path: `${staging}/${file.path}`, contentBase64: bytes.toString('base64') })
+  }
+  operations.push({ op: 'rename', from: staging, to: input.relative })
+  await applySkillOperations(input.host, input.conversationId, operations)
+}
+
+/** host 模式的一次同步（判据 / 顺序与本地分支逐条一致，只是每条 IO 经签名 API） */
+async function syncConversationSkillsOnHost(input: {
+  conversationId: string
+  agentId: string
+  expected: SkillManifest
+  desired: readonly SkillDesiredEntry[]
+}): Promise<SkillSyncResult> {
+  const { conversationId, agentId, expected, desired } = input
+  const host = await hostForSkills(conversationId)
+  return await withSkillSyncLock(conversationId, async () => {
+    const probePaths = expected.skills.flatMap((entry) => [entry.path, entry.currentPath])
+    const probe = await probeSkillsOnHost({ host, conversationId, paths: probePaths, includeManifest: true, listPaths: ['current'] })
+    const actual = parseManifestText(probe.manifest)
+    const kinds = new Map(probe.entries.map((entry) => [entry.path, entry.kind]))
+    const links = new Map(probe.entries.map((entry) => [entry.path, entry.linkTarget]))
+    const matches = await manifestMatches(expected, actual, {
+      dirExists: async (relative) => kinds.get(relative) === 'dir',
+      readLink: async (relative) => links.get(relative) ?? null,
+    })
+    if (matches) {
+      await getRedis()
+        .set(fingerprintCacheKey(conversationId), expected.fingerprint, 'EX', 3600)
+        .catch(() => undefined)
+      return { manifest: expected, changed: false, rehydrated: actual === null }
+    }
+
+    const rehydrated = actual === null
+    for (const entry of expected.skills) {
+      if (kinds.get(entry.path) === 'dir') continue
+      const desiredEntry = desired.find((item) => item.slug === entry.slug)
+      if (desiredEntry === undefined) throw syncFailure(`Skill「${entry.slug}」的期望项缺失`)
+      if (entry.overrideRevision !== null) {
+        if (desiredEntry.overrideStorageKey === null) throw syncFailure(`Skill「${entry.slug}」的会话覆写缺少存储前缀`)
+        if (desiredEntry.overrideFiles === undefined || desiredEntry.overrideFiles.length === 0) {
+          throw syncFailure(`Skill「${entry.slug}」的会话覆写没有任何文件（数据不完整）`)
+        }
+        if (!desiredEntry.overrideFiles.some((file) => file.path === SKILL_ENTRY_PATH)) {
+          throw syncFailure(`Skill「${entry.slug}」的会话覆写缺少 ${SKILL_ENTRY_PATH}`)
+        }
+        await materializeSkillDirOnHost({
+          host,
+          conversationId,
+          relative: entry.path,
+          slug: entry.slug,
+          files: desiredEntry.overrideFiles.map((file) => ({ path: file.path, key: `${desiredEntry.overrideStorageKey ?? ''}${file.path}` })),
+        })
+      } else {
+        const rows = await getPrisma().skillFile.findMany({
+          where: { skillId: entry.id, version: entry.version },
+          select: { path: true, storageKey: true },
+        })
+        if (rows.length === 0) throw syncFailure(`Skill「${entry.slug}」的 v${String(entry.version)} 没有任何文件记录（版本可能已被回收）`)
+        if (!rows.some((row) => row.path === SKILL_ENTRY_PATH)) throw syncFailure(`Skill「${entry.slug}」的 v${String(entry.version)} 缺少 ${SKILL_ENTRY_PATH}`)
+        await materializeSkillDirOnHost({
+          host,
+          conversationId,
+          relative: entry.path,
+          slug: entry.slug,
+          files: rows.map((row) => ({ path: row.path, key: row.storageKey })),
+        })
+      }
+    }
+
+    const linkOps: HostSkillOperationInput[] = [{ op: 'mkdir', path: 'current' }]
+    for (const entry of expected.skills) {
+      const staging = `current/.${entry.slug}.tmp-${String(Date.now())}`
+      linkOps.push({ op: 'remove', path: staging })
+      linkOps.push({ op: 'symlink', path: staging, target: `../${entry.path}` })
+      linkOps.push({ op: 'rename', from: staging, to: entry.currentPath })
+    }
+    linkOps.push({ op: 'write', path: `${SKILL_MANIFEST_FILE}.tmp`, contentBase64: Buffer.from(`${JSON.stringify(expected, null, 2)}\n`, 'utf8').toString('base64') })
+    linkOps.push({ op: 'rename', from: `${SKILL_MANIFEST_FILE}.tmp`, to: SKILL_MANIFEST_FILE })
+    linkOps.push({ op: 'mkdir', path: 'overrides' })
+    await applySkillOperations(host, conversationId, linkOps)
+
+    const keep = new Set(expected.skills.map((entry) => entry.slug))
+    const staleOps: HostSkillOperationInput[] = []
+    for (const name of probe.dirEntries.current ?? []) {
+      if (keep.has(name)) continue
+      staleOps.push({ op: 'remove', path: `current/${name}` })
+    }
+    if (staleOps.length > 0) await applySkillOperations(host, conversationId, staleOps)
+
+    await getRedis()
+      .set(fingerprintCacheKey(conversationId), expected.fingerprint, 'EX', 3600)
+      .catch(() => undefined)
+    getLogger().info(
+      {
+        conversationId,
+        agentId,
+        skills: expected.skills.map((entry) => `${entry.slug}@v${String(entry.version)}`),
+        fingerprint: expected.fingerprint,
+        rehydrated,
+        hostId: host.hostId,
+      },
+      rehydrated ? '已在 host 重建本会话的 Skill 宿主副本（rehydrate）' : '已在 host 同步本会话的 Skill 宿主副本',
+    )
+    return { manifest: expected, changed: true, rehydrated }
+  })
+}
+
 /** 摘掉 manifest 里已经不存在的 `current/<slug>`（只删符号链接，不动版本目录） */
 async function dropStaleCurrentLinks(rootAbsolute: string, keep: ReadonlySet<string>): Promise<void> {
   const dir = join(rootAbsolute, 'current')
@@ -742,13 +918,21 @@ export function formatSkillCatalogPromptBlock(manifest: SkillManifest | null): s
  *    "这个目录是不是本会话的那份副本"，不回答"内容是不是最新的"。
  */
 export async function readConversationSkillManifest(conversationId: string): Promise<SkillManifest | null> {
-  return await readManifest(skillRuntimeDirOf(conversationId))
+  try {
+    const host = await hostForSkills(conversationId)
+    const probe = await probeSkillsOnHost({ host, conversationId, paths: [], includeManifest: true })
+    return parseManifestText(probe.manifest)
+  } catch (error) {
+    getLogger().warn({ err: error, conversationId }, '读取 host 上的 Skill manifest 失败（按缺失处理）')
+    return null
+  }
 }
 
 /** 清空一个会话的宿主副本目录（reaper 用；**先停容器**由调用方保证） */
 export async function purgeSkillRuntimeDir(conversationId: string): Promise<void> {
-  const root = skillRuntimeDirOf(conversationId)
-  await rm(root, { recursive: true, force: true })
+  const host = await hostForSkills(conversationId)
+  const result = await applySkillsOnHost({ host, conversationId, operations: [{ op: 'purge' }] })
+  if (result.failedAt !== null) throw new Error(`host 清理 Skill 副本失败：${result.error ?? '未知原因'}`)
   await getRedis()
     .del(fingerprintCacheKey(conversationId))
     .catch(() => undefined)

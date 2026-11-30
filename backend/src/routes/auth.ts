@@ -57,7 +57,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
    *    只有这里和 `/health` 是**同源同进程**的证据 —— 注册表里的任何时刻字段都不代表本进程。
    */
   app.get('/api/auth/me', { preHandler: app.requireAuth }, async (request) =>
-    ok({ ...toAuthUser(requireAuthContext(request).user), instanceId: config.sandbox.enabled ? config.sandbox.instanceId : null }),
+    ok({ ...toAuthUser(requireAuthContext(request).user), instanceId: config.sandbox.enabled ? config.sandbox.controlPlaneId : null }),
   )
 
   /**

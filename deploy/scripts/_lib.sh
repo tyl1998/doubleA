@@ -31,7 +31,7 @@ DOCKER_DIR="$DEPLOY_DIR/docker"
 #   ⚠️ 因此**同一台宿主推荐只跑一个实例**；多实例是给"临时验证 / 共存灰度"用的，
 #      此时 egress/relay/侧车由先起的那个实例负责（后起的会复用它们）。
 BASE_NAME=doubulea
-unset C_PG C_REDIS C_MINIO C_BACKEND C_DOCKER_CLI C_EGRESS C_RELAY C_GATEWAY C_FRONTEND
+unset C_PG C_REDIS C_MINIO C_BACKEND C_DOCKER_CLI C_EGRESS C_RELAY C_GATEWAY C_FRONTEND C_SANDBOX_HOST C_SANDBOX_BUILDER
 # 在 prepare() 里按 INSTANCE_ID 赋值（见下方 assign_container_names）
 
 assign_container_names() {
@@ -41,13 +41,16 @@ assign_container_names() {
     ''|local|a) suffix='' ;;
     *) suffix="-$INSTANCE_ID" ;;
   esac
+  INSTANCE_SUFFIX="$suffix"
   C_PG="doubulea-postgres"
   C_REDIS="doubulea-redis"
   C_MINIO="doubulea-minio"
-  # ★ 可多实例
+  # ★ 可多实例（v2 五角色里 backend / gateway / frontend / sandbox-host / sandbox-builder 都带后缀）
   C_BACKEND="doubulea-backend$suffix"
   C_GATEWAY="doubulea-gateway$suffix"
   C_FRONTEND="doubulea-frontend$suffix"
+  C_SANDBOX_HOST="doubulea-sandbox-host$suffix"
+  C_SANDBOX_BUILDER="doubulea-sandbox-builder$suffix"
   # ★ 固定名（后端自检认得；不要加后缀）
   C_DOCKER_CLI="doubulea-docker-cli"
   C_EGRESS="doubulea-egress"
@@ -86,9 +89,202 @@ load_env() {
 
 require_cmd() { command -v "$1" >/dev/null 2>&1 || die "找不到 $1${2:+（$2）}"; }
 
+# ── release.json（P1-25b-8 / P1-25e-1）────────────────────────────────
+# **五角色 + 三侧车**都从 `release.json` 读：
+#   · 角色镜像 = `platform.<key>` 的 top digest + `build.repos.<key>` 的 repo ⇒ `{repo}@{digest}`；
+#   · 侧车镜像 = `infra.<kind>` + `build.repos['infra.<kind>']` ⇒ `{repo}@{digest}`。
+# **没有 release.json** 时：backend / gateway / frontend 退回 `IMAGE_REGISTRY + IMAGE_TAG`（legacy），
+# sandbox-host / builder 直接 die（它们**没有** tag 默认值，猜一个等于部署错版本）。
+# 有 release.json 但字段缺失/为空 ⇒ die（配置错误，不猜）。
+release_file_path() { printf '%s' "${SANDBOX_RELEASE_FILE:-$DEPLOY_DIR/release.json}"; }
+release_available() { [ -f "$(release_file_path)" ]; }
+
+# 读 JSON 的点路径（只支持对象键，不支持数组下标）：
+#   release_json_get 'platform.backend' / 'build.repos.infra.egress'
+# 三个后端任选其一（jq → node → python3）；缺失/非字符串 ⇒ 返回 1 且不输出。
+release_json_get() {
+  local path="$1" file value=''
+  file="$(release_file_path)"
+  [ -f "$file" ] || return 1
+
+  if command -v jq >/dev/null 2>&1; then
+    value="$(jq -er --arg p "$path" 'getpath($p | split(".")) | if type == "string" then . else empty end' "$file" 2>/dev/null)" || return 1
+  elif command -v node >/dev/null 2>&1; then
+    value="$(node -e '
+      const fs = require("node:fs")
+      const [file, path] = process.argv.slice(1)
+      let value = JSON.parse(fs.readFileSync(file, "utf8"))
+      for (const key of path.split(".")) {
+        if (value === null || typeof value !== "object" || !(key in value)) process.exit(1)
+        value = value[key]
+      }
+      if (typeof value !== "string" || value === "") process.exit(1)
+      process.stdout.write(value)
+    ' "$file" "$path" 2>/dev/null)" || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    value="$(python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+value = m
+for key in sys.argv[2].split("."):
+    if not isinstance(value, dict) or key not in value:
+        sys.exit(1)
+    value = value[key]
+if not isinstance(value, str) or value == "":
+    sys.exit(1)
+print(value, end="")
+' "$file" "$path" 2>/dev/null)" || return 1
+  else
+    return 1
+  fi
+
+  [ -n "$value" ] || return 1
+  printf '%s' "$value"
+}
+
+# 角色 → manifest 的 `platform.*` / `build.repos.*` 键（**唯一映射**：up / rollout 共用）
+role_manifest_key() {
+  case "$1" in
+    backend) printf 'backend' ;;
+    gateway) printf 'gateway' ;;
+    frontend) printf 'frontend' ;;
+    sandbox-host) printf 'sandboxHost' ;;
+    sandbox-builder) printf 'sandboxBuilder' ;;
+    *) return 1 ;;
+  esac
+}
+
+# 平台角色的 legacy 镜像名（无 release.json 时的退路；host / builder 没有这一项）
+role_legacy_image() {
+  case "$1" in
+    backend) printf '%s' "$IMG_BACKEND" ;;
+    gateway) printf '%s' "$IMG_GATEWAY" ;;
+    frontend) printf '%s' "$IMG_FRONTEND" ;;
+    *) return 1 ;;
+  esac
+}
+
+# 角色的 `{repo}@{digest}`（读 release.json）。缺 manifest / 字段 ⇒ 返回 1（调用方决定退路或报错）
+release_platform_ref() {
+  local role="$1" key repo digest
+  key="$(role_manifest_key "$role")" || return 1
+  repo="$(release_repos_get "$key")" || return 1
+  digest="$(release_json_get "platform.$key")" || return 1
+  printf '%s@%s' "$repo" "$digest"
+}
+
+# 角色最终镜像：有 manifest ⇒ digest 引用；没有 ⇒ legacy tag（仅平台三角色）
+role_image() {
+  local role="$1" ref=''
+  if ref="$(release_platform_ref "$role" 2>/dev/null)" && [ -n "$ref" ]; then
+    printf '%s' "$ref"
+    return 0
+  fi
+  if [ "$role" = 'sandbox-host' ] || [ "$role" = 'sandbox-builder' ]; then
+    return 1
+  fi
+  role_legacy_image "$role" || return 1
+}
+
+# `build.repos` 的键里有**字面点号**（`infra.egress`），不能按点路径拆 ⇒ 单独一个取值函数。
+release_repos_get() {
+  local key="$1" file value=''
+  file="$(release_file_path)"
+  [ -f "$file" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    value="$(jq -er --arg k "$key" '.build.repos[$k] | select(type == "string" and . != "")' "$file" 2>/dev/null)" || return 1
+  elif command -v node >/dev/null 2>&1; then
+    value="$(node -e '
+      const fs = require("node:fs")
+      const [file, key] = process.argv.slice(1)
+      const repos = JSON.parse(fs.readFileSync(file, "utf8"))?.build?.repos
+      const value = repos && repos[key]
+      if (typeof value !== "string" || value === "") process.exit(1)
+      process.stdout.write(value)
+    ' "$file" "$key" 2>/dev/null)" || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    value="$(python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+value = ((m.get("build") or {}).get("repos") or {}).get(sys.argv[2])
+if not isinstance(value, str) or value == "":
+    sys.exit(1)
+print(value, end="")
+' "$file" "$key" 2>/dev/null)" || return 1
+  else
+    return 1
+  fi
+  [ -n "$value" ] || return 1
+  printf '%s' "$value"
+}
+
+# 侧车的 `{repo}@{digest}`（P1-25b-8：`infra.*` + `build.repos['infra.*']`）
+release_sidecar_ref() {
+  local kind="$1" repo digest
+  [ -f "$(release_file_path)" ] || return 1
+  repo="$(release_repos_get "infra.$kind")" || return 1
+  digest="$(release_json_get "infra.$kind")" || return 1
+  printf '%s@%s' "$repo" "$digest"
+}
+
+# manifest 的五角色 + 三侧车完整性（rollout 前置；缺任何一项都**不猜**）
+release_validate_roles() {
+  local role kind missing=() ref
+  release_available || die "缺 release.json：$(release_file_path)（或用 --manifest / SANDBOX_RELEASE_FILE 指定）"
+  for role in backend gateway frontend sandbox-host sandbox-builder; do
+    ref="$(release_platform_ref "$role" 2>/dev/null)" || missing+=("platform/$(role_manifest_key "$role") + build.repos")
+  done
+  for kind in egress relay dockerCli; do
+    ref="$(release_sidecar_ref "$kind" 2>/dev/null)" || missing+=("infra.$kind + build.repos['infra.$kind']")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    printf '\n  release.json 不完整：%s\n' "$(release_file_path())"
+    local item; for item in "${missing[@]}"; do printf '    · %s\n' "$item"; done
+    printf '\n  P1-25e-1 要求五角色与三侧车都按 top digest 引用（缺一项就无法安全 rollout）。\n\n'
+    exit 1
+  fi
+}
+
+# 可选：仓库在旁路时用 `release:check` 验签（部署包单独分发时没有它 ⇒ 只做形状校验）
+release_verify_signature() {
+  local file dir checker
+  file="$(release_file_path)"
+  dir="$(cd "$(dirname "$file")" && pwd)"
+  checker="$DEPLOY_DIR/../release/release-check.mjs"
+  if [ ! -f "$checker" ]; then
+    info "部署包没有 release/ 源码 ⇒ 跳过验签（host 启动时仍会校验 manifest 形状与签名头）"
+    return 0
+  fi
+  command -v node >/dev/null 2>&1 || { warn '没有 node ⇒ 跳过 release:check 验签'; return 0; }
+  info "release:check 验签：$dir"
+  if node "$checker" --dir "$dir" >"$GEN_DIR/release-check.log" 2>&1; then
+    ok 'release:check 通过'
+    return 0
+  fi
+  tail -20 "$GEN_DIR/release-check.log" || true
+  die "release:check 失败（完整日志 $GEN_DIR/release-check.log）；先修清单再 rollout"
+}
+
+# 容器的镜像引用（用于"digest 变了就重建侧车"，而不是只看容器名）
+container_image_ref() { docker inspect -f '{{.Config.Image}}' "$1" 2>/dev/null || true; }
+
 # ── 校验 ──────────────────────────────────────────────────────────────
 validate_env() {
   local problems=()
+  # 不含 backend 的角色（gateway / frontend / sandbox-host / sandbox-builder）不连 PG、
+  # 不用 CREDENTIAL_MASTER_KEY：角色模板不应被迫填业务密钥（P1-25e-1）。
+  if [ "${ROLE_ONLY:-0}" = '1' ]; then
+    MODE="${MODE:-all}"
+    case "$MODE" in all|node) ;; *) problems+=("MODE 只能是 all 或 node，当前='${MODE:-}'") ;; esac
+    if [ "${#problems[@]}" -gt 0 ]; then
+      printf '\n  配置不完整：%s\n' "$ENV_FILE"
+      local p; for p in "${problems[@]}"; do printf '    · %s\n' "$p"; done
+      printf '\n'
+      exit 1
+    fi
+    ok "配置校验通过（非 backend 角色）：MODE=$MODE  INSTANCE_ID=${INSTANCE_ID:-local}"
+    return 0
+  fi
   case "${CREDENTIAL_MASTER_KEY:-}" in ''|CHANGE_ME*) problems+=('CREDENTIAL_MASTER_KEY（openssl rand -base64 32）') ;; esac
   if [ -n "${CREDENTIAL_MASTER_KEY:-}" ] && [ "${#CREDENTIAL_MASTER_KEY}" -lt 44 ]; then
     problems+=('CREDENTIAL_MASTER_KEY 长度不足（应为 44 字符 base64）')
@@ -153,6 +349,7 @@ prepare() {
 
   MODE="${MODE:-all}"
   INSTANCE_ID="${INSTANCE_ID:-local}"
+  INSTANCE_IP="${INSTANCE_IP:-127.0.0.1}"
   assign_container_names
   BACKEND_PORT="${BACKEND_PORT:-13000}"
   GATEWAY_PORT="${GATEWAY_PORT:-13100}"
@@ -164,6 +361,10 @@ prepare() {
   POSTGRES_USER="${POSTGRES_USER:-doubulea}"
   POSTGRES_DB="${POSTGRES_DB:-doubulea}"
   S3_KEY="${S3_KEY:-doubulea}"
+  # 执行面角色（host / builder）不需要业务密钥 —— 校验已跳过，这里给空默认值避免 set -u 炸
+  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-}"
+  CREDENTIAL_MASTER_KEY="${CREDENTIAL_MASTER_KEY:-}"
+  S3_SECRET="${S3_SECRET:-}"
   TZ="${TZ:-Asia/Shanghai}"
   # PG 容器时区（只对新装环境生效）：会话时区由连接串的 `options=-c TimeZone=UTC` 钉死，
   # 已有部署不必重建 PG。两者刻意分开：TZ 供后端/cron/日志，POSTGRES_TZ 只给 PG 容器。
@@ -217,12 +418,74 @@ prepare() {
     ADVERTISE_HOST="${ADVERTISE_HOST:-$INSTANCE_IP}"
   fi
   ADVERTISE_ADDR="${ADVERTISE_HOST}:${BACKEND_PORT}"
+  # 分角色部署：网关的上游表 / 前端反代目标都不一定是本机（默认保持 v1 单机行为）
+  ROUTER_UPSTREAMS="${ROUTER_UPSTREAMS:-$ADVERTISE_ADDR}"
+  FRONTEND_UPSTREAM="${FRONTEND_UPSTREAM:-http://host.docker.internal:${GATEWAY_PORT}}"
 
-  NODE_ROLE="${DOUBULEA_NODE_ROLE:-taskAgent}"
+  # P1-25e-3：chatbot / taskAgent 档位已删除 —— up.sh 的 legacy 分支恒按"沙箱宿主"处理。
+  NODE_ROLE='taskAgent'
   DOCKER_SOCKET_GID="${DOCKER_SOCKET_GID:-$(detect_socket_gid)}"
-  if [ "$NODE_ROLE" = 'taskAgent' ] && [ -z "$DOCKER_SOCKET_GID" ]; then
+  if { [ "$NODE_ROLE" = 'taskAgent' ] || [ "${NEEDS_DOCKER_SOCKET:-0}" = '1' ]; } && [ -z "$DOCKER_SOCKET_GID" ]; then
     die '读不到 docker.sock 的 gid（Docker 起了吗？）可在 deploy.env 里手动设 DOCKER_SOCKET_GID'
   fi
+
+  # ── P1-25e-1：五角色模板（DEPLOY_ROLES 非空时 up.sh 只起这些角色）─────────
+  # P1-25e-4：执行面只剩 host，SANDBOX_EXECUTION / WORKSPACE_DATA_PLANE 开关已删除。
+  DEPLOY_ROLES="${DEPLOY_ROLES:-}"
+
+  # host / builder 是独立执行面：带后缀（可多实例），id 必须**稳定**（默认 hostname:p<pid> 会随重启变，
+  # 那会让 rollout / 控制面永远找不到同一台）。部署模板默认用内网可读的固定 id。
+  SANDBOX_HOST_ID="${SANDBOX_HOST_ID:-sandbox-host-${INSTANCE_ID}}"
+  SANDBOX_HOST_PORT="${SANDBOX_HOST_PORT:-7300}"
+  SANDBOX_HOST_ADVERTISE_HOST="${SANDBOX_HOST_ADVERTISE_HOST:-$INSTANCE_IP}"
+  SANDBOX_HOST_STATE_ROOT="${SANDBOX_HOST_STATE_ROOT:-$(dirname "$WORKSPACE_ROOT")/sandbox-host}"
+  SANDBOX_HOST_WORKSPACE_ROOT="${SANDBOX_HOST_WORKSPACE_ROOT:-$WORKSPACE_ROOT}"
+  # Skill 宿主副本根（与 backend 同一推导：WORKSPACE_ROOT 同级 skills；d-3 起 host 所有）
+  SANDBOX_HOST_SKILL_RUNTIME_ROOT="${SANDBOX_HOST_SKILL_RUNTIME_ROOT:-$(dirname "$WORKSPACE_ROOT")/skills}"
+  SANDBOX_HOST_NETWORK="${SANDBOX_HOST_NETWORK:-doubulea-sandbox}"
+  SANDBOX_HOST_SLOTS="${SANDBOX_HOST_SLOTS:-8}"
+  SANDBOX_HOST_EGRESS_POLICY_DIR="${SANDBOX_HOST_EGRESS_POLICY_DIR:-$SANDBOX_HOST_STATE_ROOT/egress}"
+  # ★ host / builder 的 bind 源**必须存在**：docker 遇到不存在的 bind 源会静默建成空目录
+  #   （或直接起不来），而 host 的 workspace / skills / state / egress 目录它要求一定在
+  #   （否则启动即静默自退，`docker logs` 只剩心跳行）。这里统一补齐并放权给容器内的 uid。
+  ensure_host_bind_dir() {
+    local dir="$1"
+    mkdir -p "$dir" 2>/dev/null || true
+    [ -d "$dir" ] || die "目录建不出来：${dir}（host 的 bind 源，缺了 host 起不来）"
+    chmod 0777 "$dir" 2>/dev/null || true
+  }
+  ensure_host_bind_dir "$SANDBOX_HOST_STATE_ROOT"
+  ensure_host_bind_dir "$SANDBOX_HOST_WORKSPACE_ROOT"
+  ensure_host_bind_dir "$SANDBOX_HOST_SKILL_RUNTIME_ROOT"
+  ensure_host_bind_dir "$SANDBOX_HOST_EGRESS_POLICY_DIR"
+  SANDBOX_HOST_EGRESS_CONTAINER="${SANDBOX_HOST_EGRESS_CONTAINER:-doubulea-egress}"
+  SANDBOX_HOST_EGRESS_PORT="${SANDBOX_HOST_EGRESS_PORT:-3128}"
+  SANDBOX_HOST_RELAY_URL="${SANDBOX_HOST_RELAY_URL:-}"
+  SANDBOX_HOST_SIGNING_KEY="${SANDBOX_HOST_SIGNING_KEY:-}"
+  SANDBOX_HOST_SIGNING_KEY_FILE="${SANDBOX_HOST_SIGNING_KEY_FILE:-}"
+  SANDBOX_HOST_RELEASE_FILE="${SANDBOX_HOST_RELEASE_FILE:-}"
+  SANDBOX_HOST_TRUSTED_KEY_FILE="${SANDBOX_HOST_TRUSTED_KEY_FILE:-}"
+  SANDBOX_HOST_CALLBACK_URL="${SANDBOX_HOST_CALLBACK_URL:-}"
+
+  SANDBOX_BUILDER_ID="${SANDBOX_BUILDER_ID:-sandbox-builder-${INSTANCE_ID}}"
+  SANDBOX_BUILDER_PORT="${SANDBOX_BUILDER_PORT:-7400}"
+  SANDBOX_BUILDER_ADVERTISE_HOST="${SANDBOX_BUILDER_ADVERTISE_HOST:-$INSTANCE_IP}"
+  SANDBOX_BUILDER_STATE_ROOT="${SANDBOX_BUILDER_STATE_ROOT:-$(dirname "$WORKSPACE_ROOT")/sandbox-builder}"
+  SANDBOX_BUILDER_SIGNING_KEY="${SANDBOX_BUILDER_SIGNING_KEY:-}"
+  SANDBOX_BUILDER_SIGNING_KEY_FILE="${SANDBOX_BUILDER_SIGNING_KEY_FILE:-}"
+  # 未显式配置时取 release.json 的 build.registry（与 host 的 registry 白名单同一份来源）：
+  # 否则 baseRepo 会退化成 `doubulea/sandbox-base` ⇒ buildx 去 Docker Hub 拉 digest（单机必错）。
+  SANDBOX_BUILDER_REGISTRY="${SANDBOX_BUILDER_REGISTRY:-$(release_json_get 'build.registry' 2>/dev/null || true)}"
+  SANDBOX_BUILDER_BASE_REPO="${SANDBOX_BUILDER_BASE_REPO:-doubulea/sandbox-base}"
+  SANDBOX_BUILDER_RUNTIME_REPO="${SANDBOX_BUILDER_RUNTIME_REPO:-doubulea/sandbox-runtime}"
+  SANDBOX_BUILDER_PLATFORMS="${SANDBOX_BUILDER_PLATFORMS:-}"
+  SANDBOX_BUILDER_DOCKER_CONFIG="${SANDBOX_BUILDER_DOCKER_CONFIG:-}"
+  SANDBOX_BUILDER_MAX_CONCURRENCY="${SANDBOX_BUILDER_MAX_CONCURRENCY:-1}"
+  SANDBOX_BUILDER_DOCKER_BIN="${SANDBOX_BUILDER_DOCKER_BIN:-docker}"
+
+  mkdir -p "$SANDBOX_HOST_STATE_ROOT" "$SANDBOX_HOST_EGRESS_POLICY_DIR" "$SANDBOX_HOST_SKILL_RUNTIME_ROOT" "$SANDBOX_BUILDER_STATE_ROOT" 2>/dev/null || true
+  chmod 0777 "$SANDBOX_HOST_STATE_ROOT" "$SANDBOX_HOST_EGRESS_POLICY_DIR" "$SANDBOX_HOST_SKILL_RUNTIME_ROOT" "$SANDBOX_BUILDER_STATE_ROOT" 2>/dev/null || true
+
   mkdir -p "$GEN_DIR"
 
   INFRA_MODE_NOTE="复用现有（MANAGE_INFRA=0）"
@@ -272,6 +535,17 @@ wait_tcp() {
 ensure_image() {
   local image="$1"
   docker image inspect "$image" >/dev/null 2>&1 && { ok "$image"; return; }
+  # `{repo}@sha256:…` 只可能来自 release.json：它**不参与构建**，缺了就按 digest 拉。
+  case "$image" in
+    *@sha256:*)
+      info "拉取 ${image}（release digest）"
+      docker pull "$image" >/dev/null || die "拉不到 $image
+       ① registry 是否可达 / 是否已 docker login
+       ② 私有仓库要先配凭据（DOCKER_CONFIG）
+       ③ 离线环境先把 deploy-bundle 推入本地 registry"
+      ok "$image 已拉取（digest）"
+      return 0 ;;
+  esac
   case "$IMAGE_SOURCE" in
     registry)
       info "拉取 $image"
@@ -393,9 +667,10 @@ REMOTE_S3_HOST=$s3_host
 REMOTE_S3_PORT=${s3_port:-9000}
 WORKSPACE_ROOT=$(_two WORKSPACE_ROOT "$HOME/doubulea/workspaces")
 DOCKER_SOCKET_GID=$(_two DOCKER_SOCKET_GID)
-DOUBULEA_NODE_ROLE=$(_two DOUBULEA_NODE_ROLE taskAgent)
-SANDBOX_IMAGE=$(_two SANDBOX_IMAGE doubulea/sandbox-toolkit:8)
-SANDBOX_IMAGE_BASE=$(_two SANDBOX_IMAGE_BASE doubulea/sandbox-base:6)
+# P1-25e-5：v1 的固定 tag 默认值已删除。v2 的沙箱制品只按 release.json 的 digest 引用；
+# 这两项只保留给迁移窗口里的旧 backend 读 env（留空 = 不猜一个 tag）。
+SANDBOX_IMAGE=$(_two SANDBOX_IMAGE)
+SANDBOX_IMAGE_BASE=$(_two SANDBOX_IMAGE_BASE)
 SANDBOX_CONCURRENCY=$(_two SANDBOX_CONCURRENCY 10)
 SANDBOX_IDLE_TTL_MIN=$(_two SANDBOX_IDLE_TTL_MIN 30)
 SESSION_TTL_HOURS=$(_two SESSION_TTL_HOURS 12)
@@ -403,7 +678,6 @@ SESSION_COOKIE_SECURE=$(_two SESSION_COOKIE_SECURE)
 CORS_ORIGINS=$(_two CORS_ORIGINS)
 CHATBOT_CONCURRENCY=$(_two CHATBOT_CONCURRENCY 50)
 SANDBOX_CALLBACK_PORT=$(_two SANDBOX_CALLBACK_PORT 13001)
-NODE_OPS_SECRET=$(_two NODE_OPS_SECRET)
 SANDBOX_NPM_REGISTRY=$(_two SANDBOX_NPM_REGISTRY)
 SANDBOX_APT_MIRROR=$(_two SANDBOX_APT_MIRROR)
 SANDBOX_APT_MIN_BPS=$(_two SANDBOX_APT_MIN_BPS)

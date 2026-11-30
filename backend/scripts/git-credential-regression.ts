@@ -91,6 +91,16 @@ it('helper env：无参数、恒定、且**不含任何秘密**', () => {
   assert(!joined.includes('x-access-token'), '不应出现用户名')
 })
 
+// ── P1-25b-6：toolbox 路径（v2 的 git helper 入口）──────────────────────
+it('git helper 路径指向 toolbox 制品 `/opt/toolbox/bin/*`（v2 只物化这一层）', () => {
+  assertEqual(GIT_CREDENTIAL_HELPER_PATH, '/opt/toolbox/bin/git-credential-doubulea.mjs')
+  assertEqual(GIT_SSH_HELPER_PATH, '/opt/toolbox/bin/git-ssh-doubulea.mjs')
+  const env = gitCredentialHelperEnv()
+  assertEqual(env.GIT_SSH_COMMAND, '/opt/toolbox/bin/git-ssh-doubulea.mjs')
+  assertEqual(env.GIT_CONFIG_VALUE_1, '/opt/toolbox/bin/git-credential-doubulea.mjs')
+  assert(!env.GIT_SSH_COMMAND.includes('/opt/sandbox-git/'), '不能继续指向 v1 toolkit 的替身路径')
+})
+
 // ── helper env + git 提交身份（P1-20）──────────────────────────────────
 it('helper env + 身份：user.name/user.email 拼进**同一张** GIT_CONFIG_* 表（不覆盖 COUNT）', () => {
   const env = gitCredentialHelperEnv({ name: 'Zhang San', email: 'zhangsan@example.com' })

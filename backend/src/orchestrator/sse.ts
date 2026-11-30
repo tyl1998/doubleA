@@ -101,6 +101,7 @@ import type { ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 
 import { config } from '../config.js'
+import { boundaryControlPlaneId } from '../sandbox/owner.js'
 import { getLogger } from '../infra/logger.js'
 import {
   CHAT_AUTO_APPROVE_TTL_SEC,
@@ -1636,10 +1637,13 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
   //   `/chat` 来路一视同仁地广播 —— 开放层的第三方调用与界面里的发送是同一种帧，观察者
   //   无法从帧上分辨 ⇒ 只能记在锁里，让 `/active` 与观察流如实回答"这一轮是谁发起的"。
   //   判据是"有没有 Key 上下文"（`openKeyId` 由开放层透传，见 `StreamChatReplyInput#openKeyId`）。
+  // ★ `controlPlaneId`（P1-25a-1，设计稿 §四）：记下**持有本流的控制面副本**，供 v2 的
+  //   「确认类回调」粘性转发用（gateway 阶段 e 起读它）。阶段 a~d 只写不读 —— 旧上游表照常工作。
   const locked = await acquireConversationLock(conversationId, {
     ...EMPTY_ACTIVE_SNAPSHOT,
     startedAt,
     startedBy: input.openKeyId === undefined ? 'UI' : 'OPEN_API',
+    controlPlaneId: boundaryControlPlaneId(),
   })
   if (!locked) {
     // 被拒的这次**不进**下面的 finally（没拿锁就没什么可释放的），但必须走 SSE 事件收尾：

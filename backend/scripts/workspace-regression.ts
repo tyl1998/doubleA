@@ -56,6 +56,11 @@ import {
   workspaceColdPrefix,
   WORKSPACE_COLD_ROOT,
 } from '../src/workspace/coldModel.js'
+import {
+  HOST_API_CONTRACT_VERSION,
+  hostWorkspaceBackupKeyMatches,
+  hostWorkspaceWatcherBatchSchema,
+} from '@doubulea/shared'
 import { previewHeadersFor, workspaceRawHeadersFor } from '../src/services/previewHeaders.js'
 import { ARTIFACT_EXCLUDED_DIRS, artifactChangePaths, filterArtifactPaths } from '../src/sandbox/artifactChanges.js'
 import { filterGitCleanPaths, parsePorcelainPaths } from '../src/sandbox/gitArtifacts.js'
@@ -461,6 +466,31 @@ it('K3 无 contentHash 的行进 skipped（如实告知，不猜）', () => {
   eq(plan.items.length, 1, '只保留有 hash 的')
   eq(plan.skipped.length, 1, '残缺行进 skipped')
   eq(plan.skipped[0].path, 'bad.txt', '跳过的是 bad.txt')
+})
+it('K4 watcher 回调批次只收会话内相对路径与合法 hash（P1-25d-2）', () => {
+  const hash = 'a'.repeat(64)
+  const batch = {
+    contractVersion: HOST_API_CONTRACT_VERSION,
+    hostId: 'host-1',
+    conversationId: 'conv-1',
+    rootPath: '/var/lib/doubulea/workspaces/conv-1',
+    batchId: 'b1',
+    events: [{ type: 'updated', path: 'src/a.ts', hash, size: 3, mtimeMs: 1 }],
+  }
+  assert(hostWorkspaceWatcherBatchSchema.safeParse(batch).success, '合法批次应通过')
+  assert(
+    !hostWorkspaceWatcherBatchSchema.safeParse({ ...batch, events: [{ ...batch.events[0], path: '../escape' }] }).success,
+    '逃逸路径必须拒',
+  )
+  assert(
+    !hostWorkspaceWatcherBatchSchema.safeParse({ ...batch, events: [{ ...batch.events[0], hash: 'not-hex' }] }).success,
+    '非法 hash 必须拒',
+  )
+})
+it('K5 冷备计划的 key 必须等于内容寻址键（host 再核一次，防越权写前缀）', () => {
+  const hash = 'b'.repeat(64)
+  assert(hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-1', hash) }), '同会话同 hash 才匹配')
+  assert(!hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-2', hash) }), '换会话必须拒')
 })
 
 // ───────────────────────────── L 产物路径判据（P1-9 · R4） ─────────────────────────────

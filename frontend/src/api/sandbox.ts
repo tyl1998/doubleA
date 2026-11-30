@@ -39,15 +39,34 @@ export function useSandboxRuntimes(): UseQueryResult<ListSandboxRuntimesResult> 
  *
  * `targetInstanceId`：期望在**哪台实例**上构建（P1-14）。同时放进 query 与 body —— query 是给
  * **网关**点名路由用的（网关不解析 body），body 是给**后端**校验落地是否为目标实例用的。
+ *
+ * P1-25c-4：`agentId` / `conversationId` 进 `build_jobs` 的归属 / 审计。新会话在构建成功前还不存在，
+ * 所以 `conversationId` 可以为空；`agentId` 由 `ChatPage` 一直带到选择器里。
  */
+export interface StartSandboxBuildOptions {
+  targetInstanceId?: string | null
+  /** 构建任务的归属键之一（`build_jobs.user_id + agent_id`） */
+  agentId?: string
+  /** 已有会话里切换环境时带上；仅审计（不进幂等键） */
+  conversationId?: string | null
+}
+
 export function startSandboxBuild(
   components: SandboxRuntimeSelection[],
-  targetInstanceId?: string | null,
+  options: StartSandboxBuildOptions = {},
 ): Promise<StartSandboxBuildResult> {
-  const query = targetInstanceId === undefined || targetInstanceId === null ? '' : `?instanceId=${encodeURIComponent(targetInstanceId)}`
+  const targetInstanceId = options.targetInstanceId ?? null
+  const query = targetInstanceId === null ? '' : `?instanceId=${encodeURIComponent(targetInstanceId)}`
   return request<StartSandboxBuildResult>(`/api/sandbox/runtimes/build${query}`, {
     method: 'POST',
-    body: { components, instanceId: targetInstanceId ?? null },
+    body: {
+      components,
+      instanceId: targetInstanceId,
+      ...(options.agentId === undefined || options.agentId === '' ? {} : { agentId: options.agentId }),
+      ...(options.conversationId === undefined || options.conversationId === null
+        ? {}
+        : { conversationId: options.conversationId }),
+    },
   })
 }
 

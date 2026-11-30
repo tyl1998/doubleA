@@ -94,11 +94,10 @@ WORKSPACE_ROOT=D:\doubulea\workspaces
 
 ## 只跑对话（不跑沙箱）
 
-```ini
-DOUBULEA_NODE_ROLE=chatbot
-```
+> P1-25e-3 起 `DOUBULEA_NODE_ROLE=chatbot` **已删除**。v2 的"只做控制面"按
+> `deploy/docs/分角色部署.md` 起 backend + `SANDBOX_EXECUTION=host`（容器交给 sandbox-host）。
 
-这条不需要 2375 端口，也不需要沙箱镜像。
+控制面本身不需要 2375 端口，也不需要本机沙箱镜像（执行面在 sandbox-host）。
 
 ## Windows 与 Linux/macOS 的差异（脚本已处理）
 
@@ -110,6 +109,17 @@ DOUBULEA_NODE_ROLE=chatbot
 | 沙箱回调 | listener 直连 | 经 `doubulea-sandbox-relay` |
 
 这些都在 `scripts\up.ps1` 里固定好了，不用你改。
+
+## v2 五角色与滚动发布（P1-25e-1）
+
+**Windows 明确不支持** `scripts/rollout.sh`、`sandbox-host`、`sandbox-builder`：
+
+- `sandbox-host` / `sandbox-builder` 需要宿主 `docker.sock` 与 host 网络；Docker Desktop 的
+  Linux VM 不提供与 Linux/macOS 同等的语义（只能通过 TCP 访问 daemon，且没有宿主 socket 路径）。
+- 因此 Windows 只支持 `backend` / `gateway` / `frontend` 三个平台角色：`up.ps1` 已能从
+  `release.json` 的 `platform.*` + `build.repos.*` 读 `repo@digest`。
+- 换镜像用 `scripts\up.ps1 -Force`（不摘流、不验签）。滚动发布 / 一次性迁移请在
+  Linux 或 macOS 节点执行，见 `docs/rollout.md` 与 `docs/迁移-v1到v2.md`。
 
 ## 常见坑
 

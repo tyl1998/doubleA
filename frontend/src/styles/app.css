@@ -1261,6 +1261,8 @@
 .ws__tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-1) 0; }
 /* 加载态转圈：面板内**居中**（树 / 编辑器共用；`.ws__tree-scroll` 是滚动容器，居中会让它不居中 ⇒ 单独一个类） */
 .ws__loading { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+/* 文件树读失败：**不**渲染成空树（见 WorkspacePanel）—— 原因 + 重试，占满资源管理器宽度 */
+.ws__error { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
 .ws__hint { margin: 0; padding: var(--sp-2) var(--sp-3); font-size: var(--fs-2xs); color: var(--muted); }
 
 .ws__tree { list-style: none; margin: 0; padding: 0; }
@@ -1284,7 +1286,7 @@
 .ws__tree-row:hover { background: var(--surface-3); }
 .ws__tree-row.is-active { background: var(--accent-wash); color: var(--accent-ink); }
 .ws__tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws__chevron { display: inline-flex; width: 12px; color: var(--muted-2); font-size: 10px; }
+.ws__chevron { display: inline-flex; flex: 0 0 12px; width: 12px; align-items: center; justify-content: center; color: var(--muted-2); font-size: 10px; overflow: hidden; }
 .file-glyph { display: inline-flex; }
 /* 拖拽移动的落点高亮：拖到目录（整块子树）/ 拖到根空白区 */
 .ws__tree-item.is-drop > .ws__tree-row { background: var(--accent-wash); box-shadow: inset 2px 0 0 var(--accent); }
@@ -2432,6 +2434,8 @@
 .ws-env-card__title { font-weight: 600; font-size: var(--fs-sm); }
 .ws-env-card__meta { color: var(--muted); font-size: 12px; }
 .ws-env-card__envs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* 构建弹窗里"勾选语言 + 版本"的一行：与上面的实例/环境卡同一套壳，只是压缩内边距 */
+.ws-env-card--lang { align-items: center; gap: var(--sp-2); padding: 6px var(--sp-3); margin-bottom: var(--sp-2); }
 
 /* ── 节点初始化任务（2026-10-20）：步骤时间线 + 动效 ────────────────────────
    动效**只挂在两个地方**：①「执行中」那一行的图标旋转；② 该行说明文字的一道扫光。
@@ -2746,3 +2750,15 @@
 .skill-diff__line { display: block; padding: 0 var(--sp-2); white-space: pre-wrap; }
 .skill-diff__line--add { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ink); }
 .skill-diff__line--del { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--ink-2); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+
+/* ================ 沙箱 host 观测面板：分栏容器 ============================== */
+/* 四块分栏都是「说明文字 + AntD Table」。单列 grid 的 track 默认按 min-content 取宽；
+   构建审计表 `scroll.x=1500`、列宽合计 1610 ⇒ track 比卡片正文还宽，整块从卡片右缘溢出去
+   （2026-11-27 用户反馈）。`minmax(0, 1fr)` + `min-width: 0` 把 track 钉回容器宽度，
+   横向滚动交给表格自己的 `scroll.x`。Tabs 的 flex 内容区同理（否则内容区也被表格撑宽）。 */
+.obs-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-width: 0; }
+.obs-panel > * { min-width: 0; }
+.obs-tabs { min-width: 0; }
+.obs-tabs .ant-tabs-content-holder,
+.obs-tabs .ant-tabs-tabpane,
+.obs-tabs .ant-table-wrapper { min-width: 0; }

@@ -583,7 +583,18 @@ const SHA256_K = [
  * 实现只做一件小事（对几十到几百字节的文本做哈希），不追求吞吐。
  */
 export function sha256Hex(text: string): string {
-  const bytes = new TextEncoder().encode(text)
+  return sha256HexBytes(new TextEncoder().encode(text))
+}
+
+/**
+ * {@link sha256Hex} 的**字节版**（同一份实现，入参已是 UTF-8 字节）。
+ *
+ * 为什么单独导出：P1-25a-1 的 `release.json.inputsHash` 要对"输入目录树"的拼接字节做哈希
+ * （`artifactCatalog.ts#computeInputsHashRoot`），那里拼出来的不是文本、再走一次 `TextEncoder`
+ * 会破坏长度前缀的口径。⚠️ 不要把 `Uint8Array` 传进 {@link sha256Hex}（参数是 `string`，会被
+ * 隐式转成 `"1,2,3"` —— 不报错、结论错）。
+ */
+export function sha256HexBytes(bytes: Uint8Array): string {
   const bitLength = bytes.length * 8
   // 填充：0x80 + 若干 0x00，使总长 ≡ 56 (mod 64)，末尾 8 字节是大端位长
   const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64)

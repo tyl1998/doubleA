@@ -7,9 +7,9 @@
 
 ---
 
-## 一、镜像构建（5 个）
+## 一、镜像构建（4 个）
 
-生产部署用这组。**镜像 tag 与版本号唯一来源是 `infra/sandbox/versions.mjs`**，不要手敲 `docker build`。
+**v1 迁移窗口 / 单机自检用这组**；v2 生产部署用 `pnpm release:build` 产出的 `release.json` digest + `deploy/scripts/up.sh` 五角色。镜像 tag 与版本号唯一来源是 `infra/sandbox/versions.mjs`，不要手敲 `docker build`。
 
 
 | 脚本                 | 作用                                                                         | 命令                                  | 产物                                                    |
@@ -17,8 +17,11 @@
 | `router-image.mjs`   | 构建**业务后端**镜像（全量依赖 + Prisma）                                    | `pnpm backend:build-image`            | `doubulea-backend:2`（814MB）                           |
 | `gateway-image.mjs`  | 构建**路由网关**镜像（只装 fastify / ioredis / zod）                         | `pnpm gateway:build`                  | `doubulea-gateway:2`（273MB）                           |
 | `frontend-image.mjs` | 构建**前端**镜像（nginx + 静态产物）                                         | `pnpm frontend:build-image`           | `doubulea-frontend:2`（64MB）                           |
-| `sandbox-build.mjs`  | 构建**沙箱**镜像（base → toolkit → 运行时）                                | `pnpm sandbox:build`                  | `doubulea/sandbox-base:6`、`doubulea/sandbox-toolkit:8` |
 | `gateway-deps.mjs`   | 打印网关的**运行期依赖闭包**（给 `infra/gateway/Dockerfile` 的 COPY 清单用） | `node infra/scripts/gateway-deps.mjs` | stdout                                                  |
+
+> ⚠️ **沙箱制品不在 `infra/scripts` 里**：v2（P1-25e-4）删掉了 `sandbox-build.mjs` 与 v1 的
+> `SANDBOX_IMAGE` 路径；base / toolbox / agent / runtime / 三个侧车由 `pnpm release:build`
+> （`release/release-build.mjs`）构建并按 digest 写进 `release.json`。层号 tag 已删除（P1-25e-5）。
 
 四个构建脚本都支持同一组参数：
 
@@ -30,44 +33,28 @@
 --dry-run               # 只打印将执行的 docker 命令
 ```
 
-`sandbox-build.mjs` 另有 `--base-only` / `--toolkit-only` / `--prune`，详见脚本文件头。
+`release:build` 另有 `--only <product>` / `--skip-sandbox` / `--previous` / `--dry-run`，详见 `release/release-build.mjs` 文件头。
 
 **多机注意**：必须**一台构建、分发到各台**（`docker save` + `docker load`，或推私有 registry）。
 每台各自 build 会产生"同 tag 不同内容"的镜像。
 
 ---
 
-## 二、节点部署（4 个）
+## 二、节点部署（`deploy/scripts`，v2 五角色）
 
-在新机器上起一个后端实例。
+v1 的 `infra/scripts/node-up.sh` / `node-up.ps1`（以及"一键初始化 / 节点自举"）已在 P1-25e-4 退役；
+新节点走部署包的五个角色（`backend` / `gateway` / `frontend` / `sandbox-host` / `sandbox-builder`）：
 
+| 脚本 | 作用 | 命令 |
+|---|---|---|
+| `deploy/scripts/up.sh` | 起整套（`MODE`）或只起点名角色 | `bash scripts/up.sh --role sandbox-host` |
+| `deploy/scripts/rollout.sh` | 按角色滚动替换（摘流 → pull → 重建 → 健康 → 恢复） | `bash scripts/rollout.sh --role backend --manifest release.json` |
+| `deploy/scripts/migrate-v2/migrate.sh` | v1 → v2 一次性迁移（九步） | 见 `deploy/docs/迁移-v1到v2.md` |
+| `deploy/scripts/status.sh` / `down.sh` | 查看 / 停止五角色与侧车 | `bash scripts/status.sh` |
 
-| 脚本            | 作用                                                 | 命令                                                                 |
-| ----------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `node-up.sh`    | 起后端 + docker-cli 侧车 + 命名卷，等 `/health` 就绪 | `bash infra/scripts/node-up.sh`                                      |
-| `node-down.sh`  | 停掉上面起的两个容器                                 | `bash infra/scripts/node-down.sh`                                    |
-| `node-up.ps1`   | Windows 版（发布端口 + TCP 连 Docker + relay）       | `powershell -ExecutionPolicy Bypass -File infra\scripts\node-up.ps1` |
-| `node-down.ps1` | Windows 版停止                                       | 同上                                                                 |
-
-`node-up.sh` 用法：
-
-```bash
-bash node-up.sh                                   # 读 infra/router/.env.node + .env.node.shared
-bash node-up.sh --env ./.env.node --shared ./.env.node.shared
-bash node-up.sh --force                           # 已在跑也重建
-```
-
-它**不做**：建表、起网关/前端、补 egress/relay/toolkit（这些由管理页「一键初始化」或部署包负责）。
-
-> **与 `deploy/scripts/up.sh` 的关系**：`node-up.sh` 是**只有镜像的新机器**用的自包含版本；
-> `deploy/` 是完整部署包（能建表、可选起网关前端）。两者是**两份独立实现**，
-> 改 `docker run` 参数（socket gid、卷、侧车、换源变量）时**两边都要看**。
-> 部署包已打进 `doubulea-backend:2` 的 `/app/deploy`，可以这样取出来用：
->
-> ```bash
-> docker run --rm -v "$PWD":/out --entrypoint sh doubulea-backend:2 \
->   -c 'cp -r /app/deploy /out/ && chmod +x /out/deploy/scripts/*.sh'
-> ```
+角色镜像一律按 `release.json` 的 `{repo}@{digest}` 引用；`sandbox-host` / `sandbox-builder`
+**没有 tag 退路**（缺 manifest 就拒绝启动）。命令与验收见 `deploy/docs/rollout.md` 与
+`deploy/docs/分角色部署.md`。
 
 ---
 
@@ -113,7 +100,7 @@ bash node-up.sh --force                           # 已在跑也重建
 | 脚本                       | 作用                                                        | 命令                 |
 | ---------------------------- | ------------------------------------------------------------- | ---------------------- |
 | `pg-verify.mjs`            | 12 项验收：pgvector + pg_bigm 是否可用                      | `pnpm infra:verify`  |
-| `router-compose-check.mjs` | 校验两套 compose 配置（不需要 daemon）                      | `pnpm router:config` |
+| `router-compose-check.mjs` | 校验三套 v1 迁移窗口 compose 配置（不需要 daemon）          | `pnpm router:config` |
 | `check-batch-marker.mjs`   | 批次标识自检                                                | `pnpm check:batch`   |
 | `link-workspace.mjs`       | 补齐 workspace 软链（`pnpm install` 的 postinstall 自动跑） | 不用手动执行         |
 
@@ -135,10 +122,10 @@ cp infra/.env.example infra/.env
 #   必填 CREDENTIAL_MASTER_KEY（生成见下）与 POSTGRES_PASSWORD / S3_SECRET
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 
-# 3. 沙箱镜像（只有要跑 Code 模式 / taskAgent 才需要）
+# 3. 沙箱制品（只有要跑 Code 模式 / taskAgent 才需要）
 export SANDBOX_NPM_REGISTRY=https://registry.npmmirror.com   # 内网必须
-pnpm sandbox:build
-#   跑完会把两行 SANDBOX_IMAGE / SANDBOX_IMAGE_BASE 打印出来，抄进 infra/.env
+pnpm release:build -- --release local-1 --registry <registry>
+#   产出 release.json（按 digest 引用）；起 sandbox-host 后按 digest 拉取，不再有 SANDBOX_IMAGE / tag
 ```
 
 ## 日常
@@ -147,15 +134,20 @@ pnpm sandbox:build
 pnpm dev
 ```
 
-它做四件事：起依赖服务 → `db:deploy` + `db:seed` + `db:partitions` → 后端（tsx watch，:13000）→ 前端（vite，:5174）。
+它做七件事：起依赖服务 → `db:deploy` + `db:seed` + `db:partitions` → 后端（tsx watch，内网 :13001）→ 路由网关（:13000，`/api` 与 `/health` 都经它）→ 前端（vite，:5174）→ **sandbox-host（:7300，默认启动）** → **sandbox-builder（:7400，默认启动）**。
+
+> P1-25e-4 之后执行面**固定为 host**（`SANDBOX_EXECUTION` / `WORKSPACE_DATA_PLANE` 开关已删除）。`pnpm dev` 默认起 host；不起 host 就没有工作区树、沙箱派活会 502。host 冷启动要能按 digest 拉到制品，见上面第 3 步 `release:build`。
 
 
 | 地址                          | 用途                                   |
 | ------------------------------- | ---------------------------------------- |
 | http://localhost:5174         | 前端（改代码热更新）                   |
-| http://127.0.0.1:13000/health | 后端健康检查                           |
+| http://127.0.0.1:13000        | 路由网关（浏览器 `/api`、`/health` 的入口） |
+| http://127.0.0.1:13001        | 后端内网端口（网关回连它，不直接对浏览器） |
+| http://127.0.0.1:7300/host/health | sandbox-host（默认启动；`ready=false` 看 `.dev-logs/host.log`） |
+| http://127.0.0.1:7400/builder/capabilities | sandbox-builder（默认启动；需签名调用，`--no-builder` 跳过） |
 | http://127.0.0.1:19001        | MinIO 控制台                           |
-| `.dev-logs/`                  | 后端 / 前端 / 数据库日志               |
+| `.dev-logs/`                  | 后端 / 网关 / 前端 / host / 数据库日志 |
 | `.dev-logs/seed.log`          | 种子账号初始密码（`admin` / `member`） |
 
 常用变体：
@@ -163,8 +155,10 @@ pnpm dev
 ```bash
 pnpm dev -- --no-infra      # 依赖服务已在跑，跳过
 pnpm dev -- --no-db         # 跳过迁移/种子
+pnpm dev -- --no-host       # 不起 host（仅当 host 在别的机器上、共享同一 Redis）
+pnpm dev -- --no-builder    # 不起 sandbox-builder（:7400 默认启动；只跑执行面时用）
 pnpm dev -- --force         # 已在跑就重启
-pnpm dev:stop               # 只停后端 + 前端
+pnpm dev:stop               # 只停后端 + 网关 + 前端 + host + builder
 ```
 
 ## Windows

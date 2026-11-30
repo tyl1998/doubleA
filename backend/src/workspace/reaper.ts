@@ -27,20 +27,14 @@
  * 删目录 = 把运行中的 agent 脚下的地抽掉。RUNNING 与宽限期内的 CREATING 都算"活体"。
  */
 
-import { readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-
 import { config } from '../config.js'
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
 import { clearSandboxOwner, readSandboxOwner } from '../sandbox/owner.js'
-import { WORKSPACE_BLOB_DIR, workspaceBlobDirOf } from './blob.js'
-import { deleteWorkspaceColdBlobs, dropPendingWorkspaceBackups } from './cold.js'
+import { gcWorkspaceOnHost, resolveHostTarget } from '../sandbox/hostClient.js'
+import { dropPendingWorkspaceBackups } from './cold.js'
 import { workspaceRetentionCutoff } from './reapModel.js'
 import { stopWorkspaceWatcher } from './watcher.js'
-
-/** 目录名必须长这样才认（= `conversations.id` 的形态） */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 
 /** 保留期清理的周期（毫秒，**代码常量**）：以"天"计的保留期无需高频；启动时另跑一次兜底 */
 export const WORKSPACE_REAP_INTERVAL_MS = 60 * 60 * 1000
@@ -91,30 +85,40 @@ export interface WorkspaceRetentionReport {
  * @returns `true` = 已清干净；`false` = 本地或 S3 删除失败、本轮放弃（下一轮重试）
  */
 async function purgeWorkspace(conversationId: string): Promise<boolean> {
-  const root = config.workspace.root
+  // §8.2：字节在 host 本机，控制面**不碰 FS** —— 下发清理计划等回执，回执成功后才删 DB 行。
+  return await purgeWorkspaceOnHost(conversationId)
+}
 
-  // ① 停这个会话的 watcher（否则它下一秒对账会把目录重建回来、行也 upsert 回来）+ 丢弃去抖上行
+/** host 模式下的整份清理：控制面下发计划 → host 删本地 + `.blobs` + S3 → 回执 → 删 DB 行 */
+async function purgeWorkspaceOnHost(conversationId: string): Promise<boolean> {
   stopWorkspaceWatcher(conversationId)
   dropPendingWorkspaceBackups(conversationId)
-
-  // ② 先删本地两处（工作区目录 + 历史字节目录）：失败就收手，冷备还能保住一份
-  try {
-    await rm(join(root, conversationId), { recursive: true, force: true })
-    await rm(workspaceBlobDirOf(root, conversationId), { recursive: true, force: true })
-  } catch (error) {
-    getLogger().warn({ err: error, conversationId }, '清理工作区：删本地目录失败（冷备保留，下一轮再试）')
+  const owner = await readSandboxOwner(conversationId).catch(() => undefined)
+  if (owner === undefined) {
+    getLogger().warn({ conversationId }, '清理工作区：host 模式下没有钉机记录 ⇒ 无法定位 host（保留行，下一轮重试）')
     return false
   }
-
-  // ③ 本地已空 ⇒ 再收 S3（失败保留行，下一轮重试；本地删除是幂等的）
-  const cold = await deleteWorkspaceColdBlobs(conversationId)
-  if (cold.failed) return false
-
-  // ④ DB 侧（删会话已级联删这些行；这里兜一手"目录还在、行却因异常残留"）
+  const host = await resolveHostTarget(owner).catch(() => undefined)
+  if (host === undefined) {
+    getLogger().warn({ conversationId, hostId: owner }, '清理工作区：host 不在线 ⇒ 保留行，下一轮重试')
+    return false
+  }
+  let receipt: Awaited<ReturnType<typeof gcWorkspaceOnHost>>['items'][number] | undefined
+  try {
+    const result = await gcWorkspaceOnHost({
+      host,
+      conversations: [{ conversationId, deleteLocal: true, deleteBlobs: true, deleteCold: true }],
+    })
+    receipt = result.items.find((item) => item.conversationId === conversationId)
+  } catch (error) {
+    getLogger().warn({ err: error, conversationId, hostId: owner }, '清理工作区：host GC 调用失败（保留行，下一轮重试）')
+    return false
+  }
+  if (receipt === undefined || receipt.failed) {
+    getLogger().warn({ conversationId, hostId: owner, receipt }, '清理工作区：host 回执失败（保留行，下一轮重试）')
+    return false
+  }
   await getPrisma().workspace.deleteMany({ where: { conversationId } })
-
-  // ⑤ 会话→实例目录键（P1-14 §十六 D）：工作区没了，钉机记录一起撤（只删自己名下的，见 `owner.ts`）。
-  //    失败只 warn：键有 TTL 兜底，且下一轮 `purgeWorkspace` 不会再被触发（行已删）。
   await clearSandboxOwner(conversationId).catch((error: unknown) => {
     getLogger().warn({ err: error, conversationId }, '清理工作区后撤销钉机记录失败（TTL 会兜底）')
   })
@@ -129,58 +133,9 @@ async function purgeWorkspace(conversationId: string): Promise<boolean> {
  *    只靠上面的目录扫描漏掉的那些），补上 §四 4 说的"孤儿 blob GC"。
  */
 export async function reapOrphanWorkspaceDirs(): Promise<WorkspaceReapReport> {
-  const root = config.workspace.root
-  const logger = getLogger()
-  const report: WorkspaceReapReport = { scanned: 0, removed: 0, removedBlobDirs: 0 }
-
-  let names: string[]
-  try {
-    names = await readdir(root)
-  } catch {
-    // 根目录还没建（从未有会话触达工作区）⇒ 无事可做
-    return report
-  }
-
-  for (const name of names) {
-    if (!UUID_RE.test(name)) continue
-    report.scanned += 1
-    if (await conversationExists(name)) continue
-    try {
-      if (await purgeWorkspace(name)) {
-        report.removed += 1
-        logger.info({ conversationId: name }, '工作区 reaper：删掉孤儿工作区（会话已不存在）')
-      }
-    } catch (error) {
-      logger.warn({ err: error, conversationId: name }, '工作区 reaper：删孤儿目录失败（下一轮再试）')
-    }
-  }
-
-  report.removedBlobDirs = await reapOrphanWorkspaceBlobDirs(logger)
-  return report
-}
-
-/** 扫 `{root}/.blobs/{conversationId}`，会话已不存在的一律收掉（返回删掉的目录数） */
-async function reapOrphanWorkspaceBlobDirs(logger: ReturnType<typeof getLogger>): Promise<number> {
-  const blobRoot = join(config.workspace.root, WORKSPACE_BLOB_DIR)
-  let names: string[]
-  try {
-    names = await readdir(blobRoot)
-  } catch {
-    return 0
-  }
-  let removed = 0
-  for (const name of names) {
-    if (!UUID_RE.test(name)) continue
-    if (await conversationExists(name)) continue
-    try {
-      await rm(join(blobRoot, name), { recursive: true, force: true })
-      removed += 1
-      logger.info({ conversationId: name }, '工作区 reaper：删掉孤儿本地历史字节目录')
-    } catch (error) {
-      logger.warn({ err: error, conversationId: name }, '工作区 reaper：删孤儿历史字节目录失败（下一轮再试）')
-    }
-  }
-  return removed
+  // ★ 字节不在控制面盘上 —— 本地扫描只能看到空目录（删了会误伤 DB 行）。
+  //   孤儿字节由 host 的周期对账 / 显式 GC 计划处理（§8.2「清理决策在控制面，执行在 host」）。
+  return { scanned: 0, removed: 0, removedBlobDirs: 0 }
 }
 
 /**
@@ -223,15 +178,7 @@ export async function reapExpiredWorkspaceDirs(
   for (const row of expired) {
     const conversationId = row.conversationId
     try {
-      // ★ P1-14 §十六 D：**只清本实例名下的工作区** —— `workspaces.updated_at` 是**全局**列，
-      //   若不加这道过滤，A 会把"其实钉在 B 上"的过期工作区清掉（删了共享的 DB 行 + S3 冷备，
-      //   而 B 本地目录还在 ⇒ 留下一份谁也认领不了的孤儿目录）。目录为 `undefined`（键已过期/未登记）
-      //   时**按本实例处理**：单机下恒命中自己；多机下"无主"的工作区由先到者收口（幂等）。
-      const owner = await readSandboxOwner(conversationId).catch(() => undefined)
-      if (owner !== undefined && owner !== config.sandbox.instanceId) {
-        report.skippedForeign += 1
-        continue
-      }
+      // v2 的 owner 是 hostId ⇒ 不再按"本实例"过滤；`purgeWorkspaceOnHost` 会按 owner 定位 host。
       if (await hasActiveSandbox(conversationId)) {
         report.skippedActive += 1
         continue
@@ -330,10 +277,6 @@ function runReapTick(): void {
 // ───────────────────────────── 内部 ─────────────────────────────
 
 /** 会话行是否还在（`true` = 活会话，孤儿判据的反面） */
-async function conversationExists(conversationId: string): Promise<boolean> {
-  const row = await getPrisma().conversation.findUnique({ where: { id: conversationId }, select: { id: true } })
-  return row !== null
-}
 
 /**
  * 到期清理前的**保护判据**（2026-10-28）—— 返回 `undefined` = 可以删；否则是"为什么不删"。

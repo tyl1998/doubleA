@@ -5,7 +5,7 @@
  *      `workspaces/{conversationId}/blobs/{sha256}`）、§十二 P5。
  *
  * ─────────────────────────────────────────────────────────────────────
- * 为什么单独一个文件、且**零 import**（不引 config / prisma / S3）
+ * 为什么单独一个文件、且**只 import 纯判据**（不引 config / prisma / S3）
  * ─────────────────────────────────────────────────────────────────────
  * 与 `paths.ts` / `edit.ts` / `steerMessage.ts` 同一取舍：把"纯判据"从"会碰 IO 的实现"里
  * 切出来，于是它能在**不连 DB / 不连 S3**的自证脚本（`scripts/workspace-regression.ts`）里
@@ -15,23 +15,13 @@
  *    键里带 `conversationId`，故**跨会话不共享**（一个会话的冷备不会因为内容相同被另一个会话删）。
  */
 
-/** 冷备键的顶层前缀（与产物键 `artifacts/…` 并列，互不干扰） */
-export const WORKSPACE_COLD_ROOT = 'workspaces'
-
 /**
- * 一个会话的冷备对象前缀（`workspaces/{conversationId}/blobs/`）。
- *
- * ⚠️ **尾随 `/`** 是刻意的：`listObjectsV2(prefix)` 是**字符串前缀**匹配 —— 少了它，
- * `ws-1` 会把 `ws-10/...` 也列进来（跨会话误删）。
+ * 键判据本体自 P1-25d-2 起在 `shared/src/workspace.ts`（host 的冷备 / GC 与 backend 共用一份），
+ * 这里只转出口 —— 既有 import 路径不变。
  */
-export function workspaceColdPrefix(conversationId: string): string {
-  return `${WORKSPACE_COLD_ROOT}/${conversationId}/blobs/`
-}
+import { WORKSPACE_COLD_ROOT, workspaceColdKey, workspaceColdPrefix } from '@doubulea/shared'
 
-/** 某个内容 hash 的冷备对象键（内容寻址；`workspaceColdPrefix` + sha256） */
-export function workspaceColdKey(conversationId: string, hash: string): string {
-  return `${workspaceColdPrefix(conversationId)}${hash}`
-}
+export { WORKSPACE_COLD_ROOT, workspaceColdKey, workspaceColdPrefix }
 
 /** 恢复计划的输入行（= `workspace_files` 的索引投影；`size` 允许 `bigint`（Prisma）） */
 export interface WorkspaceRestoreRow {

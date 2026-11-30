@@ -12,6 +12,15 @@ dist
 **/dist
 backend/generated
 
+# 发布流水线的产物与密钥（P1-25a-2）：`release-dist/` 里有 `release.json` / 签名 / bundle 校验和，
+# `release/keys/` 里有**私钥**。它们只在发布机上存在，绝不进任何镜像的构建上下文。
+# （发布脚本 `release/**` 本身仍随上下文走：`infra/router/Dockerfile` 用不到它们，但按目录排除会让
+#  "上下文 = 仓库根"的假设在排障时更难解释；这里只排产物与密钥。）
+release-dist
+release/keys
+**/release-dist
+**/release/keys
+
 # 密钥 / 本机环境（绝不允许进镜像）
 infra/.env
 **/.env

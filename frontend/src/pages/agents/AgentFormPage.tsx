@@ -87,6 +87,7 @@ import { usePageCrumb } from '../../app/crumbContext.js'
 import { useT } from '../../app/i18n.js'
 import { AGENTS_PATH, chatPath, credentialsPath, credentialsSectionPath } from '../../app/paths.js'
 import { AudiencePicker } from '../../components/AudiencePicker.js'
+import { ComponentPickList } from '../../components/ComponentPickList.js'
 import { ErrorState, TableSkeleton } from '../../components/ListStates.js'
 import { DeleteAgentModal } from './DeleteAgentModal.js'
 import {
@@ -883,23 +884,23 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                     <Alert type="info" showIcon message={t('agentForm.noKb')} />
                   ) : (
                     <div className="stack stack--tight">
-                      {/* ⚠️ `.pick` 落在 **AntD Checkbox 自己那个 `<label>` 根节点**上，
-                          不再自己套一层 `<label>`/`<div>`：套了就变成 label 嵌 label，
-                          点击行为会被切成"点文字切勾选、点空白什么都不做"两块。 */}
-                      {kbItems.map((kb) => (
-                        <Checkbox
-                          className="pick"
-                          key={kb.id}
-                          checked={selectedKbIds.includes(kb.id)}
-                          onChange={(event) => toggleKb(kb.id, event.target.checked)}
-                        >
-                          <span className="pick__title">{kb.name}</span>
-                          <span className="pick__meta">
-                            {t('agentForm.kbMeta', { docs: kb.documentCount, agents: kb.agentCount })}
-                            {kb.embeddingModelChanged === true && t('agentForm.kbEmbeddingChanged')}
-                          </span>
-                        </Checkbox>
-                      ))}
+                      <ComponentPickList
+                        items={kbItems}
+                        selectedIds={selectedKbIds}
+                        getId={(kb) => kb.id}
+                        getKeywords={(kb) => `${kb.name} ${kb.description ?? ''}`}
+                        getOption={(kb) => ({
+                          title: kb.name,
+                          meta: (
+                            <>
+                              {t('agentForm.kbMeta', { docs: kb.documentCount, agents: kb.agentCount })}
+                              {kb.embeddingModelChanged === true && t('agentForm.kbEmbeddingChanged')}
+                            </>
+                          ),
+                        })}
+                        onToggle={(kb, checked) => toggleKb(kb.id, checked)}
+                        name={t('agentForm.knowledge')}
+                      />
                       <span className="ratio">
                         {t('agentForm.kbListNote', { count: kbItems.length })}
                       </span>
@@ -957,39 +958,50 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                     />
                   ) : (
                     <div className="stack stack--tight">
-                      {skillItems.map((skill) => {
-                        const verdict = skillBindability(skill, {
-                          agentType: values.type,
-                          viewerId: viewerQuery.data?.id,
-                          viewerIsAdmin,
-                        })
-                        return (
-                          <Checkbox
-                            className="pick"
-                            key={skill.id}
-                            checked={selectedSkillIds.includes(skill.id)}
-                            // 不可绑定的选项**置灰而不是隐藏**：藏起来会让"列表里有、表单里没有"变成要猜的事
-                            disabled={!verdict.selectable && !selectedSkillIds.includes(skill.id)}
-                            onChange={(event) => toggleSkill(skill.id, event.target.checked)}
-                          >
-                            <span className="pick__title">
-                              {skill.name}
-                              {(skill.runtime === 'SANDBOX' || skill.hasScripts) && (
-                                <SkillBadge runtime={skill.runtime} hasScripts={skill.hasScripts} />
-                              )}
-                            </span>
-                            <span className="pick__meta">
-                              {skill.description}
-                              {selectedSkillVersions[skill.id] !== undefined && (
-                                <> · {t('agentForm.skillPinned', { version: selectedSkillVersions[skill.id] ?? 0 })}</>
-                              )}
-                              {!verdict.selectable && (
-                                <> · <span className="ratio">{t(verdict.reasonKey)}</span></>
-                              )}
-                            </span>
-                          </Checkbox>
-                        )
-                      })}
+                      <ComponentPickList
+                        items={skillItems}
+                        selectedIds={selectedSkillIds}
+                        getId={(skill) => skill.id}
+                        getKeywords={(skill) => `${skill.name} ${skill.description}`}
+                        isDisabled={(skill) => {
+                          const verdict = skillBindability(skill, {
+                            agentType: values.type,
+                            viewerId: viewerQuery.data?.id,
+                            viewerIsAdmin,
+                          })
+                          return !verdict.selectable && !selectedSkillIds.includes(skill.id)
+                        }}
+                        getOption={(skill) => {
+                          const verdict = skillBindability(skill, {
+                            agentType: values.type,
+                            viewerId: viewerQuery.data?.id,
+                            viewerIsAdmin,
+                          })
+                          return {
+                            title: (
+                              <>
+                                {skill.name}
+                                {(skill.runtime === 'SANDBOX' || skill.hasScripts) && (
+                                  <SkillBadge runtime={skill.runtime} hasScripts={skill.hasScripts} />
+                                )}
+                              </>
+                            ),
+                            meta: (
+                              <>
+                                {skill.description}
+                                {selectedSkillVersions[skill.id] !== undefined && (
+                                  <> · {t('agentForm.skillPinned', { version: selectedSkillVersions[skill.id] ?? 0 })}</>
+                                )}
+                                {!verdict.selectable && (
+                                  <> · <span className="ratio">{t(verdict.reasonKey)}</span></>
+                                )}
+                              </>
+                            ),
+                          }
+                        }}
+                        onToggle={(skill, checked) => toggleSkill(skill.id, checked)}
+                        name={t('agentForm.skill')}
+                      />
                       <span className="ratio">{t('agentForm.skillListNote', { count: skillItems.length })}</span>
                     </div>
                   )}
@@ -1045,40 +1057,42 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                     />
                   ) : (
                     <div className="stack stack--tight">
-                      {mcpItems.map((server) => {
-                        const needsCredential = unconfiguredMcpIds.has(server.id)
-                        return (
-                          <Checkbox
-                            className="pick"
-                            key={server.id}
-                            checked={selectedMcpIds.includes(server.id)}
-                            onChange={(event) => toggleMcp(server.id, event.target.checked)}
-                          >
-                            <span className="pick__title">
-                              {server.name}
-                              {/* ⚠️ 「未配置凭据」红点的**唯一来源**是 `GET /api/mcp/credentials`
-                                  的 `unconfigured`（见 `unconfiguredMcpIds` 的注释）。它不是
-                                  "不能绑"—— 绑得上，只是这个智能体跑到那个工具时会 424 */}
-                              {needsCredential && (
-                                <Tag className="tag--warn" style={{ marginLeft: 'var(--sp-2)' }}>
-                                  {t('agentForm.needCredential')}
-                                </Tag>
-                              )}
-                            </span>
-                            <span className="pick__meta">
-                              {server.toolCount === 0 ? t('agentForm.noTools') : t('agentForm.toolCount', { count: server.toolCount })}
-                              {' · mcp_'}
-                              {server.slug}
-                              {needsCredential ? (
-                                <>
-                                  {' · '}
-                                  <Link to={credentialsPath(server.id)}>{t('agentForm.configureCredential')}</Link>
-                                </>
-                              ) : null}
-                            </span>
-                          </Checkbox>
-                        )
-                      })}
+                      <ComponentPickList
+                        items={mcpItems}
+                        selectedIds={selectedMcpIds}
+                        getId={(server) => server.id}
+                        getKeywords={(server) => `${server.name} ${server.slug}`}
+                        getOption={(server) => {
+                          const needsCredential = unconfiguredMcpIds.has(server.id)
+                          return {
+                            title: (
+                              <>
+                                {server.name}
+                                {needsCredential && (
+                                  <Tag className="tag--warn" style={{ marginLeft: 'var(--sp-2)' }}>
+                                    {t('agentForm.needCredential')}
+                                  </Tag>
+                                )}
+                              </>
+                            ),
+                            meta: (
+                              <>
+                                {server.toolCount === 0 ? t('agentForm.noTools') : t('agentForm.toolCount', { count: server.toolCount })}
+                                {' · mcp_'}
+                                {server.slug}
+                                {needsCredential ? (
+                                  <>
+                                    {' · '}
+                                    <Link to={credentialsPath(server.id)}>{t('agentForm.configureCredential')}</Link>
+                                  </>
+                                ) : null}
+                              </>
+                            ),
+                          }
+                        }}
+                        onToggle={(server, checked) => toggleMcp(server.id, checked)}
+                        name={t('agentForm.mcpTools')}
+                      />
                       <span className="ratio">
                         {t('agentForm.mcpListNotePrefix', { count: mcpItems.length })}
                       </span>

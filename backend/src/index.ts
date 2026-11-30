@@ -28,24 +28,26 @@ import {
 } from './scheduler/scheduledTasks.js'
 import {
   applySandboxRoleOverride,
-  claimInstanceIdentity,
+  claimControlPlaneIdentity,
   markInstanceStartupReady,
   closeAllSandboxRpcs,
   getSandboxListenerStats,
   getSandboxRpcStats,
-  getSandboxStats,
-  reconcileOnBoot,
   reapExpiredSkillRuntimeDirs,
   reapOrphanSkillRuntimeDirs,
-  startInstanceHeartbeat,
+  startArtifactReaper,
+  startIdentityHeartbeat,
+  startArtifactGc,
   startSandboxListener,
-  startSandboxReaper,
   startSkillReaper,
-  stopInstanceHeartbeat,
+  stopArtifactGc,
+  stopArtifactReaper,
+  stopIdentityHeartbeat,
   stopSandboxListener,
-  stopSandboxReaper,
   stopSkillReaper,
 } from './sandbox/index.js'
+import { startEgressPolicyPusher } from './sandbox/egressPush.service.js'
+import { startBuildJobReconciler, stopBuildJobReconciler } from './sandbox/runtimeBuild.js'
 import { ok, type Envelope } from '@doubulea/shared'
 import {
   flushWorkspaceColdBackups,
@@ -60,11 +62,10 @@ import {
 /** 「优雅退出」的兜底时限：超时则强杀，避免卡在某个不肯关闭的连接上（`06` P0-1-4 落地要点） */
 const SHUTDOWN_TIMEOUT_MS = 10_000
 
-// ★ 曾经这里有一个 `/tmp/doubulea-boot.marker`（"本容器起过一次"的标记），用来判断
-//   "这次是重启、可以接管 `sandbox:instance:<id>` 注册键"。**2026-10-20 已删除**：
-//   `claimInstanceIdentity` 的接管判据改成"同宿主即接管"（容器里 pid 会复用、`docker rm -f`
-//   重建容器还会把 /tmp 标记一起丢掉 ⇒ 靠标记反而在"改镜像重启"时卡满 90s TTL）。
-//   现在的判据见 `sandbox/owner.ts#claimInstanceIdentity` 文件头；**不同宿主**上的同名实例仍然拒启。
+// ★ 曾经有一个 `/tmp/doubulea-boot.marker`（"本容器起过一次"的标记），用来判断"这次是重启、
+//   可以接管注册键"。已删除：接管判据改成"同宿主即接管"（容器里 pid 会复用、`docker rm -f`
+//   重建容器还会把 /tmp 标记一起丢掉 ⇒ 靠标记反而在"改镜像重启"时卡满 TTL）。
+//   现在的判据见 `sandbox/owner.ts#claimControlPlaneIdentity`；**不同宿主**上的同名副本仍然拒启。
 
 /** `--check-config`：只校验配置并打印脱敏摘要（部署前自检 / 本批次验收用），不启动服务 */
 const checkConfigOnly = process.argv.includes('--check-config')
@@ -100,12 +101,13 @@ for (const warning of config.warnings) {
 //   ⚠️ 网关容器会读到三台共用的 `SANDBOX_IMAGE` ⇒ 只看"配没配镜像"会把网关误判成宿主；
 //      因此显式声明（`DOUBULEA_SANDBOX_ROLE=router`，compose 里给网关写了）优先。
 const sandboxRole = applySandboxRoleOverride(config.sandbox)
-if (sandboxRole.nodeRole === 'chatbot' && sandboxRole.decision.role !== 'router') {
-  logger.info(
-    { scope: 'config', nodeRole: sandboxRole.nodeRole },
-    '节点档位 chatbot：只做对话 —— 不建容器、不登记实例、不进沙箱实例列表（无需 docker.sock / egress / relay）',
-  )
-}
+/**
+ * 本进程是否登记控制面身份（`cp:instance`）。
+ *
+ * ⚠️ 网关角色**必须为 false**：网关是上游表的读者，若它也写 `cp:instance`，自动发现会把它当上游
+ * （请求转回自己 ⇒ 回环）。
+ */
+const ownsControlPlaneIdentity = sandboxRole.decision.role !== 'router'
 if (sandboxRole.decision.role === 'router') {
   logger.warn(
     {
@@ -124,6 +126,8 @@ if (sandboxRole.decision.role === 'router') {
 const app = buildApp()
 
 let shuttingDown = false
+/** P1-25b-5：egress 策略周期下发的停止函数（`listen` 之后才赋值；`shutdown` 时收） */
+let stopEgressPusher: (() => void) | undefined
 
 /**
  * 优雅退出：① 停止接收新连接并在途请求收尾 ② 关 PG/Redis ③ flush 日志 ④ 退出。
@@ -151,20 +155,21 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
     await stopScheduledTaskScheduler()
     // ★ P0-3-5：**先拆引擎桥**（在此之前停对账器，免得它把正在被"告别"的容器也删一遍）。
     //   拆桥 = 关掉 attach 连接 + 把在飞的那一轮判成"桥已关闭"，**不碰容器** ——
-    //   容器留在磁盘上由**下一次启动的 `reconcileOnBoot()` 清掉**（`子方案③` §九 2：
-    //   引擎是容器主进程，后端一没就没人跟它说话，一律重建不复用）。
-    //   ⚠️ 不在这里杀容器：那会把"进程退出"变成一个可能耗时几十秒的容器清理动作，
+    //   ⚠️ 不在这里杀容器：v2 的容器归 sandbox-host，控制面退出不碰任何容器。
     //   而退出路径的兜底时限只有 10s。
     const rpcStats = getSandboxRpcStats()
     closeAllSandboxRpcs('shutdown')
     if (rpcStats.open > 0) {
-      logger.info(rpcStats, '已拆掉全部引擎桥（容器留给下次启动的对账清理掉）')
+      logger.info(rpcStats, '已拆掉全部引擎桥（容器仍归 sandbox-host）')
     }
-    await stopSandboxReaper()
+    await stopArtifactReaper()
+    // ★ 僵尸构建任务对账（builder 不持久化任务；久未刷新的 RUNNING 行由这里收口）。
+    await stopBuildJobReconciler()
     // ★ P1-24b-1：停 Skill 宿主副本清理器（它在用 PG / FS；先停它再关依赖）。
     await stopSkillReaper()
-    // ★ P1-14：退出时摘掉实例在线注册键（崩溃则靠 TTL 摘除），并停心跳。
-    await stopInstanceHeartbeat()
+    // ★ 摘掉 `cp:instance` 身份注册键（按归属删，不误删接管者的）。
+    //   网关角色从未登记 ⇒ 也不该在退出时去删同名的键。
+    if (ownsControlPlaneIdentity) await stopIdentityHeartbeat()
     // ★ P1-9 · R5：停工作区保留期清理器（进程内定时器），并等在飞的那一轮收尾 —— 它在用 PG/S3/FS。
     await stopWorkspaceReaper()
     // ★ P1-9：停掉工作区 watcher（进程内定时器）。放在关依赖之前 —— 它会读 PG。
@@ -177,6 +182,10 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
     await flushWorkspaceColdBackups().catch((error: unknown) => {
       logger.warn({ err: error }, '退出前排空工作区冷备队列失败（已忽略）')
     })
+    // ★ P1-25f-1：停制品 GC（进程内定时器；不再发起 host 调用）
+    await stopArtifactGc()
+    // ★ P1-25b-5：停 egress 周期下发（进程内定时器；不占依赖）
+    stopEgressPusher?.()
     // ⚠️ 出口② 的 listener 也是"后台组件"（它服务的是容器来的请求），排在这里：
     //    先停它再关 app —— 反过来的话容器还可能打进来，而进程已经在拆依赖了。
     await stopSandboxListener()
@@ -206,22 +215,24 @@ process.on('unhandledRejection', (reason) => {
   void shutdown('unhandledRejection', 1)
 })
 
-// ★ P1-14 §五 1：**实例唯一性自检**（硬约束）—— 抢注 `sandbox:instance:{id}`。
-//   抢不到 = 有**同名活实例**在线 ⇒ 拒绝启动（同 id 两实例会让对账互相误杀，比"起不来"更糟）。
-//   ⚠️ Redis 抖动/不可达**不**据此拒启（那是"查不了"、不是"标识冲突"）—— 只 warn 并降级为单实例语义。
-//   放在**起服务之前**：撞 id 时"先起来再报错"会让两台短暂并行，而那正是对账互相误杀的时间窗。
-const identity = await claimInstanceIdentity({ startupReady: false }).catch((error: unknown) => {
-  logger.warn({ err: error }, '实例唯一性自检未能完成（Redis 不可达）⇒ 跳过；本次按单实例语义运行')
-  return undefined
-})
-if (identity !== undefined && !identity.ok) {
+// ★ P1-25e-3：**控制面唯一性自检**（硬约束）—— 抢注 `cp:instance:{CONTROL_PLANE_ID}`。
+//   抢不到 = 有**同名活控制面**在线 ⇒ 拒绝启动（同名副本会让 `chat.active.controlPlaneId` 指向错误的进程）。
+//   · `cp:instance`：控制面副本表（网关唯一上游）；同名在线 ⇒ 拒启（设计稿 §四）。
+//   · `sandbox:host` 由真正的 host 进程写；控制面不占这个 id（P1-25e-4）。
+//   ⚠️ Redis 不可达**不**据此拒启（查不了 ≠ 冲突），只 warn 并按单实例语义继续。
+const cpIdentity = ownsControlPlaneIdentity
+  ? await claimControlPlaneIdentity({ startupReady: false }).catch((error: unknown) => {
+      logger.warn({ err: error }, 'cp:instance 唯一性自检未能完成（Redis 不可达）⇒ 跳过')
+      return undefined
+    })
+  : undefined
+if (cpIdentity !== undefined && !cpIdentity.ok) {
   logger.fatal(
-    { instanceId: config.sandbox.instanceId, heldBy: identity.heldBy },
-    'SANDBOX_INSTANCE_ID 与在线的另一实例冲突 ⇒ 拒绝启动（同 id 两实例会让对账互相误杀，比"起不来"更糟）',
+    { controlPlaneId: config.sandbox.controlPlaneId, heldBy: cpIdentity.heldBy },
+    'CONTROL_PLANE_ID 与在线的另一控制面冲突 ⇒ 拒绝启动（同名副本会让确认类回调/路由指向错误的实例）',
   )
   process.exit(1)
 }
-
 try {
   const address = await app.listen({ port: config.port, host: DEFAULT_HOST })
   const bootEnvelope: Envelope<{ service: string; step: string; address: string }> = ok({
@@ -259,30 +270,19 @@ try {
   logger.info(getPipelineWorkerStats(), '正在启动文档流水线 worker')
   startPipelineWorker()
 
-  // 多机实例（P1-14 §八 4）：注册键心跳续期 —— 网关据此自动发现本实例（`SANDBOX_INSTANCE_HEARTBEAT_SEC=0` 关闭）。
-  // ⚠️ 只由**沙箱宿主**续期（P1-14 · R1）：网关进程也读同一份 env，若它把自己登记进实例表，
-  //    自动发现会把**网关自己**当成一个上游（`advertiseAddr` 指向网关 ⇒ 请求被转回网关、无限回环）。
-  if (config.sandbox.enabled) startInstanceHeartbeat()
-  else logger.info('非沙箱宿主 ⇒ 不登记实例心跳（不参与网关上游自动发现）')
+  // ★ P1-25e-3：身份心跳 —— 控制面**恒续** `cp:instance`（与"本机跑不跑容器"无关），
+  //   legacy 执行面时一并续 `sandbox:host` 占位。网关自动发现只读 `cp:instance:*`。
+  //   网关角色**不登记**（否则自动发现会把网关自己当上游 ⇒ 回环）。
+  if (ownsControlPlaneIdentity) startIdentityHeartbeat()
+  else logger.info('网关角色 ⇒ 不登记 cp:instance / sandbox:host（只读上游表）')
 
-  // 沙箱（P0-3-2）：**先对账、再开周期任务**，两条理由都是正确性：
-  //   ① 顺序 —— 启动对账会清掉上一个进程留下的全部容器（引擎是本进程的子进程，
-  //      进程一死容器就没有对话者了）⇒ 必须发生在任何人能用沙箱之前；
-  //   ② 同 `startPipelineWorker` 的纪律：它是**进程级后台组件**，不放进 `buildApp()`
-  //      （否则所有走 `app.inject` 的契约验收都会顺带连 Docker）。
-  // ⚠️ 两者都**不会**让启动失败：未配置 `SANDBOX_IMAGE` 就直接跳过，Docker 不可达只 warn。
-  // ⚠️ P1-14 · R1：**非沙箱宿主**（路由网关等）一律跳过 —— 启动对账会删"本机全部我们的容器"，
-  //    在网关容器里跑它既没有意义（这里没有容器），也会掩盖"镜像/角色配错了"这件事。
-  logger.info(getSandboxStats(), '沙箱状态（启动时：名额册必然为空）')
-  if (config.sandbox.enabled) {
-    await reconcileOnBoot()
-    startSandboxReaper()
-    // ★ 对账完成才把注册值翻成"真实就绪"：在此之前心跳一直报 `ready=false`（网关剔除候选 +
-    //   落到本机的请求回 503），于是"端口已开、容器还跑不了"的那段窗口不再被当成可用实例。
-    markInstanceStartupReady()
-  } else {
-    logger.warn('非沙箱宿主 ⇒ 跳过启动对账与沙箱清理器（本机不承担容器归属）')
-  }
+  // ★ P1-25e-4：执行面只剩 host —— 控制面不做本机容器对账（容器与容量归 sandbox-host）。
+  //   但**空闲回收必须留在控制面**：host 只收已停止的容器（它不知道这一轮说完了没有），
+  //   running 容器按 `sandboxes.last_active_at` + `chat.active` 由 `startArtifactReaper()`
+  //   里的空闲回收收口；动作仍走 host API（`recycleSandbox`），控制面不碰 Docker。
+  if (ownsControlPlaneIdentity) markInstanceStartupReady()
+  logger.info('沙箱执行面 = sandbox-host（控制面不做本机容器对账；空闲回收经 host API）')
+  startArtifactReaper()
 
   // Code 模式工作区（P1-9）：启动时清一次"会话已没、目录还留着"的孤儿工作区，
   // 再清一次"会话仍在、但工作区超保留期"的（P5 · R5；与产物保留期共用同一个值，已决 4）。
@@ -336,6 +336,26 @@ try {
   // ⚠️ 必须在 listen 之后：`app.inject` 验收不该触碰到点派活。
   logger.info(getScheduledTaskStats(), '正在启动定时任务调度器')
   startScheduledTaskScheduler()
+
+  // ★ P1-25b-5：egress 策略的周期下发（设计稿 §9「周期心跳里推给每个已注册 host」）。
+  //   没有 host 注册时是一次空转（`listRegisteredHosts` 的 SCAN 结果为空），所以 v1 单机部署零成本。
+  //   `SANDBOX_EGRESS_PUSH_SEC=0` 关闭（只保留"改策略即下发"那一次）。
+  stopEgressPusher = startEgressPolicyPusher({ intervalSec: config.sandbox.egressPushSec })
+  logger.info({ intervalSec: config.sandbox.egressPushSec }, 'egress 策略周期下发已启动')
+
+  // ★ P1-25f-1：制品 GC（runtime / toolbox / agent 的镜像与物化目录；控制面只算存活集）。
+  //   与 egress 同款：没有 host 注册时是一次空转（不会误删本机 —— 控制面本来就没有本机字节）。
+  if (startArtifactGc()) {
+    logger.info({ intervalSec: config.sandbox.artifactGcSec, retentionDays: config.sandbox.runtimeRetentionDays }, '制品 GC 周期清理已启用')
+  } else {
+    logger.info({ intervalSec: config.sandbox.artifactGcSec }, '制品 GC 周期清理未启用（0 = 关闭；可用 ADMIN 端点手动触发）')
+  }
+
+  // ★ 僵尸构建任务对账：builder 不持久化任务，用户关掉构建弹窗后不会再有轮询 ⇒ 这里每 60s
+  //   把久未刷新的 RUNNING 行向 builder 复核一次（unknown-job ⇒ FAILED），管理页不再挂"运行中"。
+  if (startBuildJobReconciler()) {
+    logger.info({ intervalSec: 60 }, '僵尸构建任务对账器已启动')
+  }
 } catch (error) {
   logger.fatal({ err: error, port: config.port }, '监听端口失败，进程退出')
   await shutdown('listen-failed', 1)

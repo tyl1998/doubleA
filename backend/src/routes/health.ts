@@ -142,7 +142,7 @@ export function registerHealthRoutes(app: FastifyInstance): void {
         uptimeSec: Math.round((Date.now() - PROCESS_STARTED_AT) / 1000),
         checkedAt: new Date().toISOString(),
         timeoutMs,
-        instanceId: config.sandbox.enabled ? config.sandbox.instanceId : null,
+        instanceId: config.sandbox.enabled ? config.sandbox.controlPlaneId : null,
         checks,
       }
 

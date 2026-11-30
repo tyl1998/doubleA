@@ -4,7 +4,7 @@
  *
  * 依据：`docs/子方案/沙箱多机部署.md` §八 3（拓扑：nginx 托管 SPA + 反代 /api、/health）。
  *
- * ── 它解决的是什么问题（与 `sandbox-build.mjs` 同一条纪律）──────────────
+ * ── 它解决的是什么问题（与 `release:build` 同一条纪律）──────────────
  * 镜像 tag、`--build-arg`、compose 的 `image:`、`.env` 的 `BACKEND_IMAGE` 若各写各的，
  * 必然出现"改一处漏两处"——症状是**静默**的：构建成功、部署上去跑的还是上一版。
  * ⇒ 版本值只从 `infra/sandbox/versions.mjs` 读（`frontendImageRef()` 是唯一来源）。
@@ -72,7 +72,7 @@ const fail = (line) => {
   process.exit(1)
 }
 
-// ── docker 可执行文件（与 `sandbox-build.mjs` 同款：非交互 shell 的 PATH 常缺它）──
+// ── docker 可执行文件（与 `release:build` 同款：非交互 shell 的 PATH 常缺它）──
 function findDocker() {
   const candidates = [process.env.DOCKER_BIN, '/usr/local/bin/docker', '/opt/homebrew/bin/docker', join(homedir(), '.orbstack/bin/docker')]
   for (const candidate of candidates) {
@@ -143,4 +143,4 @@ if (!dryRun) {
 }
 info(`前端：nginx 托管 ${'frontend/dist'}，/api 与 /health 反代到 ROUTER_UPSTREAM（容器启动时注入）`)
 info('运行：docker run -e ROUTER_UPSTREAM=http://<网关>:13000 -p 8080:80 <tag>')
-info('部署：infra/frontend/docker-compose.yml（前端 + 上游指向网关）')
+info('v2 部署：release.json digest + deploy/scripts/up.sh --role frontend；v1 迁移窗口：infra/frontend/docker-compose.yml')

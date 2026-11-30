@@ -6,7 +6,8 @@
  * ─────────────────────────────────────────────────────────────────────
  * 它只做一件事（刻意）
  * ─────────────────────────────────────────────────────────────────────
- *   查目录（`sandbox:owner:{conversationId}`）→ 粘性路由转发到 owner，其余按静态实例表轮询。
+ *   查 `chat.active:{conversationId}` 的 `controlPlaneId`（P1-25e-3 起**唯一**粘性来源）→ 转发给
+ *   持有该会话流的控制面；其余按上游表轮询。
  * 前端**不动**：仍只连一个同源 `/api`（dev 是 Vite proxy、生产是 nginx → 本网关）。前端不需要
  * 知道有几台后端 —— 它眼里的"后端"永远是那一个同源入口。
  *
@@ -27,7 +28,14 @@
 import { request as httpRequest } from 'node:http'
 import type { Readable } from 'node:stream'
 
-import { classifyRoute, instanceTargetOf, isLongRunningRoute, isReplayableBodyRoute, selectUpstream } from '@doubulea/shared'
+import {
+  classifyRoute,
+  classifySandboxCallback,
+  instanceTargetOf,
+  isLongRunningRoute,
+  isReplayableBodyRoute,
+  selectUpstream,
+} from '@doubulea/shared'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 
 import type { RouterConfig } from './config.js'
@@ -38,8 +46,19 @@ export const UPSTREAM_COOLDOWN_MS = 15_000
 
 export interface RouterDeps {
   config: RouterConfig
-  /** 查会话→实例目录（Redis）。失败/未命中一律 `undefined`（⇒ 轮询） */
-  resolveOwner: (conversationId: string) => Promise<string | undefined>
+  /**
+   * 查会话流的**控制面 id**（`chat.active.controlPlaneId`）。失败/未命中一律 `undefined`（⇒ 轮询）。
+   *
+   * ⚠️ 返回的是**控制面 id**，不是地址：网关用发现快照的 `targets` 再翻译一次（`main.ts`）。
+   */
+  resolveControlPlane: (conversationId: string) => Promise<string | undefined>
+  /**
+   * **兜底**把控制面 id 翻成地址（`ROUTER_DISCOVERY_SEC=0` 或控制面刚上线、快照还没扫到时）。
+   *
+   * 没有它的话，"关闭自动发现 + 静态上游表"会把所有粘性请求静默降级成轮询 —— 已在进行中的
+   * SSE 会被送到另一台控制面而断流。只读 `cp:instance:{id}` 一次，不参与上游表合并。
+   */
+  lookupControlPlaneTarget?: (controlPlaneId: string) => Promise<string | undefined>
   /**
    * 当前上游表（R1 自动发现）。缺省 = 恒返回静态 `config.upstreams`（R9 时的行为，逐字不变）。
    *
@@ -112,9 +131,31 @@ export function buildRouterApp(deps: RouterDeps): FastifyInstance {
     handler: async (request, reply) => {
       const method = request.raw.method ?? 'GET'
       const url = request.raw.url ?? '/'
+      // ── 沙箱回调（P1-25b-5）：**不查 chat.active、不轮询**，只送到本网关对应的控制面 ────────────
+      //    "哪台控制面持有这条会话的 SSE 通道" 由 **host** 决定（它查 `chat.active` 的 `controlPlaneId`，
+      //    见设计稿 §9）。落到这里的回调已经是**该由这台控制面处理**的那一份 —— 再轮询到别的副本
+      //    只会拿 `NO_CHANNEL`（危险工具被静默按"未执行"拒）。所以：有没有配控制面是**配置问题**，
+      //    502 也要如实报，不能"换一台试试"。
+      const callback = classifySandboxCallback(method, url)
+      if (callback.kind !== 'reject') {
+        const controller = deps.config.controllerTarget
+        if (controller === undefined) {
+          reply.code(503).send({ error: { code: 'NO_CONTROLLER', message: '本网关没有配置控制面（ROUTER_CONTROLLER_TARGET / ROUTER_UPSTREAMS 都为空）' } })
+          return
+        }
+        log({ scope: 'router', method, url, callback: callback.kind, reason: callback.reason, target: controller })
+        forward(controller, request, reply, {
+          timeoutMs: deps.config.callbackTimeoutMs,
+          onFailure: () => cooldown.set(controller, Date.now() + UPSTREAM_COOLDOWN_MS),
+          log,
+        })
+        return
+      }
       const dispatch = classifyRoute(method, url)
       const owner =
-        dispatch.kind === 'sticky' ? await resolveOwnerSafely(deps.resolveOwner, dispatch.conversationId, log) : undefined
+        dispatch.kind === 'sticky'
+          ? await resolveControlPlaneSafely(deps.resolveControlPlane, dispatch.conversationId, log)
+          : undefined
       // ★ 点名实例（运行时的构建任务：任务只存在于发起它的进程）—— 只认"确实在候选表里"的实例，
       //   不在表里（含未就绪）就当作没点名（照旧轮询），不能因为一个 id 把请求打到不可达地址。
       const instanceTarget = instanceTargetOf(url)
@@ -129,16 +170,19 @@ export function buildRouterApp(deps: RouterDeps): FastifyInstance {
       const readyUpstreams = unready.size === 0 ? upstreams : upstreams.filter((target) => !unready.has(target))
       const routable = readyUpstreams.length > 0 ? readyUpstreams : upstreams
       const available = routable.filter((target) => !isCooling(cooldown, target, now))
-      // owner 是**实例 id**（目录里存的就是它），而上游表是 `host:port` ⇒ 先用自动发现的
-      // "id → 地址"映射翻译一次。映射不存在（纯静态表）⇒ 原样交给 `selectUpstream`，
-      // 于是 R9 的行为逐字不变（静态表里直接写实例 id 的老用法也继续成立）。
+      // owner 是**控制面 id**（`chat.active.controlPlaneId`），而上游表是 `host:port` ⇒ 先用自动
+      // 发现的 "id → 地址" 映射翻译一次。映射不存在（纯静态表 / 控制面刚下线）⇒ 原样交给
+      // `selectUpstream`，于是它按"不在候选表里"退回轮询（不猜地址）。
       const named = instanceTarget === undefined ? undefined : (snapshot?.targets[instanceTarget] ?? instanceTarget)
       const namedTarget = named !== undefined && routable.includes(named) ? named : undefined
-      const ownerTarget = owner === undefined ? undefined : (snapshot?.targets[owner] ?? owner)
+      const ownerTarget =
+        owner === undefined
+          ? undefined
+          : (snapshot?.targets[owner] ?? (await lookupControlPlaneSafely(deps.lookupControlPlaneTarget, owner, log)) ?? owner)
       // 冷却把候选表缩小；全都在冷却 ⇒ 退回完整表（宁可试一个也不 503）
       const usable = available.length > 0 ? available : routable
-      // ★ 运维摘流（2026-10-21）：只从**新 owner 的候选**里剔除，不改 `usable` ——
-      //   ① 粘性请求（owner 命中）仍然照常转发给被摘的那台：它的容器/工作区本来就在本机，
+      // ★ 运维摘流（P1-25e-3）：只从**新 owner 的候选**里剔除，不改 `usable` ——
+      //   ① 粘性请求（owner 命中）仍然照常转发给被摘的那台：持有该流的 SSE 通道就在它进程里，
       //      把已钉在上面的人踢走 = "一点摘流，用户当场掉线"，那不是摘流该有的语义；
       //      而且这条请求必须**复用同一个** `usable`，否则 `ownerTarget` 会被 `selectUpstream`
       //      判成"不在候选里" ⇒ 静默退回轮询 ⇒ 直接改写用户已有会话的落点。
@@ -437,14 +481,35 @@ function coolingTargets(cooldown: Map<string, number>, now: number): string[] {
   return [...cooldown.entries()].filter(([, until]) => until > now).map(([target]) => target)
 }
 
-/** 查目录；失败只 warn 并返回 `undefined`（⇒ 轮询）。目录不可用不该让整个网关瘫掉 */
-async function resolveOwnerSafely(
-  resolveOwner: RouterDeps['resolveOwner'],
+/** 兜底查控制面地址；失败只 warn 并返回 `undefined`（⇒ 退回原口径，不阻断请求） */
+async function lookupControlPlaneSafely(
+  lookup: RouterDeps['lookupControlPlaneTarget'],
+  controlPlaneId: string,
+  log: (event: Record<string, unknown>) => void,
+): Promise<string | undefined> {
+  if (lookup === undefined) return undefined
+  try {
+    return await lookup(controlPlaneId)
+  } catch (error) {
+    log({
+      scope: 'router',
+      level: 'warn',
+      event: 'control-plane-lookup-failed',
+      controlPlaneId,
+      err: error instanceof Error ? error.message : String(error),
+    })
+    return undefined
+  }
+}
+
+/** 查 `chat.active`；失败只 warn 并返回 `undefined`（⇒ 轮询）。目录不可用不该让整个网关瘫掉 */
+async function resolveControlPlaneSafely(
+  resolveControlPlane: RouterDeps['resolveControlPlane'],
   conversationId: string,
   log: (event: Record<string, unknown>) => void,
 ): Promise<string | undefined> {
   try {
-    return await resolveOwner(conversationId)
+    return await resolveControlPlane(conversationId)
   } catch (error) {
     log({ scope: 'router', level: 'warn', err: error instanceof Error ? error.message : String(error), conversationId })
     return undefined

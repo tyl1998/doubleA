@@ -60,8 +60,8 @@ import { appMsg,
   getConversationInstanceResultSchema,
   setConversationInstanceBodySchema,
   setConversationRuntimeBodySchema,
-  SANDBOX_INSTANCE_KEY_PREFIX,
-  parseInstanceRegistrationWithPort,
+  SANDBOX_RUNTIME_NOT_READY,
+  isSandboxHostRegistrationCurrent,
   steerCancelBodySchema,
   steerConversationBodySchema,
   agentIdParamsSchema,
@@ -103,10 +103,9 @@ import {
 } from '../orchestrator/sse.js'
 import { AppError } from '@doubulea/shared'
 import { requireAuthContext } from '../plugins/session.js'
-import { readInstanceRegistrations } from '../router/discovery.js'
-import { ensureRedisConnected } from '../infra/redis.js'
-import { ensureWorkspaceOwner, pinSandboxOwner, readSandboxOwner } from '../sandbox/owner.js'
-import { getLogger } from '../infra/logger.js'
+import { pinSandboxOwner, readSandboxOwner } from '../sandbox/owner.js'
+import { sandboxRuntimeReadiness } from '../sandbox/manager.js'
+import { listHostTargetsSafe } from '../sandbox/hostClient.js'
 import {
   assertConversationOwner,
   assertConversationRegenerable,
@@ -138,7 +137,7 @@ import {
 import { promoteConversationSkillOverride } from '../services/skillFork.service.js'
 import { createProposalDraftFromOverride } from '../services/skillProposal.service.js'
 
-/** 在线实例的能力快照（读 `sandbox:instance:*`，与网关自动发现同一份判据） */
+/** 在线控制面的能力快照（P1-25e-3 起读 `cp:instance:*`，与网关自动发现同一份判据） */
 interface OnlineInstance {
   instanceId: string
   advertiseAddr: string
@@ -153,33 +152,29 @@ interface OnlineInstance {
 }
 
 async function readOnlineInstances(): Promise<OnlineInstance[]> {
-  const redis = await ensureRedisConnected()
-  const { keys, values } = await readInstanceRegistrations(redis)
-  const items: OnlineInstance[] = []
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index]
-    if (key === undefined) continue
-    const prefix = `${SANDBOX_INSTANCE_KEY_PREFIX}:`
-    if (!key.startsWith(prefix)) continue
-    const registration = parseInstanceRegistrationWithPort(values[index] ?? null, config.port, key.slice(prefix.length))
-    if (registration === undefined) continue
-    items.push({
-      instanceId: registration.instanceId,
-      advertiseAddr: registration.advertiseAddr,
-      runtimes: registration.runtimes,
-      canBuild: registration.canBuild,
-      ready: registration.ready,
-      load:
-        registration.load === undefined
-          ? undefined
-          : {
-              slotsUsed: registration.load.slotsUsed,
-              slotsTotal: registration.load.slotsTotal,
-              queueDepth: registration.load.queueDepth,
-            },
-    })
-  }
-  return items
+  // v2 的"实例"= `sandbox:host`（值里的 runtimes 是**已安装**的变体集合）。
+  // `canBuild` 由 builder 决定（阶段 c），控制面先按 false（不在前端伪造"能构建"）。
+  const now = Date.now()
+  const hosts = await listHostTargetsSafe()
+  return hosts.flatMap((host) => {
+    const registration = host.registration
+    if (registration === undefined) return []
+    const current = isSandboxHostRegistrationCurrent(registration, now, config.sandbox.instanceHeartbeatSec)
+    return [
+      {
+        instanceId: host.hostId,
+        advertiseAddr: host.hostApiUrl,
+        runtimes: Object.keys(registration.runtimes),
+        canBuild: false,
+        ready: current ? registration.ready : false,
+        load: {
+          slotsUsed: registration.capacity.slotsUsed,
+          slotsTotal: registration.capacity.slotsTotal,
+          queueDepth: registration.capacity.queueDepth,
+        },
+      },
+    ]
+  })
 }
 
 /**
@@ -909,14 +904,8 @@ export function registerConversationRoutes(app: FastifyInstance): void {
     },
     async (request) => {
       const codeMode = await setConversationCodeMode(request.params.id, viewerOf(request), request.body.enabled)
-      // ★ P1-9 · R9 / §十六 B：开启 Code 模式 = "首次 code 触达" ⇒ **提前钉机**（寿命跟随工作区）。
-      //   于是紧接着的 `/workspace*`（粘性）会命中本实例，人与 agent 编辑的是同一台机器上的字节。
-      //   尽力而为：钉机失败只 warn（单实例下无影响；多实例下由首次 `/workspace` 触达再补钉）。
-      if (codeMode) {
-        await ensureWorkspaceOwner(request.params.id).catch((error: unknown) => {
-          getLogger().warn({ err: error, conversationId: request.params.id }, '开启 Code 模式时钉机失败（已忽略）')
-        })
-      }
+      // v2 的工作区钉机值是 hostId —— 由首次 `/workspace` 触达（`ensureWorkspace`）钉到具体 host；
+      // 这里不再写控制面 id（那会让读 / 删找不到 host）。
       return ok({ id: request.params.id, codeMode })
     },
   )
@@ -926,6 +915,9 @@ export function registerConversationRoutes(app: FastifyInstance): void {
    *
    * 运行时是一个**持久列**（`conversations.runtime`）：派活建容器时按它选运行时镜像
    * （后端从本机镜像**探测**得到，见 `sandbox/runtimeImages.ts` 与 `GET /api/sandbox/runtimes`）。
+   * ★ P1-25c-3：**落库前先判就绪** —— 该变体没有可用 digest / 镜像 ⇒ `409` +
+   *   `data.code=RUNTIME_NOT_READY`，**不把未构建的运行时写进会话**（否则错误会推迟到首轮 `/chat`，
+   *   且旧代码会静默回退 `SANDBOX_IMAGE`）。前端（c-4）应先走 `POST /runtimes/build`。
    * ⚠️ 本端点**不主动回收容器** —— 下次派活时 `ensureSandbox` 按 `doubulea.runtime` 标签比对，
    * 不一致就回收重建（改运行时不必停机，也不会有一个"半新半旧"的容器）。
    */
@@ -936,7 +928,14 @@ export function registerConversationRoutes(app: FastifyInstance): void {
       schema: { params: conversationIdParamsSchema, body: setConversationRuntimeBodySchema },
     },
     async (request) => {
-      const runtime = await setConversationRuntime(request.params.id, viewerOf(request), request.body.runtime)
+      const viewer = viewerOf(request)
+      // 归属先于就绪判据：不是我的会话仍回 404，不因为"运行时未就绪"暴露它的存在。
+      await assertConversationOwner(request.params.id, viewer)
+      const readiness = await sandboxRuntimeReadiness(request.body.runtime)
+      if (!readiness.ok) {
+        throw AppError.conflict(appMsg('app.m357', { p0: readiness.variant }), { code: SANDBOX_RUNTIME_NOT_READY })
+      }
+      const runtime = await setConversationRuntime(request.params.id, viewer, request.body.runtime)
       return ok({ id: request.params.id, runtime })
     },
   )

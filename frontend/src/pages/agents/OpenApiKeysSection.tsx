@@ -199,7 +199,7 @@ export function OpenApiKeysSection({ initialAgentId }: OpenApiKeysSectionProps) 
           size="small"
           loading={listQuery.isPending}
           dataSource={items}
-          pagination={false}
+          pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
           locale={{ emptyText: t('openApi.emptyTable') }}
           columns={[
             {

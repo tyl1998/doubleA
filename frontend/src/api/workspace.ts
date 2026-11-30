@@ -146,6 +146,12 @@ export function useWorkspaceTree(
     queryKey: workspaceTreeQueryKey(conversationId ?? ''),
     queryFn: () => fetchWorkspaceTree(conversationId ?? ''),
     enabled: enabled && conversationId !== undefined,
+    /*
+     * 文件树**不自动重试**：失败最多的形态是"控制面没有可用 host"（502 app.m358），
+     * 重试 2 次只会让资源管理器多转 ~3s 再显示同样的结论。面板给了显式「重试」按钮，
+     * 由用户在 host 就绪后自己触发。
+     */
+    retry: false,
   })
 }
 

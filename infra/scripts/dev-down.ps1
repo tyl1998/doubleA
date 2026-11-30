@@ -1,6 +1,9 @@
 # =====================================================================
 # dev-down.ps1 - stop dev dependencies
 #
+# NOTE: dependencies only. sandbox-host / sandbox-builder / backend are the
+# app layer; use dev-stop.ps1 to stop those.
+#
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File infra/scripts/dev-down.ps1
 #   powershell -ExecutionPolicy Bypass -File infra/scripts/dev-down.ps1 -RemoveImages

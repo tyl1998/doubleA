@@ -74,7 +74,7 @@ export const HEALTH_TARGET_KEY: Readonly<Record<HealthTarget, MessageKey>> = {
  * 读一次服务信息（非 hook；给"这条响应由哪台后端发出"这类一次性判断用）。
  *
  * 与 {@link useHealth} 的区别只有缓存口径：这里不节流、不重试，调用方自己决定缓存多久
- * （管理页把它钉成 `staleTime: Infinity`，见 `SandboxInstancesPage` 文件头 ★）。
+ * （管理页把它钉成 `staleTime: Infinity`，见 `SandboxHostsPage` 文件头 ★）。
  */
 export function fetchHealth(signal?: AbortSignal): Promise<HealthSummary> {
   return request<HealthSummary>('/health', signal === undefined ? {} : { signal })

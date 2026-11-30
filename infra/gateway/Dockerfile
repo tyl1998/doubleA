@@ -26,11 +26,29 @@ ARG NODE_IMAGE=node:22-bookworm-slim
 FROM ${NODE_IMAGE} AS build
 ARG PNPM_VERSION=12.4.2
 WORKDIR /app
+# ★ P1-25e 验收：镜像构建不带仓库的 `.npmrc`（只拷清单）⇒ pnpm 会直连 npm 官方源。本机容器到
+#   registry.npmjs.org 只有几十 KB/s（P0-3-1：apt 明文 HTTP 正常、只有 npmjs 被拦），装依赖要挂十几分钟。
+#   ⇒ registry 做成构建参数（默认官方源；本机/内网构建传 `--build-arg NPM_REGISTRY=...`）。
+#   ⚠️ **必须写成用户级 npmrc**：npm / pnpm / corepack 三者都读它（把 fetch 超时压短：源不通 1~3 分钟失败，不静默挂）。
+#   ⚠️ **必须在 `corepack prepare` 之前**：`corepack prepare` 下载 pnpm 本体时读的就是这份 npmrc；
+#      写在它之后的话，冷缓存构建（corepack 层没命中）仍会去 registry.npmjs.org（2026-11-27 修正）。
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV NPM_CONFIG_USERCONFIG=/root/.npmrc
+# 用转义换行写三行：`printf` 不会把参数里的 `\n` 解释成换行（shell 引号里是字面量）
+RUN printf 'registry=%s\nfetch-timeout=90000\nfetch-retries=2\n' "$NPM_REGISTRY" >/root/.npmrc \
+ && test "$(npm config get registry)" = "$NPM_REGISTRY"
 RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY shared/package.json shared/package.json
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
+# ★ P1-25b-2 起 workspace 里还有 `sandbox-host`（执行面，独立镜像）。它的清单**必须**拷进来，
+#   否则 `--frozen-lockfile` 会因为 lockfile 里出现了 workspace 里没有的包而报
+#   `ERR_PNPM_OUTDATED_LOCKFILE`（清单缺一份 ≠ 依赖变了）。本镜像只装它的依赖、不构建它。
+COPY sandbox-host/package.json sandbox-host/package.json
+# ★ P1-25c-1：workspace 再增 `sandbox-builder`（构建面，独立镜像）。同一条纪律：清单必须拷进来，
+#   否则 `--frozen-lockfile` 报 `ERR_PNPM_OUTDATED_LOCKFILE`。本镜像只装依赖、不构建它。
+COPY sandbox-builder/package.json sandbox-builder/package.json
 # `--ignore-scripts`：构建期不需要 prisma generate（router 代码不碰 Prisma）
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY tsconfig.base.json ./
@@ -67,6 +85,7 @@ RUN groupadd --gid 10001 doubulea \
 #   light-my-request / thread-stream 的**嵌套**依赖，症状是运行期 `Cannot find module 'ret'`。
 #   ⚠️ 升级 fastify / ioredis / zod 后重跑 `node infra/scripts/gateway-deps.mjs`，把输出替换到本段。
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/@fastify/ajv-compiler ./node_modules/@fastify/ajv-compiler
+COPY --from=build --chown=doubulea:doubulea /app/node_modules/@fastify/ajv-compiler/node_modules/fast-uri ./node_modules/@fastify/ajv-compiler/node_modules/fast-uri
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/@fastify/error ./node_modules/@fastify/error
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/@fastify/fast-json-stringify-compiler ./node_modules/@fastify/fast-json-stringify-compiler
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/@fastify/forwarded ./node_modules/@fastify/forwarded
@@ -77,7 +96,6 @@ COPY --from=build --chown=doubulea:doubulea /app/node_modules/@pinojs/redact ./n
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/abstract-logging ./node_modules/abstract-logging
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/ajv ./node_modules/ajv
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/ajv-formats ./node_modules/ajv-formats
-COPY --from=build --chown=doubulea:doubulea /app/node_modules/ajv/node_modules/fast-uri ./node_modules/ajv/node_modules/fast-uri
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/ajv/node_modules/json-schema-traverse ./node_modules/ajv/node_modules/json-schema-traverse
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/atomic-sleep ./node_modules/atomic-sleep
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/avvio ./node_modules/avvio
@@ -88,6 +106,7 @@ COPY --from=build --chown=doubulea:doubulea /app/node_modules/dequal ./node_modu
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-decode-uri-component ./node_modules/fast-decode-uri-component
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-deep-equal ./node_modules/fast-deep-equal
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-json-stringify ./node_modules/fast-json-stringify
+COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-json-stringify/node_modules/fast-uri ./node_modules/fast-json-stringify/node_modules/fast-uri
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-querystring ./node_modules/fast-querystring
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fast-uri ./node_modules/fast-uri
 COPY --from=build --chown=doubulea:doubulea /app/node_modules/fastify ./node_modules/fastify

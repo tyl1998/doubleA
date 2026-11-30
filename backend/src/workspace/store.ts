@@ -24,13 +24,18 @@ import type { Dirent } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
+import { WORKSPACE_TMP_PREFIX } from '@doubulea/shared'
+
 import { getLogger } from '../infra/logger.js'
 import { SANDBOX_AGENT_UID } from '../sandbox/spec.js'
 import { looksBinaryWorkspaceContent } from './quotaModel.js'
 import { isWorkspaceDependencyDirName } from './dependencyModel.js'
 
-/** 原子写的临时文件名前缀（列举时排除；见文件头） */
-export const WORKSPACE_TMP_PREFIX = '.workspace-tmp-'
+/**
+ * 原子写的临时文件名前缀（列举时排除；见文件头）。
+ * 判据本体在 `shared/src/workspace.ts`（P1-25d-1 起 host 的同名枚举也用这一份），这里转出口。
+ */
+export { WORKSPACE_TMP_PREFIX }
 
 /** 工作区目录的权限（rwxr-xr-x；容器内 agent 需要能读写） */
 const WORKSPACE_DIR_MODE = 0o755

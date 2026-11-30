@@ -26,6 +26,12 @@ backend/generated/
 # ⚠️ 若哪天 tsc 真把产物写进这个目录，说明 `rootDir`/`outDir` 配错了，**别用 gitignore 掩盖**。
 !backend/src/types/**/*.d.ts
 
+# ===== 发布流水线产物与签名密钥（P1-25a-2）=====
+# `release-dist/` = `release:build` 产出的三件套（release.json / release.json.sig / bundle.sha256），
+# `release/keys/` = `release:keygen` 生成的密钥对（**私钥绝不提交**；公钥随部署包分发，也不进仓库）。
+release-dist/
+release/keys/
+
 # ===== 环境变量与密钥（绝不提交）=====
 .env
 .env.local
@@ -43,6 +49,8 @@ backend/generated/
 logs/
 .pids/
 .dev-logs/
+# dev-run.sh --host / --builder 的 state / workspace 根（不入库）
+.dev-data/
 
 # ===== 测试与覆盖率 =====
 coverage/

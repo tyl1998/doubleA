@@ -15,8 +15,26 @@
  * | 诊断 / 纯函数核对 | `resolveWorkspacePath` / `assertRealPathInside` / `scanWorkspaceFiles` / `sha256` / 各常量 |
  */
 
+// 冷备 flush（d-2：轮末 / 停容器 / drain / 退出共用一条入口）
+export { flushHostWorkspaceBackups, flushWorkspaceBackupsForConversation } from './hostFlush.js'
+
+// 字节面抽象（P1-25d-3）：local / host 分派、当前 host 解析、原始字节 / 历史字节
+  export {
+  openWorkspacePlane,
+  planeListFiles,
+  planeReadBytes,
+  planeReadHistory,
+  planeRelativeOf,
+  planeStat,
+  planeZip,
+  resolveWorkspaceHost,
+  workspaceDataPlaneMode,
+  type WorkspaceBytePlane,
+} from './dataPlane.js'
+
 // 服务：懒创建 + 文件树 + 读 / 写（CAS）/ 建 / 删 / 移
 export {
+  applyHostWorkspaceChange,
   assertWorkspaceOwner,
   createWorkspaceFile,
   deleteWorkspaceDirectory,

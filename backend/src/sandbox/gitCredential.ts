@@ -49,15 +49,21 @@ export function gitCredentialAad(userId: string, kind: GitCredentialKind, label:
 // ───────────────────────── 容器侧 helper（跨边界契约）─────────────────────────
 
 /**
- * 容器内 **git credential helper** 的绝对路径（toolkit 镜像预烘焙，`#!/usr/bin/env node`）。
+ * 容器内 **git credential helper** 的绝对路径（`#!/usr/bin/env node`）。
  *
- * ⚠️ **跨边界契约**：容器脚本 `infra/sandbox/toolkit/git-credential-doubulea.mjs` 是这个路径的实体；
- *    改路径就要同步改镜像（并 +1 `TOOLKIT_LAYER_VERSION`）。与 `SANDBOX_TOKEN_ENV` 同族。
+ * ⚠️ **跨边界契约**（P1-25b-1 起路径改为 toolbox 制品）：
+ *   · v2：helper 随 `toolbox` 制品走，host 物化到 `{toolboxRoot}/{digest}` 后只读挂到
+ *     `/opt/toolbox`，入口在 `/opt/toolbox/bin/*`（设计稿 §5.3「git 的 credential.helper /
+ *     GIT_SSH_COMMAND / ProxyCommand 全部指向 /opt/toolbox/bin/…」）；
+ *   · v1（阶段 e 之前仍在跑）：toolkit 镜像在 `/opt/sandbox-git/*` 有**同一份**脚本的旧副本，
+ *     并在 `/opt/toolbox/bin` 建同一入口（`infra/sandbox/toolbox/Dockerfile`，P1-25b-1 同批），
+ *     所以这里**只认 toolbox 路径**，两种执行面用的是同一个 env。
+ *   改路径要同步改两个 Dockerfile 与容器内 helper 的 `SSH_PROXY_HELPER_PATH`。
  */
-export const GIT_CREDENTIAL_HELPER_PATH = '/opt/sandbox-git/git-credential-doubulea.mjs'
+export const GIT_CREDENTIAL_HELPER_PATH = '/opt/toolbox/bin/git-credential-doubulea.mjs'
 
 /** 容器内 **SSH 包装器** 的绝对路径（`GIT_SSH_COMMAND` 指向它；按需取私钥到 `/tmp` 再 exec ssh） */
-export const GIT_SSH_HELPER_PATH = '/opt/sandbox-git/git-ssh-doubulea.mjs'
+export const GIT_SSH_HELPER_PATH = '/opt/toolbox/bin/git-ssh-doubulea.mjs'
 
 /**
  * git 凭据 helper 的**容器环境变量**（**纯函数**；⚠️ 不含任何秘密）。

@@ -3,42 +3,62 @@
 # up.sh —— 一键起全部服务（Linux / macOS），**纯 docker run，不用 compose**
 #
 #   bash scripts/up.sh                # 起全部（按 MODE）
+#   bash scripts/up.sh --role sandbox-host          # 只起一个 v2 角色（可重复）
+#   bash scripts/up.sh --role backend --role gateway
 #   bash scripts/up.sh --no-build     # IMAGE_SOURCE=build 时跳过构建
 #   bash scripts/up.sh --reset-db     # ⚠️ 删库重建（数据全丢）
-#   bash scripts/up.sh --force        # 已在跑也重建容器（改了镜像 tag 后用）
+#   bash scripts/up.sh --force        # 已在跑也重建容器（改了镜像 tag / digest 后用）
+#
+#   bash scripts/up.sh --env my.env   # 指定配置文件（等价 DEPLOY_ENV_FILE；默认 deploy.env）
+#   bash scripts/up.sh --node-env .env.node [--shared .env.shared]
+#                                     # 兼容已删除的 node-up.sh：**合成**"共享值打底 + 本机值覆盖"
 #
 # 幂等：已在跑的容器不会被重建；迁移/种子本身幂等，可重复执行。
 #
 # MODE=all  : ①依赖服务 ②建表+种子 ③后端 ④egress ⑤relay ⑥网关 ⑦前端
 # MODE=node : ③后端 ④egress ⑤relay          （依赖/建表/网关/前端都在 all 那台）
+# --role    : 只起 backend / gateway / frontend / sandbox-host / sandbox-builder
+#             （不碰基础服务 / 建表 / 种子；镜像按 release.json 的 digest）
 # =====================================================================
 
 set -uo pipefail
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/roles.sh"
 
 do_build=1; reset_db=0; force=0
-NODE_ENV_FILE=''; SHARED_ENV_FILE_ARG=''
+ROLE_TARGETS=()
+ENV_FILE_ARG=''; NODE_ENV_FILE=''; SHARED_ENV_FILE_ARG=''
 while [ $# -gt 0 ]; do
   case "$1" in
+    --role)     shift; ROLE_TARGETS+=("${1:-}") ;;
     --no-build) do_build=0 ;;
     --reset-db) reset_db=1 ;;
     --force)    force=1 ;;
-    # ★ 兼容旧入口（原 `infra/scripts/node-up.sh`，已删除；它做的"合成配置"搬到了这里）：
-    #   老机器上习惯 `--env .env.node --shared .env.node.shared` 两份文件，
-    #   这里直接接受，按"共享值打底、本机值覆盖"合成一份临时 deploy.env，
-    #   然后**设成 DEPLOY_ENV_FILE** 继续走同一套流程（不另维护一份实现）。
-    --env)      shift; NODE_ENV_FILE="${1:-}" ;;
+    # ★ `--env` 与 rollout.sh / migrate.sh 同义：**指定配置文件本身**（不合成）。
+    #   曾复用旧 node-up.sh 的"本机那份 env"语义，结果配置文件被当成共享值、合成时丢掉
+    #   签名密钥等大半字段（表现为 `sandbox-host 需要 SANDBOX_HOST_SIGNING_KEY`）。
+    --env)      shift; ENV_FILE_ARG="${1:-}" ;;
+    # ★ 兼容旧入口（原 `infra/scripts/node-up.sh`，已删除）：两份文件改用
+    #   `--node-env`（本机那份）+ `--shared`（共享那份），按"共享值打底、本机值覆盖"合成。
+    --node-env) shift; NODE_ENV_FILE="${1:-}" ;;
     --shared)   shift; SHARED_ENV_FILE_ARG="${1:-}" ;;
-    -h|--help)  sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)  sed -n '2,22p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "未知参数：$1（见 --help）" ;;
   esac
   shift
 done
 
-# 两份 env 输入 ⇒ 合成一份（只在本机没显式给 DEPLOY_ENV_FILE 时生效）
-if [ -n "$NODE_ENV_FILE" ] || [ -n "$SHARED_ENV_FILE_ARG" ]; then
-  [ -n "$NODE_ENV_FILE" ] || die '--shared 需要同时给 --env（本机那份）'
+# `--env` ⇒ 直接作为配置文件；`--node-env/--shared` ⇒ 合成一份临时配置（设成 DEPLOY_ENV_FILE）。
+if [ -n "$ENV_FILE_ARG" ] && { [ -n "$NODE_ENV_FILE" ] || [ -n "$SHARED_ENV_FILE_ARG" ]; }; then
+  die '--env 与 --node-env/--shared 不能同时用：前者指定配置文件，后者合成两份'
+fi
+if [ -n "$ENV_FILE_ARG" ]; then
+  [ -f "$ENV_FILE_ARG" ] || die "找不到 $ENV_FILE_ARG"
+  export DEPLOY_ENV_FILE="$ENV_FILE_ARG"
+elif [ -n "$NODE_ENV_FILE" ] || [ -n "$SHARED_ENV_FILE_ARG" ]; then
+  [ -n "$NODE_ENV_FILE" ] || die '--shared 需要同时给 --node-env（本机那份）'
   [ -f "$NODE_ENV_FILE" ] || die "找不到 $NODE_ENV_FILE"
   if [ -z "${DEPLOY_ENV_FILE:-}" ]; then
     DEPLOY_ENV_FILE="$(mktemp -t doubulea-up-XXXXXX.env)"
@@ -50,9 +70,37 @@ if [ -n "$NODE_ENV_FILE" ] || [ -n "$SHARED_ENV_FILE_ARG" ]; then
   fi
 fi
 
+# host / builder 角色需要 docker.sock 的组
+_pre_roles="${ROLE_TARGETS[*]:-$(env_get DEPLOY_ROLES '')}"
+case ",${_pre_roles// /,}," in
+  *",sandbox-host,"*|*",sandbox-builder,"*) export NEEDS_DOCKER_SOCKET=1 ;;
+esac
+case ",${_pre_roles// /,}," in
+  ',,'|*",backend,"*) ;;
+  *) export ROLE_ONLY=1 ;;
+esac
+
 prepare
 require_cmd docker '安装 Docker（macOS 可用 OrbStack / Docker Desktop）'
 docker info >/dev/null 2>&1 || die 'Docker daemon 不通'
+
+# ── 五角色模式（P1-25e-1）───────────────────────────────────────────────
+# `--role`（可重复）或 deploy.env 的 DEPLOY_ROLES 非空 ⇒ **只起点名的角色**，不碰基础服务 / 迁移 / 种子。
+# 每个角色的镜像按 release.json 的 `{repo}@{digest}`（无 manifest 时平台三角色退回 IMAGE_TAG）。
+if [ "${#ROLE_TARGETS[@]}" -eq 0 ] && [ -n "${DEPLOY_ROLES:-}" ]; then
+  IFS=',' read -r -a ROLE_TARGETS <<<"$DEPLOY_ROLES"
+fi
+if [ "${#ROLE_TARGETS[@]}" -gt 0 ]; then
+  step "五角色模式：${ROLE_TARGETS[*]}"
+  [ "$force" -eq 1 ] && export FORCE_ROLE=1
+  for role in "${ROLE_TARGETS[@]}"; do
+    role="${role//[[:space:]]/}"
+    [ -n "$role" ] || continue
+    role_up "$role"
+  done
+  printf '\n  角色已就绪。滚动升级：bash scripts/rollout.sh --role <role> --manifest release.json\n\n'
+  exit 0
+fi
 
 # 起容器：已在跑就跳过（除非 --force）
 up_if_needed() {
@@ -67,6 +115,18 @@ up_if_needed() {
 }
 
 # ── 镜像 ──────────────────────────────────────────────────────────────
+# P1-25e-1：有 release.json 时**五角色统一按 digest 引用**（不再看 IMAGE_TAG）；没有则沿用 tag。
+if release_available; then
+  for role in backend gateway frontend; do
+    ref="$(release_platform_ref "$role" 2>/dev/null)" || die "release.json 缺 ${role} 的 platform.* + build.repos.*（$(release_file_path)）"
+    case "$role" in
+      backend) IMG_BACKEND="$ref" ;;
+      gateway) IMG_GATEWAY="$ref" ;;
+      frontend) IMG_FRONTEND="$ref" ;;
+    esac
+  done
+  info "release.json：backend=${IMG_BACKEND##*/} gateway=${IMG_GATEWAY##*/} frontend=${IMG_FRONTEND##*/}（digest 引用）"
+fi
 step '镜像'
 if [ "$IMAGE_SOURCE" = 'build' ] && [ "$do_build" -eq 0 ]; then
   info '--no-build：跳过构建'
@@ -154,75 +214,10 @@ if [ "$MODE" = 'all' ] || [ "$MANAGE_INFRA" = '1' ]; then
 fi
 
 # ── ③ 后端 ────────────────────────────────────────────────────────────
+# 参数由 roles.sh 的 role_backend_args 生成（up / rollout 共用一份，见文件头）。
 step '后端'
-BACKEND_ARGS=(
-  run -d --name "$C_BACKEND" --restart unless-stopped
-  --network host
-  # 工作区：Code 模式 / 产物都要它，两种档位都挂
-  -v "${WORKSPACE_ROOT}:${WORKSPACE_ROOT}"
-  # 业务配置
-  -e NODE_ENV=production -e LOG_PRETTY=false -e TZ="$TZ"
-  -e DATABASE_URL="$DATABASE_URL" -e REDIS_URL="$REDIS_URL"
-  -e S3_ENDPOINT="$S3_ENDPOINT" -e S3_KEY="$S3_KEY" -e S3_SECRET="$S3_SECRET" -e S3_BUCKET="$POSTGRES_DB"
-  -e CREDENTIAL_MASTER_KEY="$CREDENTIAL_MASTER_KEY"
-  -e SESSION_TTL_HOURS="${SESSION_TTL_HOURS:-12}"
-  # ★ 会话 Cookie 的 Secure 位：**必须能透传**（未配 TLS 的 HTTP 直连内置默认 true ⇒ 浏览器
-  #   丢弃 Cookie，症状是"登录成功却立刻未登录"）。留空 = 跟随 NODE_ENV（生产 true），
-  #   与"不传"等价（后端 optionalBoolVar 把空串当未设置，见 backend/src/config.ts）。
-  -e SESSION_COOKIE_SECURE="${SESSION_COOKIE_SECURE:-}"
-  # ★ CORS 白名单：同源反代（前端 nginx /api → 网关）时可不设；设了可消掉生产的 WARN。
-  -e CORS_ORIGINS="${CORS_ORIGINS:-}"
-  -e CHATBOT_CONCURRENCY="${CHATBOT_CONCURRENCY:-50}" -e SANDBOX_CONCURRENCY="${SANDBOX_CONCURRENCY:-10}"
-  -e SANDBOX_CALLBACK_PORT="${SANDBOX_CALLBACK_PORT:-13001}"
-  # 实例身份（网关靠它发现本机）
-  -e SANDBOX_INSTANCE_ID="$INSTANCE_ID"
-  -e SANDBOX_INSTANCE_ADVERTISE_ADDR="$ADVERTISE_ADDR"
-  -e BACKEND_PORT="$BACKEND_PORT" -e WORKSPACE_ROOT="$WORKSPACE_ROOT"
-  -e DOUBULEA_SANDBOX_ROLE=backend -e DOUBULEA_NODE_ROLE="$NODE_ROLE"
-  -e DOUBULEA_CONTAINER_NAME="$C_BACKEND"
-  # 沙箱
-  -e SANDBOX_IDLE_TTL_MIN="${SANDBOX_IDLE_TTL_MIN:-30}"
-  -e SANDBOX_IMAGE="${SANDBOX_IMAGE:-doubulea/sandbox-toolkit:8}"
-  -e SANDBOX_IMAGE_BASE="${SANDBOX_IMAGE_BASE:-doubulea/sandbox-base:6}"
-  -e SANDBOX_EGRESS_PROXY_URL=http://doubulea-egress:3128
-  -e SANDBOX_EGRESS_ALLOW_HOSTS='*'
-  -e SANDBOX_LISTEN_HOST=0.0.0.0
-  -e SANDBOX_BACKEND_URL=http://doubulea-sandbox-relay:13001
-  -e SANDBOX_RUNTIME_BUILD_CONTEXT=/app/infra/sandbox/runtime
-  -e SANDBOX_DOCKER_BIN=/opt/doubulea-docker-bin/docker
-  -e DOCKER_HOST=unix:///var/run/docker.sock
-  -e PATH=/opt/doubulea-docker-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-  -e EGRESS_IMAGE=node:22-bookworm-slim -e RELAY_IMAGE=node:22-bookworm-slim -e DOCKER_CLI_IMAGE=docker:27-cli
-  -e NODE_OPS_SECRET="${NODE_OPS_SECRET:-}"
-  # 构建期换源（可选）：沙箱自举调 `sandbox-build.mjs` 时按这几个变量决定 npm / apt / node / rust 源。
-  # ⚠️ 内网机器直连官方源通常不通（toolkit 会卡在 `npm install -g pi` 或 apt 上），
-  #    而**空值**会让脚本回落到官方源 —— 所以这里原样透传空串，由容器侧自己决定。
-  #    构建脚本按这几个变量决定源（漏一个就是"某台构建特别慢"）。
-  -e SANDBOX_NPM_REGISTRY="${SANDBOX_NPM_REGISTRY:-}"
-  -e SANDBOX_APT_MIRROR="${SANDBOX_APT_MIRROR:-}"
-  -e SANDBOX_APT_MIN_BPS="${SANDBOX_APT_MIN_BPS:-}"
-  -e SANDBOX_NODE_DIST_MIRROR="${SANDBOX_NODE_DIST_MIRROR:-}"
-  -e SANDBOX_RUST_DIST_MIRROR="${SANDBOX_RUST_DIST_MIRROR:-}"
-  --health-cmd "node -e \"fetch('http://127.0.0.1:${BACKEND_PORT}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
-  --health-interval 15s --health-timeout 5s --health-retries 10 --health-start-period 40s
-)
-# 沙箱专属挂载与补组：**只有 taskAgent 档位需要**（chatbot 不建容器 ⇒ 不挂 socket / 侧车卷，
-# 也就不需要 socket 的组）。见 `backend/src/sandbox/roleOverride.ts` 的档位判据。
-if [ "$NODE_ROLE" = 'taskAgent' ]; then
-  BACKEND_ARGS+=(
-    # ★ 驱动宿主 daemon 起沙箱（DooD）
-    -v /var/run/docker.sock:/var/run/docker.sock
-    # ★ 内置脚本的中转卷 / egress 策略卷 / 按需构建用的 docker CLI
-    -v doubulea-node-infra:/opt/node-infra
-    -v doubulea-egress-policy:/opt/egress-policy
-    -v doubulea-docker-bin:/opt/doubulea-docker-bin:ro
-    -v doubulea-docker-buildx:/usr/local/libexec/docker/cli-plugins:ro
-    # ★ socket 组：镜像内以 uid 10001 运行，宿主 socket 通常是 root:docker 660
-    --group-add "$DOCKER_SOCKET_GID"
-  )
-fi
-BACKEND_ARGS+=( "$IMG_BACKEND" )
-up_if_needed "$C_BACKEND" "${BACKEND_ARGS[@]}"
+role_docker_args backend "$IMG_BACKEND"
+up_if_needed "$C_BACKEND" "${ROLE_ARGS[@]}"
 wait_up "$C_BACKEND" 180
 ok "后端 http://127.0.0.1:${BACKEND_PORT}/health"
 
@@ -231,12 +226,44 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
   step '沙箱依赖（侧车 / egress / relay）'
   for vol in doubulea-docker-bin doubulea-docker-buildx doubulea-node-infra doubulea-egress-policy; do
     docker volume create "$vol" >/dev/null
-    # 卷默认 root:root 755，容器内是 uid 10001 ⇒ 放权（只装脚本/二进制，不敏感）
-    docker run --rm --entrypoint sh -v "${vol}:/vol" "$IMG_BACKEND" -c 'chmod 0777 /vol' >/dev/null 2>&1 || true
+    # 卷默认 root:root 755 ⇒ 放权（只装脚本/二进制，不敏感）。
+    # ⚠️ 必须 `--user 0`：后端镜像以 uid 10001 跑 ⇒ 非 root 改不了属主/权限。
+    #    docker-cli 制品也是非 root（C16），卷不放权它连 `/opt/bin` 都写不进去。
+    docker run --rm --user 0 --entrypoint sh -v "${vol}:/vol" "$IMG_BACKEND" -c 'chmod 0777 /vol' >/dev/null 2>&1 || true
   done
 
+  # ── P1-25b-8：有 release.json ⇒ 侧车按 repo@digest 起（不再用 node + 脚本挂载）──
+  EGRESS_REF=''; RELAY_REF=''; DOCKER_CLI_REF=''
+  if release_available; then
+    EGRESS_REF="$(release_sidecar_ref egress)" || die "release.json 缺 infra.egress / build.repos['infra.egress']"
+    RELAY_REF="$(release_sidecar_ref relay)" || die "release.json 缺 infra.relay / build.repos['infra.relay']"
+    DOCKER_CLI_REF="$(release_sidecar_ref dockerCli)" || die "release.json 缺 infra.dockerCli / build.repos['infra.dockerCli']"
+    info "release.json：egress=${EGRESS_REF}（host 管理，模板不创建）"
+    info "release.json：relay=${RELAY_REF}  docker-cli=${DOCKER_CLI_REF}"
+  else
+    info "没有 release.json —— 退回 v1 侧车（node + 脚本挂载；阶段 e 前可用）"
+  fi
+
   # docker CLI 侧车：后端自检按**容器名**认得它
-  if ! running "$C_DOCKER_CLI"; then
+  if [ -n "$DOCKER_CLI_REF" ]; then
+    if running "$C_DOCKER_CLI" && [ "$(container_image_ref "$C_DOCKER_CLI")" = "$DOCKER_CLI_REF" ] && [ "$force" -eq 0 ]; then
+      ok 'docker-cli 侧车已在运行（digest 一致）'
+    else
+      drop "$C_DOCKER_CLI"
+      ensure_image "$DOCKER_CLI_REF"
+      docker run -d --name "$C_DOCKER_CLI" --restart unless-stopped --network none \
+        -v doubulea-docker-bin:/opt/bin -v doubulea-docker-buildx:/opt/plugins \
+        --entrypoint /bin/sh "$DOCKER_CLI_REF" -lc '
+          mkdir -p /opt/bin /opt/plugins
+          cp /usr/local/bin/docker /opt/bin/docker && chmod 0755 /opt/bin/docker
+          if [ -f /usr/local/libexec/docker/cli-plugins/docker-buildx ]; then
+            cp /usr/local/libexec/docker/cli-plugins/docker-buildx /opt/plugins/docker-buildx && chmod 0755 /opt/plugins/docker-buildx
+          fi
+          exec sleep infinity' >/dev/null || die "侧车起不来（docker logs ${C_DOCKER_CLI}）"
+      wait_up "$C_DOCKER_CLI" 60
+      ok 'docker-cli 侧车已启动（按 release digest）'
+    fi
+  elif ! running "$C_DOCKER_CLI"; then
     drop "$C_DOCKER_CLI"
     docker run -d --name "$C_DOCKER_CLI" --restart unless-stopped --network none \
       -v doubulea-docker-bin:/opt/bin -v doubulea-docker-buildx:/opt/plugins \
@@ -260,7 +287,11 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
   [ "$(docker network inspect -f '{{.Name}}' doubulea-sandbox 2>/dev/null)" = 'doubulea-sandbox' ] \
     || die '找不到 doubulea-sandbox 网（后端没建出来？docker logs doubulea-backend）'
 
-  if ! running "$C_EGRESS"; then
+  if [ -n "$EGRESS_REF" ]; then
+    # b-8 边界：egress 由 **host** 按 digest 起停（两条腿 / 策略文件 / label 身份都在 host 侧），
+    # 部署模板只保证沙箱网存在，不在这里建同名容器（否则 host 与模板会互相删）。
+    ok "egress 归 host 管理（${EGRESS_REF}）"
+  elif ! running "$C_EGRESS"; then
     drop "$C_EGRESS"
     docker run -d --name "$C_EGRESS" --restart unless-stopped \
       --network doubulea-sandbox \
@@ -277,14 +308,34 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
   fi
 
   # relay：后端与 Docker 不同宿主时（macOS / Windows）需要；Linux 原生也拉起无害
-  if ! running "$C_RELAY"; then
+  if [ -n "$RELAY_REF" ]; then
+    if running "$C_RELAY" && [ "$(container_image_ref "$C_RELAY")" = "$RELAY_REF" ] && [ "$force" -eq 0 ]; then
+      ok 'sandbox-relay 已在运行（digest 一致）'
+      docker network connect doubulea-sandbox "$C_RELAY" >/dev/null 2>&1 || true
+    else
+      drop "$C_RELAY"
+      ensure_image "$RELAY_REF"
+      docker network connect bridge "$C_BACKEND" >/dev/null 2>&1 || true
+      docker network connect doubulea-sandbox "$C_BACKEND" >/dev/null 2>&1 || true
+      docker run -d --name "$C_RELAY" --restart unless-stopped \
+        --network bridge --add-host host.docker.internal:host-gateway \
+        -e RELAY_TARGET_HOST=host.docker.internal \
+        -e RELAY_TARGET_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
+        "$RELAY_REF" >/dev/null \
+        || die "relay 起不来（docker logs ${C_RELAY}）"
+      docker network connect doubulea-sandbox "$C_RELAY" >/dev/null 2>&1 || true
+      wait_up "$C_RELAY" 60
+      ok 'sandbox-relay 已启动（按 release digest）'
+    fi
+  elif ! running "$C_RELAY"; then
     drop "$C_RELAY"
     docker network connect bridge "$C_BACKEND" >/dev/null 2>&1 || true
     docker network connect doubulea-sandbox "$C_BACKEND" >/dev/null 2>&1 || true
     docker run -d --name "$C_RELAY" --restart unless-stopped \
       --network bridge --add-host host.docker.internal:host-gateway \
       -v "$DOCKER_DIR/sandbox-relay.mjs:/app/sandbox-relay.mjs:ro" \
-      -e RELAY_TARGET="host.docker.internal:${SANDBOX_CALLBACK_PORT:-13001}" \
+      -e RELAY_TARGET_HOST=host.docker.internal \
+      -e RELAY_TARGET_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
       --entrypoint node node:22-bookworm-slim /app/sandbox-relay.mjs >/dev/null \
       || die "relay 起不来（docker logs ${C_RELAY}）"
     docker network connect doubulea-sandbox "$C_RELAY" >/dev/null 2>&1 || true
@@ -295,37 +346,20 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
   fi
 else
   step '沙箱'
-  info "DOUBULEA_NODE_ROLE=$NODE_ROLE — 不跑沙箱，跳过侧车/egress/relay"
+  info "非沙箱宿主 — 跳过侧车/egress/relay"
 fi
 
 # ── 网关 + 前端（MODE=all）──────────────────────────────────────────────
 if [ "$MODE" = 'all' ]; then
   step '网关'
-  up_if_needed "$C_GATEWAY" run -d --name "$C_GATEWAY" --restart unless-stopped \
-    -e DOUBULEA_SANDBOX_ROLE=router -e NODE_ENV=production -e LOG_PRETTY=false -e TZ="$TZ" \
-    -e ROUTER_HOST=0.0.0.0 -e ROUTER_PORT="$GATEWAY_PORT" \
-    -e ROUTER_UPSTREAMS="$ADVERTISE_ADDR" \
-    -e ROUTER_DISCOVERY_SEC=10 -e ROUTER_LOAD_AWARE=true \
-    -e ROUTER_UPSTREAM_TIMEOUT_MS=30000 -e ROUTER_UPSTREAM_TIMEOUT_LONG_MS=900000 \
-    -e SANDBOX_INSTANCE_HEARTBEAT_SEC=30 -e SANDBOX_OWNER_KEY_PREFIX=sandbox:owner \
-    -e BACKEND_PORT="$BACKEND_PORT" -e REDIS_URL="$REDIS_URL" \
-    -p "${GATEWAY_PORT}:${GATEWAY_PORT}" \
-    --health-cmd "node -e \"fetch('http://127.0.0.1:${GATEWAY_PORT}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"" \
-    --health-interval 15s --health-timeout 5s --health-retries 10 --health-start-period 20s \
-    --add-host host.docker.internal:host-gateway \
-    --entrypoint node "$IMG_GATEWAY" /app/backend/dist/backend/src/router/main.js
+  role_docker_args gateway "$IMG_GATEWAY"
+  up_if_needed "$C_GATEWAY" "${ROLE_ARGS[@]}"
   wait_up "$C_GATEWAY" 120
   ok "网关 http://127.0.0.1:${GATEWAY_PORT}/health"
 
   step '前端'
-  up_if_needed "$C_FRONTEND" run -d --name "$C_FRONTEND" --restart unless-stopped \
-    -e ROUTER_UPSTREAM="http://host.docker.internal:${GATEWAY_PORT}" \
-    -e CLIENT_MAX_BODY_MB=100 \
-    --add-host host.docker.internal:host-gateway \
-    -p "${FRONTEND_PORT}:80" \
-    --health-cmd 'wget -qO- http://127.0.0.1/ >/dev/null || exit 1' \
-    --health-interval 15s --health-timeout 5s --health-retries 10 --health-start-period 5s \
-    "$IMG_FRONTEND"
+  role_docker_args frontend "$IMG_FRONTEND"
+  up_if_needed "$C_FRONTEND" "${ROLE_ARGS[@]}"
   wait_up "$C_FRONTEND" 90
 fi
 

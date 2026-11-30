@@ -64,8 +64,8 @@ doubuleA/
 ```bash
 pnpm install                      # 三包一次装齐
 cp infra/.env.example infra/.env  # 填 CREDENTIAL_MASTER_KEY / POSTGRES_PASSWORD / S3_SECRET
-pnpm dev                          # 依赖服务 → 建表/种子 → 后端(13000) → 前端(5174)
-pnpm dev:stop                     # 收掉后端 + 前端（--infra 连依赖一起停）
+pnpm dev                          # 依赖服务 → 建表/种子 → 后端(内网 13001) → 网关(13000) → 前端(5174) → sandbox-host(7300)
+pnpm dev:stop                     # 收掉后端 + 网关 + 前端 + host（--infra 连依赖一起停）
 ```
 
 - 需要 Node 22（`.nvmrc`），`corepack enable pnpm` 后 `pnpm` 直接可用。

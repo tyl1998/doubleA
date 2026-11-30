@@ -40,7 +40,7 @@ import { getLogger } from '../infra/logger.js'
 import { ensureRedisConnected } from '../infra/redis.js'
 
 /**
- * 当前生效的队列键 —— `` `${SANDBOX_QUEUE_KEY}:${SANDBOX_INSTANCE_ID}` ``（P1-14 §三 4）。
+ * 当前生效的队列键 —— `` `${SANDBOX_QUEUE_KEY}:${CONTROL_PLANE_ID}` ``（P1-14 §三 4；P1-25e-3 起用控制面 id）。
  *
  * ⚠️ **语义已从 P1-14 起变为"基名 + 自动加实例后缀"**：名额册（`registry.ts`）是**进程内**的，
  * 而排队队列在**共享 Redis** —— 多实例共用一个键时 `claimSandboxQueueHead` 会**串台**
@@ -49,7 +49,7 @@ import { ensureRedisConnected } from '../infra/redis.js'
  * 单实例下后缀恒为同一个值 ⇒ 行为不变。
  */
 export function sandboxQueueKey(): string {
-  return `${config.sandbox.queueKey}:${config.sandbox.instanceId}`
+  return `${config.sandbox.queueKey}:${config.sandbox.controlPlaneId}`
 }
 
 /**

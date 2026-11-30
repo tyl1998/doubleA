@@ -56,13 +56,15 @@ export interface SandboxRuntimeLanguageSpec {
   suggestions: readonly string[]
   /** 版本输入提示（格式） */
   hint: string
-  /** base/toolkit 里**自带**的版本（有则系统命令名指它，其它版本用带版本号的命令名）；无则省略 */
+  /** 运行环境里**默认已有**的版本（有则系统命令名指它，其它版本用带版本号的命令名）；无则省略 */
   baseVersion?: string
+  /** 该默认版本由谁提供：`base` = base 镜像，`toolbox` = toolbox 制品（python 3.11） */
+  baseVersionSource?: 'base' | 'toolbox'
 }
 
 export const SANDBOX_RUNTIME_LANGUAGE_SPECS: readonly SandboxRuntimeLanguageSpec[] = [
-  { language: 'node', label: 'Node.js', defaultVersion: '22', suggestions: ['22', '20', '18'], hint: '大版本，如 20', baseVersion: '22' },
-  { language: 'python', label: 'Python', defaultVersion: '3.11', suggestions: ['3.13', '3.12', '3.11', '3.10', '3.9', '3.8'], hint: '如 3.12', baseVersion: '3.11' },
+  { language: 'node', label: 'Node.js', defaultVersion: '22', suggestions: ['22', '20', '18'], hint: '大版本，如 20', baseVersion: '22', baseVersionSource: 'base' },
+  { language: 'python', label: 'Python', defaultVersion: '3.11', suggestions: ['3.13', '3.12', '3.11', '3.10', '3.9', '3.8'], hint: '如 3.12', baseVersion: '3.11', baseVersionSource: 'toolbox' },
   { language: 'go', label: 'Go', defaultVersion: '1.22', suggestions: ['1.23', '1.22', '1.21'], hint: '如 1.22' },
   { language: 'java', label: 'Java', defaultVersion: '17', suggestions: ['21', '17', '11', '8'], hint: '大版本，如 21' },
   { language: 'rust', label: 'Rust', defaultVersion: 'stable', suggestions: ['stable', '1.80', '1.79'], hint: '如 1.80 或 stable' },
@@ -78,6 +80,14 @@ const LANGUAGE_SET: ReadonlySet<string> = new Set(SANDBOX_RUNTIME_LANGUAGES)
 
 /** 空集合的变体 id（= 只有 toolkit，不额外装语言运行时） */
 export const SANDBOX_VARIANT_EMPTY = 'none'
+
+/**
+ * 会话运行时的**未就绪子码**（P1-25c-3；`AppError.data.code`，**不进** `ERROR_CODES`）。
+ *
+ * 含义：用户选中的变体还没有可调度的 digest（v2 catalog 没有 / v1 本机没有该镜像），
+ * 控制面**拒绝派活**并回 `CONFLICT` 409 —— 不回退到 `none`、也不在内联等构建（设计稿 §7.2）。
+ */
+export const SANDBOX_RUNTIME_NOT_READY = 'RUNTIME_NOT_READY'
 
 /** 语言显示名（未知回退原串） */
 export function sandboxLanguageLabel(language: string): string {
@@ -176,6 +186,33 @@ export const sandboxRuntimeSchema = z.object({
 })
 export type SandboxRuntimeItem = z.infer<typeof sandboxRuntimeSchema>
 
+/**
+ * 环境目录项（P1-25c-4）—— 选择器里"可以选的环境"的**完整集合**。
+ *
+ * 与 {@link sandboxRuntimeSchema} 的区别：后者只表示"已就绪"（有镜像 / 有 host 装了 digest）；
+ * 本项把**目录里已知但还没装**的变体也列出来，并用 `installed` / `buildable` 区分：
+ *   · `installed=true` ⇒ 至少一台可调度 host 已装对应 digest，选中即可用；
+ *   · `installed=false, buildable=true` ⇒ 选中即触发构建（构建成功后再落库）。
+ *
+ * `none`（空环境）通常**不出现**在目录里：选择器有单独的"空环境"入口，重复列会让用户以为
+ * 有两个不同的空环境。
+ */
+export const sandboxRuntimeCatalogItemSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  label: z.string(),
+  /** 已就绪镜像 ref（未安装时为 `null`） */
+  image: z.string().nullable(),
+  /** 至少一台可调度 host 已安装（P1-25c-4：catalog ∩ host） */
+  installed: z.boolean(),
+  /** 已安装该变体的可调度 host id（给人看；空数组 = 没有） */
+  hosts: z.array(z.string()),
+  /** 有在线 builder ⇒ 选中后可构建（构建结果仍可能失败，以任务快照为准） */
+  buildable: z.boolean(),
+  /** 目录来源：`release` = manifest 基线，`dynamic` = `sandbox_runtimes` 动态构建 */
+  source: z.enum(['release', 'dynamic']),
+})
+export type SandboxRuntimeCatalogItem = z.infer<typeof sandboxRuntimeCatalogItemSchema>
+
 /** `GET /api/sandbox/runtimes` 响应里的一项：一门语言（UI 勾选 + 填版本） */
 export const sandboxRuntimeLanguageSchema = z.object({
   language: z.enum(SANDBOX_RUNTIME_LANGUAGES),
@@ -184,6 +221,7 @@ export const sandboxRuntimeLanguageSchema = z.object({
   suggestions: z.array(z.string()),
   hint: z.string(),
   baseVersion: z.string().nullable(),
+  baseVersionSource: z.enum(['base', 'toolbox']).nullable().optional(),
 })
 export type SandboxRuntimeLanguageInfo = z.infer<typeof sandboxRuntimeLanguageSchema>
 
@@ -191,7 +229,7 @@ export type SandboxRuntimeLanguageInfo = z.infer<typeof sandboxRuntimeLanguageSc
 /** 单个实例的运行时能力（P1-14 多机：让用户在"这台有 / 那台要构建"之间选） */
 export const sandboxInstanceRuntimeItemSchema = z.object({
   instanceId: z.string().min(1),
-  /** 网关回连地址（`host:port`），与 `sandbox:instance:*` 的 `advertiseAddr` 同值 */
+  /** 网关回连地址（`host:port`），与 `cp:instance:*` 的 `advertiseAddr` 同值 */
   advertiseAddr: z.string().min(1),
   /** 该实例**已就绪**的运行时 */
   runtimes: z.array(sandboxRuntimeSchema),
@@ -229,13 +267,34 @@ export const listSandboxRuntimesResultSchema = z.object({
   runtimes: z.array(sandboxRuntimeSchema),
   /** **语言清单**（UI 据此渲染"勾选语言 + 填版本"；勾完的组合若不在 runtimes 里 ⇒ 可按需构建） */
   languages: z.array(sandboxRuntimeLanguageSchema),
-  /** 回退镜像（会话 runtime 找不到对应镜像时用它）；未配置为 `null` */
+  /**
+   * 回退镜像（历史字段；**P1-25c-3 起恒为 `null`**）。
+   * ⚠️ 保留它只为兼容旧前端：后端**不再**在运行时缺失时回退任何镜像（返回 `RUNTIME_NOT_READY`）。
+   */
   fallbackImage: z.string().nullable(),
-  /** 后端能否**按需构建**（构建上下文存在 + docker 可用）；`false` 时前端只让选已就绪的 */
+  /**
+   * 是否**有在线 builder**（P1-25c-4；不再是"本机有构建上下文"）。
+   * `false` ⇒ 前端只让选已就绪的变体，并明确说明"没有在线 builder"。
+   */
   canBuild: z.boolean(),
   /**
+   * 执行面（`legacy` = 控制面直连 Docker；`host` = sandbox-host）。
+   *
+   * ⚠️ 旧后端不返回该字段：前端按 `undefined` 走旧逻辑（按实例列环境）。
+   * `host` 模式下 `runtimes` / `catalog` 的来源是 `release.json` + `sandbox_runtimes` + host 心跳，
+   * 不再依赖"承接本次请求的那台机器"。
+   */
+  execution: z.enum(['legacy', 'host']).optional(),
+  /**
+   * 环境目录（P1-25c-4）：`release` 基线 + 动态构建变体，**含尚未安装的**。
+   *
+   * · `host` 模式必有；`legacy` 模式可能缺省（旧后端 / 本机探测就够用）。
+   * · `runtimes` 仍是"已就绪"集合（兼容旧前端）；本字段用于"未安装但可构建"的选择。
+   */
+  catalog: z.array(sandboxRuntimeCatalogItemSchema).optional(),
+  /**
    * 在线实例及各自的运行时能力（P1-14；按 `instanceId` 升序）。
-   * ⚠️ 能力来自实例心跳（`sandbox:instance:*` 的 `runtimes`）—— 老实例没报时 `runtimes` 为空、
+   * ⚠️ 能力来自 host 心跳（`sandbox:host:*` 的 `runtimes`）—— 老实例没报时 `runtimes` 为空、
    *    `known=false`，前端应显示"未知"而不是"没有"。本进程自己的那项恒为实时探测结果。
    */
   instances: z.array(sandboxInstanceRuntimeItemSchema),
@@ -262,10 +321,18 @@ export const buildSandboxRuntimeBodySchema = z.object({
     .max(8, validationMessage('validation.runtime.tooManyLanguages', { max: 8 })),
   /**
    * 期望在**哪台实例**上构建（P1-14）。省略 = 接住本次请求的那台（旧行为）。
-   * ⚠️ 任务只存在于发起它的进程 ⇒ 请求被网关路由到别的实例时，后端会回一个 `failed` 快照
-   *   （`instanceId` 会如实写"实际接住的那台"），前端据此提示"重试"。
+   * ⚠️ P1-25c-2 起构建在独立的 builder 上、任务由 DB 全局持有：该字段只作审计 / 兼容；
+   *   控制面不再因"落到别的实例"而拒绝构建（任意控制面副本都能轮询 / 取消同一个 job）。
    */
   instanceId: z.string().trim().min(1).max(64).nullable().optional(),
+  /**
+   * `build_jobs` 的归属键（P1-25c-2；设计稿 §7.2 注）。
+   * 新会话在构建成功前还不存在，因此 `agentId` 由前端带上来、`conversationId` 仅审计。
+   * 旧前端不带 ⇒ 控制面记 `unknown` 归属（仍按用户隔离）。
+   */
+  agentId: z.string().trim().min(1).max(64).optional(),
+  /** 已有会话里切换环境时带上，仅审计（**不进幂等键**，设计稿 §7.2 注） */
+  conversationId: z.string().trim().min(1).max(64).nullable().optional(),
 })
 export type BuildSandboxRuntimeBody = z.infer<typeof buildSandboxRuntimeBodySchema>
 
@@ -290,6 +357,8 @@ export const SANDBOX_BUILD_PHASES = [
   'apt',
   'language',
   'verifying',
+  // P1-25c-2：builder 的 manifest list push 阶段（c-1 的端到端构建比 v1 多一步）
+  'push',
   'done',
 ] as const
 export type SandboxBuildPhase = (typeof SANDBOX_BUILD_PHASES)[number]
@@ -304,6 +373,7 @@ export const SANDBOX_BUILD_PHASE_LABELS: Readonly<Record<SandboxBuildPhase, stri
   apt: '安装系统依赖（apt）…',
   language: '安装语言运行时…',
   verifying: '运行时自检…',
+  push: '推送镜像清单…',
   done: '构建完成',
 }
 
@@ -318,6 +388,7 @@ export const SANDBOX_BUILD_PHASE_KEY: Readonly<Record<SandboxBuildPhase, Message
   apt: 'label.buildPhase.apt',
   language: 'label.buildPhase.language',
   verifying: 'label.buildPhase.verifying',
+  push: 'label.buildPhase.push',
   done: 'label.buildPhase.done',
 }
 
@@ -326,8 +397,8 @@ export const sandboxBuildJobSchema = z.object({
   /** 任务 id（前端轮询用） */
   buildId: z.string(),
   /**
-   * **在哪台实例上构建**（P1-14：任务只存在于发起它的那个进程 —— 进度/取消都要路由回这一台）。
-   * 老版本后端不返回该字段 ⇒ `null`（前端按"未知"展示）。
+   * **在哪台实例上构建**（P1-25c-2 起恒为 `null`：任务在 `build_jobs` 全局持有，
+   * 任意控制面副本都能轮询 / 取消；老版本后端会回发起构建的那台实例 id）。
    */
   instanceId: z.string().nullable(),
   /** 目标变体 id 与显示名 */

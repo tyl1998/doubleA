@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
- * router-compose-check.mjs —— 各套 compose 组合的**配置自检**（P1-14 · R1 的"自证：compose 配置校验"）
+ * router-compose-check.mjs —— v1 多机 compose 组合的**配置自检**（P1-14 · R1；P1-25e 后仅迁移窗口用）
+ *
+ * ⚠️ v2 部署走 `deploy/scripts/up.sh` 的五角色 + `release.json` digest，不再用这些 compose。
+ *    本脚本保留只是防止迁移窗口里的 compose 被改坏；它不代表 v2 的部署入口。
  *
  * 依据：`docs/06` §五·补 P1-14 · R1 的验收判据（"自证：镜像构建 + compose 配置校验"）。
  *

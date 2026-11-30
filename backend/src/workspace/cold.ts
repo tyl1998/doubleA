@@ -69,15 +69,16 @@ export function scheduleWorkspaceBlobBackup(conversationId: string, hash: string
  *
  * @returns 尝试上行 / 成功上行的条数（`uploaded` 不含"对象已存在、跳过"的）
  */
-export async function flushWorkspaceColdBackups(): Promise<{ attempted: number; uploaded: number }> {
+export async function flushWorkspaceColdBackups(conversationId?: string): Promise<{ attempted: number; uploaded: number }> {
   if (flushTimer !== undefined) {
     clearTimeout(flushTimer)
     flushTimer = undefined
   }
-  const batch = [...pendingBackups.values()]
-  pendingBackups.clear()
+  const prefix = conversationId === undefined ? undefined : workspaceColdPrefix(conversationId)
+  const batch = [...pendingBackups.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix))
+  for (const [key] of batch) pendingBackups.delete(key)
   let uploaded = 0
-  for (const item of batch) {
+  for (const [, item] of batch) {
     if (await backupWorkspaceBlob(item.conversationId, item.hash, item.data)) uploaded += 1
   }
   return { attempted: batch.length, uploaded }

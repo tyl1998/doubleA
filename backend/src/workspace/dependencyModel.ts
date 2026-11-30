@@ -22,57 +22,11 @@
  */
 
 /**
- * 依赖 / 构建产物目录名（**显式名单、一处定义**）。
- *
- * 匹配口径 = **路径里任一段**命中名单即算（含嵌套：monorepo 的子包 `pkg/node_modules` 同罪）。
- * ⚠️ 这是**较严**的口径：`src/dist/foo` 这类"路径里恰好有 dist 段"的文件也会被排除。
- *    取舍：`node_modules` 在 monorepo 里几乎必然嵌套，而"漏排一个嵌套依赖目录"会直接顶爆配额；
- *    "偶尔多排一个叫 dist 的源目录"只是少了一次产物交付，可解释、且能靠改名规避。
+ * 名单与判据本体自 P1-25d-1 起在 `shared/src/workspace.ts`（host 的枚举 / 配额与 backend 共用一份）。
+ * 这里只做转出口 —— 既有 import 路径（`./dependencyModel.js`）与自证脚本都不变。
  */
-export const WORKSPACE_DEPENDENCY_DIRS: readonly string[] = [
-  // ── 包管理器下载的依赖 ──
-  'node_modules',
-  'bower_components',
-  'venv',
-  '.venv',
-  '.tox',
-  '.nox',
-  '.gradle',
-  '.cargo',
-  // ── 语言/工具缓存 ──
-  '__pycache__',
-  '.mypy_cache',
-  '.pytest_cache',
-  '.ruff_cache',
-  '.cache',
-  '.parcel-cache',
-  '.next',
-  '.nuxt',
-  '.turbo',
-  // ── 构建产物（只列**设计点名**的 target / dist；`build` / `out` 之类太容易撞上用户源码目录，
-  //    故意不收 —— 见文件头"较严口径"的取舍：宁可少排一个构建目录，也别把用户的 src/out 藏起来）──
-  'target',
-  'dist',
-  '.output',
-]
-
-/** 名单的 `Set` 形态（`isWorkspaceDependencyPath` 在最热路径上，别每次 `includes` 线性扫） */
-const DEPENDENCY_DIR_SET: ReadonlySet<string> = new Set(WORKSPACE_DEPENDENCY_DIRS)
-
-/**
- * 一个**工作区相对路径**是不是落在依赖目录里（**唯一判据**，三个消费方共用）。
- *
- * `relative` 一律是 `a/b/c` 形态的相对路径（`normalizeWorkspacePath` 的产物）；
- * 空串 / 只有文件名（无目录段）⇒ `false`（根目录下的文件不是依赖）。
- */
-export function isWorkspaceDependencyPath(relative: string): boolean {
-  return relative.split('/').some((segment) => DEPENDENCY_DIR_SET.has(segment))
-}
-
-/**
- * 一个**目录名**是不是依赖目录（`scanWorkspaceTree` 的 walk 用它决定"要不要下钻/计入依赖字节"）。
- * 与 {@link isWorkspaceDependencyPath} 同源（同一个 `Set`）。
- */
-export function isWorkspaceDependencyDirName(name: string): boolean {
-  return DEPENDENCY_DIR_SET.has(name)
-}
+export {
+  isWorkspaceDependencyDirName,
+  isWorkspaceDependencyPath,
+  WORKSPACE_DEPENDENCY_DIRS,
+} from '@doubulea/shared'

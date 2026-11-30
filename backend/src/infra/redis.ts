@@ -23,7 +23,7 @@
 
 import { randomBytes } from 'node:crypto'
 
-import { sandboxDrainKey, sandboxInstanceKey, sandboxOwnerKey as buildSandboxOwnerKey } from '@doubulea/shared'
+import { cpInstanceKey, sandboxHostKey, sandboxOwnerKey as buildSandboxOwnerKey } from '@doubulea/shared'
 
 import { Redis } from 'ioredis'
 
@@ -889,12 +889,14 @@ export const SANDBOX_TOKEN_TTL_SEC = 12 * 3600
 /** `sandbox.mcp:{id}` 的 TTL（秒）。与令牌**同一条推理**，同取 12 小时 */
 export const SANDBOX_MCP_MAP_TTL_SEC = 12 * 3600
 
-// ═══════════════════════════ 沙箱多机归属（P1-14；P1-9 · R9 复用）═══════════════════════════
+// ═══════════════════════════ 沙箱归属（P1-14；P1-9 · R9 复用；P1-25e-3 收缩）═══════════════════════════
 //
-// 两张表（键名构造在 `shared/src/router.ts`，判据只有一处）：
+// 一张表（键名构造在 `shared/src/router.ts`，判据只有一处）：
 //
-//   sandbox:owner:{conversationId}   → `{instanceId}`       会话**钉在哪台**（路由的唯一事实来源）
-//   sandbox:instance:{instanceId}    → `{advertiseAddr,…}`   哪几台**在线**（网关实例表 + 同名自检）
+//   sandbox:owner:{conversationId}   → `{instanceId}`       会话**钉在哪台 host**（控制面→host 的唯一事实来源）
+//
+// ★ P1-25e-3：v1 的在线注册表 `sandbox:instance:*` 已删除；网关上表改读 `cp:instance:*`，
+//   会话粘性改读 `chat.active.controlPlaneId`（见 `router/discovery.ts` / `router/gateway.ts`）。
 //
 // ⚠️ 为什么 owner 目录**不能**用 `hash(conversationId) % N` 替代（`子方案` §三 5）：哈希把落点
 //    钉死成"会话 id 的函数"，一旦某台宕机，它名下的会话**没法在别的机器重建**（哈希还指向那台）。
@@ -908,21 +910,68 @@ export function sandboxOwnerKey(conversationId: string): string {
   return buildSandboxOwnerKey(config.sandbox.ownerKeyPrefix, conversationId)
 }
 
-/**
- * `sandbox:instance:{instanceId}` —— 在线实例注册表（复用 §五 1 的同一个键）。
- * 值与 TTL 由 `sandbox/owner.ts` 管理（`SET NX EX` + 周期续期 + 退出 `DEL`）。
- */
-export { sandboxInstanceKey }
+// ═══════════════════════════ 控制面 / host 注册键（P1-25a-4）═══════════════════════════
+//
+// `cp:instance:{controlPlaneId}` → `ControlPlaneRegistration`（P1-25e-3 起网关**唯一**上游表）
+// `sandbox:host:{hostId}`         → `SandboxHostRegistration`（控制面调度 / 管理页）
+//
+// ⚠️ **只有一个写入点**（`sandbox/owner.ts` 的抢注 / 心跳 / 退出），本文件只放"写一格 / 读一格 / 删一格 /
+//    探测在不在"这四个原语 —— 键名与判据在 `shared#identity`，业务语义在 `sandbox/owner.ts`。
+
+/** `cp:instance:{controlPlaneId}` 键名（键名构造走 `shared#cpInstanceKey`，判据只有一处） */
+export { cpInstanceKey, sandboxHostKey }
+
+/** 写一格 `cp:instance`（心跳 / 抢注）：`SET … EX ttl`（覆盖写；"抢注"的 `NX` 由 owner.ts 直接走 `SET NX`） */
+export async function writeControlPlaneRegistration(
+  key: string,
+  value: string,
+  ttlSec: number,
+): Promise<void> {
+  const redis = await ensureRedisConnected()
+  await redis.set(key, value, 'EX', Math.max(1, Math.trunc(ttlSec)))
+}
+
+/** 写一格 `sandbox:host`（同 {@link writeControlPlaneRegistration}） */
+export async function writeSandboxHostRegistration(
+  key: string,
+  value: string,
+  ttlSec: number,
+): Promise<void> {
+  const redis = await ensureRedisConnected()
+  await redis.set(key, value, 'EX', Math.max(1, Math.trunc(ttlSec)))
+}
+
+/** 读一格（值坏由调用方的契约解析判据兜底；这里只如实返回原始串） */
+export async function readRegistrationRaw(key: string): Promise<string | null> {
+  const redis = await ensureRedisConnected()
+  return redis.get(key)
+}
 
 /**
- * `sandbox:drain:{instanceId}` —— **摘流标记**（2026-10-21；运维从实例页写入，被摘那台的心跳读）。
+ * **按归属**删一格新注册键：只有当前值里的 id 字段仍等于自己时才 `DEL`。
  *
- * 写入口两处、口径一致：本实例自己的心跳**读到它就上报** `drained=true`；ADMIN 端点在
- * `sandboxInstance.service.ts#setSandboxInstanceDrained` 里写/删，并**尽力**让本机立刻刷新一次注册值
- * （摘自己时页面 10s 内就能看到，摘别的机器时靠对方下一拍心跳，≤ 3 × 心跳）。
+ * 为什么比 `DEL` 更细：退出时若键已被**同宿主的接管者**覆盖（重启窗口），无条件 `DEL` 会把
+ * 新进程刚抢到的键删掉 ⇒ 网关/管理页凭空丢一台。`valuePattern` 用 `id` 子串判定（用 `JSON.stringify`
+ * 后的精确 `"<id>"` 形态，避免 `a:p1` 误中 `a:p10`）。
  */
-export function sandboxDrainedKey(instanceId: string): string {
-  return sandboxDrainKey(instanceId)
+export async function deleteRegistrationIfOwned(
+  key: string,
+  idField: 'controlPlaneId' | 'hostId',
+  id: string,
+): Promise<boolean> {
+  const redis = await ensureRedisConnected()
+  const raw = await redis.get(key)
+  if (raw === null) return false
+  const needle = `${JSON.stringify(idField)}:${JSON.stringify(id)}`
+  if (!raw.includes(needle)) return false
+  const removed = await redis.del(key)
+  return removed > 0
+}
+
+/** 探测一格注册键在不在（管理页的自检 / 运维摘流判据） */
+export async function registrationExists(key: string): Promise<boolean> {
+  const redis = await ensureRedisConnected()
+  return (await redis.exists(key)) > 0
 }
 
 // ═══════════════════════════ 登录限速（P0-1-7）═══════════════════════════

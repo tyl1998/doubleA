@@ -17,20 +17,31 @@ import { appMsg,
   AppError,
   buildSandboxRuntimeBodySchema,
   buildSandboxRuntimeResultSchema,
+  isSandboxHostRegistrationCurrent,
   listSandboxRuntimesResultSchema,
   ok,
   SANDBOX_RUNTIME_LANGUAGE_SPECS,
   sandboxBuildJobSchema,
-  sandboxVariantLabel,
   type BuildSandboxRuntimeBody,
+  type SandboxRuntimeCatalogItem,
+  type SandboxRuntimeItem,
 } from '@doubulea/shared'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 
 import { config } from '../config.js'
-import { listSandboxInstances } from '../services/sandboxInstance.service.js'
-import { listAvailableSandboxRuntimes } from '../sandbox/manager.js'
+import { requireAuthContext } from '../plugins/session.js'
+import { listSandboxHostDrainIds } from '../services/sandboxHost.service.js'
+import { loadSandboxCatalog } from '../sandbox/catalog.js'
+import { listHostTargetsSafe } from '../sandbox/hostClient.js'
 import {
+  buildRuntimeAvailability,
+  type RuntimeAvailabilityHost,
+} from '../sandbox/runtimeAvailability.js'
+import { listAllRuntimeRows } from '../sandbox/runtimeCatalog.js'
+import {
+  buildJobBelongsTo,
+  buildJobOwnerOf,
   cancelSandboxBuild,
   canBuildSandboxRuntime,
   getSandboxBuildJob,
@@ -44,6 +55,65 @@ const instanceBuildIdParamsSchema = z.object({
   buildId: z.string().min(1).max(128),
 })
 
+/** 构建任务归属（P1-25c-2：任务 Global，但仍按本人 + ADMIN 隔离） */
+function buildJobAuthOf(request: Parameters<typeof requireAuthContext>[0]): { userId: string; isAdmin: boolean } {
+  const auth = requireAuthContext(request)
+  return { userId: auth.user.id, isAdmin: auth.user.role === 'ADMIN' }
+}
+
+/** host 模式的环境目录：`release.json` + `sandbox_runtimes` + 可调度 host 心跳（P1-25c-4） */
+async function readHostRuntimeAvailability(canBuild: boolean): Promise<{
+  installed: SandboxRuntimeItem[]
+  catalog: SandboxRuntimeCatalogItem[]
+}> {
+  const [loaded, targets, drained] = await Promise.all([
+    loadSandboxCatalog(),
+    listHostTargetsSafe().catch(() => []),
+    listSandboxHostDrainIds(),
+  ])
+  const now = Date.now()
+  const hosts: RuntimeAvailabilityHost[] = targets.flatMap((target) => {
+    const registration = target.registration
+    if (registration === undefined) return []
+    return [
+      {
+        hostId: target.hostId,
+        current: isSandboxHostRegistrationCurrent(registration, now, config.sandbox.instanceHeartbeatSec),
+        ready: registration.ready,
+        drained: drained.has(target.hostId),
+        hostPlatform: registration.hostPlatform,
+        toolboxDigest: registration.toolbox.digest,
+        agentVersion: registration.agent.version,
+        agentDigest: registration.agent.digest,
+        runtimes: registration.runtimes,
+      },
+    ]
+  })
+  const catalog = loaded.ok ? loaded.catalog : undefined
+  const dynamicRows = catalog === undefined ? [] : await listAllRuntimeRows().catch(() => [])
+  return buildRuntimeAvailability({
+    manifestRuntimes: catalog?.runtimes ?? {},
+    platforms: catalog?.manifest.platforms ?? [],
+    toolboxDigest: catalog?.toolbox.digest ?? null,
+    agentVersion: catalog?.agent.version ?? null,
+    agentDigest: catalog?.agent.seed ?? null,
+    currentBaseDigest: catalog?.base.digest ?? null,
+    dynamicRows,
+    buildable: canBuild,
+    repo: config.sandbox.runtimeRepo,
+    hosts,
+  })
+}
+
+async function requireBuildJobAccess(
+  request: Parameters<typeof requireAuthContext>[0],
+  buildId: string,
+): Promise<void> {
+  const owner = await buildJobOwnerOf(buildId)
+  if (owner === undefined) return
+  if (!buildJobBelongsTo(owner.userId, buildJobAuthOf(request))) throw AppError.forbidden(appMsg('app.m353'))
+}
+
 export function registerSandboxRoutes(app: FastifyInstance): void {
   /**
    * `GET /api/sandbox/runtimes` —— 已就绪运行时 + 组件目录 + 能否按需构建（供会话选择器用）。
@@ -53,44 +123,13 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
    *   ⚠️ 只依赖 Redis 注册表 + 本机探测，**不**去远端实例拉取（网关没有服务身份，见 `router/`）。
    */
   app.get('/api/sandbox/runtimes', { preHandler: app.requireAuth }, async () => {
-    const [localRuntimes, canBuild] = await Promise.all([listAvailableSandboxRuntimes(), canBuildSandboxRuntime()])
-    const registry = await listSandboxInstances()
-    const selfId = config.sandbox.instanceId
-    // 远端实例：能力来自心跳里的变体 id；镜像 ref 由版本线推出（与本地探测同一套 `repo:<id>-v<层>`）
-    const repo = config.sandbox.runtimeRepo
-    const instances = registry.items
-      .map((item) => {
-        if (item.instanceId === selfId) {
-          return {
-            instanceId: item.instanceId,
-            advertiseAddr: item.advertiseAddr,
-            runtimes: localRuntimes,
-            canBuild,
-            load: item.load === null ? null : { slotsUsed: item.load.slotsUsed, slotsTotal: item.load.slotsTotal, queueDepth: item.load.queueDepth },
-            ready: item.readiness === null ? null : item.readiness.ready,
-            missing: item.readiness?.missing ?? [],
-            known: true,
-          }
-        }
-        const ids = item.runtimes
-        return {
-          instanceId: item.instanceId,
-          advertiseAddr: item.advertiseAddr,
-          runtimes: (ids ?? []).map((id) => ({ id, label: sandboxVariantLabel(id), image: `${repo}:${id}` })),
-          // 远端能否构建由**它自己**决定（构建上下文在它那台）⇒ 用它心跳上报的值；未上报按 false
-          canBuild: item.canBuild === true,
-          load: item.load === null ? null : { slotsUsed: item.load.slotsUsed, slotsTotal: item.load.slotsTotal, queueDepth: item.load.queueDepth },
-          ready: item.readiness === null ? null : item.readiness.ready,
-          missing: item.readiness?.missing ?? [],
-          known: ids !== null,
-        }
-      })
-    // ★ 未就绪的实例**可见但不可选**：从会话选择列表里排除（页面在 `/admin/sandbox-instances` 仍能看到它）
-    const selectable = instances.filter((item) => item.ready !== false)
-    selectable.sort((left, right) => left.instanceId.localeCompare(right.instanceId))
+    const canBuild = await canBuildSandboxRuntime()
+    // v2 的"可用环境"来自控制面目录 ∩ 可调度 host，不再看承接请求的那台机器。
+    const availability = await readHostRuntimeAvailability(canBuild)
     return ok(
       listSandboxRuntimesResultSchema.parse({
-        runtimes: localRuntimes,
+        runtimes: availability.installed,
+        catalog: availability.catalog,
         languages: SANDBOX_RUNTIME_LANGUAGE_SPECS.map((spec) => ({
           language: spec.language,
           label: spec.label,
@@ -98,13 +137,14 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
           suggestions: [...spec.suggestions],
           hint: spec.hint,
           baseVersion: spec.baseVersion ?? null,
+          baseVersionSource: spec.baseVersionSource ?? null,
         })),
-        fallbackImage: config.sandbox.image ?? null,
+        fallbackImage: null,
         canBuild,
-        instances: selectable,
-        // ⚠️ 必须在**过滤前**的 `instances` 上算：本机自己未就绪时它不在 `selectable` 里，
-        //    用过滤后的表算会让 `servedBy` 变成 `null`，"这次请求到底哪台接的"就无从判断了。
-        servedBy: instances.some((item) => item.instanceId === selfId) ? selfId : null,
+        execution: 'host',
+        // 不暴露 v1 实例钉机列表：选择器只列环境，落点由控制面调度。
+        instances: [],
+        servedBy: null,
       }),
     )
   })
@@ -121,7 +161,12 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
     async (request) =>
       ok(
         buildSandboxRuntimeResultSchema.parse(
-          await startSandboxRuntimeBuild(request.body.components, { expectedInstanceId: request.body.instanceId ?? undefined }),
+          await startSandboxRuntimeBuild(request.body.components, {
+            expectedInstanceId: request.body.instanceId ?? undefined,
+            userId: requireAuthContext(request).user.id,
+            agentId: request.body.agentId,
+            conversationId: request.body.conversationId ?? null,
+          }),
         ),
       ),
   )
@@ -139,7 +184,8 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
     '/api/sandbox/runtimes/build/:instanceId/:buildId',
     { preHandler: app.requireAuth, schema: { params: instanceBuildIdParamsSchema } },
     async (request) => {
-      const job = getSandboxBuildJob(request.params.buildId, request.params.instanceId)
+      await requireBuildJobAccess(request, request.params.buildId)
+      const job = await getSandboxBuildJob(request.params.buildId, request.params.instanceId)
       if (job === undefined) throw AppError.notFound(appMsg('app.m022'))
       return ok(sandboxBuildJobSchema.parse(job))
     },
@@ -149,7 +195,8 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
     '/api/sandbox/runtimes/build/:buildId',
     { preHandler: app.requireAuth, schema: { params: buildIdParamsSchema } },
     async (request) => {
-      const job = getSandboxBuildJob(request.params.buildId)
+      await requireBuildJobAccess(request, request.params.buildId)
+      const job = await getSandboxBuildJob(request.params.buildId)
       if (job === undefined) throw AppError.notFound(appMsg('app.m023'))
       return ok(sandboxBuildJobSchema.parse(job))
     },
@@ -160,7 +207,8 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
     '/api/sandbox/runtimes/build/:instanceId/:buildId/cancel',
     { preHandler: app.requireAuth, schema: { params: instanceBuildIdParamsSchema } },
     async (request) => {
-      const job = cancelSandboxBuild(request.params.buildId, request.params.instanceId)
+      await requireBuildJobAccess(request, request.params.buildId)
+      const job = await cancelSandboxBuild(request.params.buildId, request.params.instanceId)
       if (job === undefined) throw AppError.notFound(appMsg('app.m022'))
       return ok(sandboxBuildJobSchema.parse(job))
     },
@@ -171,7 +219,8 @@ export function registerSandboxRoutes(app: FastifyInstance): void {
     '/api/sandbox/runtimes/build/:buildId/cancel',
     { preHandler: app.requireAuth, schema: { params: buildIdParamsSchema } },
     async (request) => {
-      const job = cancelSandboxBuild(request.params.buildId)
+      await requireBuildJobAccess(request, request.params.buildId)
+      const job = await cancelSandboxBuild(request.params.buildId)
       if (job === undefined) throw AppError.notFound(appMsg('app.m023'))
       return ok(sandboxBuildJobSchema.parse(job))
     },

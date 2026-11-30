@@ -18,7 +18,9 @@ export {
 export {
   buildDiscoverySnapshot,
   InstanceDiscovery,
-  readInstanceRegistrations,
+  readControlPlaneDrainMarks,
+  readControlPlaneRegistrations,
+  readRegistrationKeys,
   type DiscoveryOptions,
   type DiscoverySnapshot,
   type InstanceRegistryReader,

@@ -27,19 +27,10 @@ import {
   type SkillRuntime,
 } from '@doubulea/shared'
 
-import { join } from 'node:path'
-
 import { config } from '../config.js'
 import { getLogger } from '../infra/logger.js'
-import { resolveWorkspacePath } from '../workspace/paths.js'
 import { assertWorkspaceOwner, ensureWorkspace } from '../workspace/service.js'
-import {
-  readWorkspaceBytes,
-  scanWorkspaceFiles,
-  type WorkspaceScanEntry,
-  workspaceFileSize,
-  workspaceIsDirectory,
-} from '../workspace/store.js'
+import { planeListFiles, planeReadBytes, planeRelativeOf, planeStat, type WorkspaceBytePlane } from '../workspace/dataPlane.js'
 import { buildZip, type ZipEntry } from '../workspace/zip.js'
 import { createSkillDraft, deleteSkillDraft, uploadSkillDraftFile } from './skillDraft.service.js'
 import { parseSkillZip, stripFrontmatter, type ParsedSkillZip } from './skillZip.js'
@@ -121,7 +112,7 @@ export function skillDraftSeedOfParsed(
 }
 
 /** 目录内的文件（排除 `.git` 内部文件与桌面压缩工具塞进来的元数据；依赖目录已被扫描器排除） */
-function skillFilesUnder(entries: readonly WorkspaceScanEntry[], relative: string): WorkspaceScanEntry[] {
+function skillFilesUnder(entries: readonly { relative: string; size: number }[], relative: string): { relative: string; size: number }[] {
   const prefix = `${relative}/`
   return entries.filter(
     (entry) =>
@@ -158,8 +149,8 @@ function assertDraftBytes(files: ReadonlyArray<{ relative: string; size: number 
   }
 }
 
-async function zipOfWorkspaceDirectory(rootPath: string, relative: string): Promise<Buffer> {
-  const entries = skillFilesUnder(await scanWorkspaceFiles(rootPath), relative)
+async function zipOfWorkspaceDirectory(plane: WorkspaceBytePlane, relative: string): Promise<Buffer> {
+  const entries = skillFilesUnder(await planeListFiles(plane, relative), relative)
   if (entries.length === 0) throw invalidDraft(`目录里没有文件：${relative}`)
   assertDraftBytes(entries)
 
@@ -168,7 +159,7 @@ async function zipOfWorkspaceDirectory(rootPath: string, relative: string): Prom
   for (const entry of entries) {
     zipEntries.push({
       name: entry.relative.slice(prefix.length),
-      data: await readWorkspaceBytes(join(rootPath, entry.relative)),
+      data: await planeReadBytes(plane, entry.relative),
     })
   }
   return buildZip(zipEntries)
@@ -195,18 +186,18 @@ export async function createSkillDraftFromWorkspace(input: {
 }): Promise<SkillDraftFromWorkspaceResult> {
   await assertWorkspaceOwner(input.conversationId, input.viewer.id)
   const handle = await ensureWorkspace(input.conversationId)
-  const { relative, absolute } = resolveWorkspacePath(handle.rootPath, input.path)
+  const relative = planeRelativeOf(handle, input.path)
 
   let zip: Buffer
-  if (await workspaceIsDirectory(absolute)) {
-    zip = await zipOfWorkspaceDirectory(handle.rootPath, relative)
+  const stat = await planeStat(handle, relative)
+  if (stat.kind === 'dir') {
+    zip = await zipOfWorkspaceDirectory(handle, relative)
   } else {
-    const size = await workspaceFileSize(absolute)
-    if (size === undefined) throw invalidDraft(`工作区里没有这个文件：${relative}`)
-    if (size > config.limits.uploadBodyLimitBytes) {
+    if ((stat.kind !== 'file' && stat.kind !== 'symlink') || stat.size === null) throw invalidDraft(`工作区里没有这个文件：${relative}`)
+    if (stat.size > config.limits.uploadBodyLimitBytes) {
       throw invalidDraft(`文件超过读取上限（${String(config.limits.uploadBodyLimitBytes)} 字节）：${relative}`)
     }
-    zip = await readWorkspaceBytes(absolute)
+    zip = await planeReadBytes(handle, relative)
   }
 
   const parsed = parseSkillZip(zip)

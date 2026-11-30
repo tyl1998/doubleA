@@ -9,9 +9,8 @@
  * 变量（`infra/.env.example` 的「路由网关」段）：
  *   · `ROUTER_PORT`（默认 13000）        —— 对外入口；后端 `BACKEND_PORT` 退到内网
  *   · `ROUTER_HOST`（默认 `0.0.0.0`）    —— 监听地址
- *   · `ROUTER_UPSTREAMS`（必填）         —— 在线实例地址表 `a:13000,b:13000`（静态种子）
- *   · `REDIS_URL`                        —— 读 `sandbox:owner:*` / `sandbox:instance:*`
- *   · `SANDBOX_OWNER_KEY_PREFIX`         —— 与后端**同名同值**（默认 `sandbox:owner`）
+ *   · `ROUTER_UPSTREAMS`（必填）         —— 控制面地址表 `a:13000,b:13000`（静态种子）
+ *   · `REDIS_URL`                        —— 读 `cp:instance:*` / `cp:instance-drain:*` / `chat.active:*`
  *   · `ROUTER_DISCOVERY_SEC`（默认 10）  —— 自动发现轮询间隔；`0` = 只用静态表
  *   · `SANDBOX_INSTANCE_HEARTBEAT_SEC`   —— 与后端**同名同值**（默认 30）；用于推导"注册项过期"
  *   · `BACKEND_PORT`（默认 3000）        —— **仅**用于"注册值没带端口"时补全（兼容旧心跳）
@@ -19,6 +18,11 @@
  *   · `ROUTER_LOAD_STALE_MS`             —— 负载新鲜度阈值；**派生 = 2× 心跳**（默认 60s），显式配了才覆盖
  *   · `ROUTER_UPSTREAM_TIMEOUT_LONG_MS`  —— 长任务路由（`POST /api/admin/node/bootstrap` 等）的
  *                                           「到响应头」上限（默认 900000 = 15 分钟，与 nodeOps 转发上限对齐）
+ *   · `CONTROL_PLANE_ID`                 —— **本网关属于哪个控制面**（P1-25b-5）：沙箱回调
+ *                                           （`/internal/sandbox/*`）一律转给它。"粘的那台"由 host 决定
+ *                                           （它查 `chat.active`），网关不再有第二份判定
+ *   · `ROUTER_CONTROLLER_TARGET`         —— 上面那台控制面的地址（缺省 = 静态上游第一台）
+ *   · `ROUTER_CALLBACK_TIMEOUT_MS`       —— 回调转发超时（默认 900000：要等人在界面确认）
  *
  * ─────────────────────────────────────────────────────────────────────
  * ★ R1 起：网关也读 `.env`（与业务后端同一口径）
@@ -49,14 +53,13 @@ export interface RouterConfig {
   /** 静态上游表（`host:port`）：冷启动种子；自动发现只做增量（§八 4） */
   upstreams: string[]
   redisUrl: string
-  ownerKeyPrefix: string
   /** 转发到上游的等待（到响应头）上限（毫秒）。SSE 只受"到响应头"影响，长连接不受它约束 */
   upstreamTimeoutMs: number
   /** 长任务路由（一键初始化等同步长操作）的「到响应头」上限（毫秒） */
   upstreamTimeoutLongMs: number
   /** 自动发现轮询间隔（毫秒）；`0` = 关闭（只用静态 `ROUTER_UPSTREAMS`） */
   discoveryIntervalMs: number
-  /** 实例注册项的存活期（毫秒）= 3 × `SANDBOX_INSTANCE_HEARTBEAT_SEC`（与后端 `instanceRegistrationTtlSec` 同式） */
+  /** 控制面注册项的存活期（毫秒）= 3 × `SANDBOX_INSTANCE_HEARTBEAT_SEC`（与 `shared#registrationTtlSec` 同式） */
   instanceTtlMs: number
   /** 注册值里 `advertiseAddr` 缺端口时补的端口（`BACKEND_PORT`） */
   fallbackBackendPort: number
@@ -64,6 +67,21 @@ export interface RouterConfig {
   loadAware: boolean
   /** 负载新鲜度阈值（毫秒）：超过即视为过期 ⇒ 该台退回轮询次序 */
   loadStaleMs: number
+  /**
+   * 本网关所属的控制面 id（**P1-25b-5** 契约增量）。
+   *
+   * 沙箱回调（`/internal/sandbox/*`）的"粘性"分两层：
+   *   ① **host → 网关**：host 查 `chat.active:{conversationId}.controlPlaneId`，把确认类回调送到
+   *      **持有该会话流的那台控制面所属的网关**（设计稿 §9：host 不持有路由逻辑，只按目录选）；
+   *   ② **网关 → 控制面**：本网关**只把回调送给自己那台控制面**（`controllerTarget`）。502 就 502，
+   *      **不做兜底轮询** —— 落到别的那台控制面只会拿 `NO_CHANNEL`、把危险工具静默按"未执行"拒
+   *      （那正是本批要消解的风险）。
+   */
+  controlPlaneId: string | undefined
+  /** 本网关对应的控制面地址（`host:port`）；缺省 = 静态上游里第一个（单机开发的形态） */
+  controllerTarget: string | undefined
+  /** 回调转发到控制面的超时（毫秒）：确认类回调要等人在界面点，默认与长任务同档（15 分钟） */
+  callbackTimeoutMs: number
 }
 
 export interface RouterConfigResult {
@@ -177,7 +195,7 @@ export function loadRouterConfig(env: NodeJS.ProcessEnv = process.env): RouterCo
   if (!Number.isInteger(discoverySec) || discoverySec < 0 || discoverySec > 3600) {
     errors.push(`ROUTER_DISCOVERY_SEC 非法：${env.ROUTER_DISCOVERY_SEC ?? ''}（应为 0~3600 的整数；0 = 关闭自动发现）`)
   }
-  // 与后端 `instanceRegistrationTtlSec()` 同式：开心跳 = 3× 心跳；关心跳 = 120s（只够启动自检）
+  // 与 `shared#registrationTtlSec` 同式：开心跳 = 3× 心跳；关心跳 = 120s（只够启动自检）
   const heartbeatSec = Number(env.SANDBOX_INSTANCE_HEARTBEAT_SEC ?? 30)
   if (!Number.isInteger(heartbeatSec) || heartbeatSec < 0 || heartbeatSec > 3600) {
     errors.push(
@@ -201,6 +219,10 @@ export function loadRouterConfig(env: NodeJS.ProcessEnv = process.env): RouterCo
   if (!Number.isInteger(fallbackBackendPort) || fallbackBackendPort < 1 || fallbackBackendPort > 65_535) {
     errors.push(`BACKEND_PORT 非法：${env.BACKEND_PORT ?? ''}（应为 1~65535 的整数；仅用于补全注册值的端口）`)
   }
+  // P1-25b-5：沙箱回调的固定控制面（缺省 = 静态上游第一台：单机开发的形态，多机由部署显式配）
+  const controllerTargetRaw = (env.ROUTER_CONTROLLER_TARGET ?? '').trim()
+  const controllerTarget = controllerTargetRaw === '' ? undefined : parseUpstream(controllerTargetRaw) ?? null
+  if (controllerTarget === null) errors.push(`ROUTER_CONTROLLER_TARGET 非法：${controllerTargetRaw}（应为 host:port）`)
 
   // ⚠️ 静态表空**不再直接报错**，但必须满足其一：静态表非空 / 开了自动发现。
   //    两者都没有 = 网关不知道把请求转给谁 ⇒ 与 R9 时同样的"大声失败"口径。
@@ -217,7 +239,6 @@ export function loadRouterConfig(env: NodeJS.ProcessEnv = process.env): RouterCo
       port,
       upstreams,
       redisUrl: env.REDIS_URL ?? 'redis://127.0.0.1:6379',
-      ownerKeyPrefix: env.SANDBOX_OWNER_KEY_PREFIX ?? 'sandbox:owner',
       upstreamTimeoutMs: timeoutMs,
       upstreamTimeoutLongMs: timeoutLongMs,
       discoveryIntervalMs: discoverySec * 1000,
@@ -225,6 +246,9 @@ export function loadRouterConfig(env: NodeJS.ProcessEnv = process.env): RouterCo
       fallbackBackendPort,
       loadAware,
       loadStaleMs,
+      controlPlaneId: (env.CONTROL_PLANE_ID ?? '').trim() === '' ? undefined : (env.CONTROL_PLANE_ID ?? '').trim(),
+      controllerTarget: controllerTarget === undefined || controllerTarget === null ? upstreams[0] : controllerTarget,
+      callbackTimeoutMs: Number(env.ROUTER_CALLBACK_TIMEOUT_MS ?? 900_000),
     },
     errors,
   }

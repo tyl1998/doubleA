@@ -62,9 +62,8 @@ import { config } from '../config.js'
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
 import { ensureBucket, getS3Client } from '../infra/s3.js'
-import { resolveWorkspacePath } from '../workspace/paths.js'
 import { ensureWorkspace } from '../workspace/service.js'
-import { readWorkspaceBytes, workspaceFileSize } from '../workspace/store.js'
+import { planeReadBytes, planeRelativeOf, planeStat } from '../workspace/dataPlane.js'
 import { defaultArtifactExpiresAt } from '../services/artifactExpiryModel.js'
 import { ARTIFACT_EXCLUDED_DIRS, artifactChangePaths } from './artifactChanges.js'
 import { filterGitCleanPaths } from './gitArtifacts.js'
@@ -144,16 +143,18 @@ export async function registerWorkspaceArtifact(input: {
   /** 工作区相对路径 */
   path: string
 }): Promise<ArtifactItem | null> {
-  const { conversationId, userId, rootPath, path } = input
+  const { conversationId, userId, path } = input
   const logger = getLogger()
   try {
-    const { absolute } = resolveWorkspacePath(rootPath, path)
+    const handle = await ensureWorkspace(conversationId)
+    const relative = planeRelativeOf(handle, path)
     // ⓪ 大小上限放行前判一次（先 `stat`，避免把超大文件整个读进内存）
-    const size = await workspaceFileSize(absolute)
-    if (size === undefined) {
+    const stat = await planeStat(handle, relative)
+    if ((stat.kind !== 'file' && stat.kind !== 'symlink') || stat.size === null) {
       logger.warn({ conversationId, path }, '产物登记时工作区文件已不在盘上（被删/改名），已跳过')
       return null
     }
+    const size = stat.size
     const maxFileBytes = config.limits.artifactMaxFileMb * 1024 * 1024
     if (size > maxFileBytes) {
       logger.warn(
@@ -163,7 +164,7 @@ export async function registerWorkspaceArtifact(input: {
       return null
     }
 
-    const bytes = await readWorkspaceBytes(absolute)
+    const bytes = await planeReadBytes(handle, relative)
     if (bytes.length !== size) {
       logger.warn(
         { conversationId, path, statSize: size, actualSize: bytes.length },

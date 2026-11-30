@@ -25,28 +25,14 @@
 export {
   ensureSandbox,
   ensureSkillRuntimeDir,
-  getSandboxStats,
   recycleSandbox,
   touchSandbox,
-  listLiveSandboxConversations,
   listLiveConversationsOfAgent,
   type AcquireSandboxOptions,
   type SandboxAcquireFailure,
   type SandboxAcquireResult,
   type SandboxHandle,
-  type SandboxStats,
 } from './manager.js'
-
-// 节点自检/自举（P1-14 部署优化）：后端进程内检测本机能否当沙箱实例、并按平台补齐依赖
-export {
-  bootstrapNode,
-  inspectNode,
-  type NodeBootstrapResult,
-  type NodeBootstrapStep,
-  type NodeCheckItem,
-  type NodeReport,
-  type NodeRoleName,
-} from './nodeBootstrap.js'
 
 // LLM 注入（P0-3-4）：把 `agents.model_id` 解析成"要注入容器的那组环境变量"
 export { resolveSandboxLlm, type SandboxLlmFailureCode, type SandboxLlmResult } from './llm.js'
@@ -114,30 +100,26 @@ export {
   type ArtifactPathFilterOptions,
 } from './artifactChanges.js'
 
-// 对账（启动对账 + 周期回收 + 空闲回收 + work 卷体量巡检），由进程入口驱动
+// 产物保留期清理（P1-25e-4 起控制面唯一的周期清理职责），由进程入口驱动
 export {
-  auditWorkVolumes,
-  getSandboxReaperStats,
-  reapIdleSandboxes,
-  reapOrphans,
-  reconcileOnBoot,
-  startSandboxReaper,
-  stopSandboxReaper,
-  type ReapReport,
-  type ReaperStats,
-  type ReconcileReport,
-  type WorkVolumeAudit,
+  getArtifactReaperStats,
+  startArtifactReaper,
+  stopArtifactReaper,
+  type ArtifactReaperStats,
 } from './reaper.js'
 
-// 沙箱网络（专用 internal bridge；`ensureSandbox` 内部也用它，这里导出是为了诊断与验收）
+// 制品 GC（P1-25f-1）：控制面算存活集，host 按引用计数删镜像 / 物化目录；DB 桶保留期同轮清理
 export {
-  describeSandboxNetwork,
-  ensureSandboxNetwork,
-  SANDBOX_NETWORK_NAME,
-  SANDBOX_NETWORK_ROLE,
-  SANDBOX_NETWORK_SUBNET,
-  type SandboxNetwork,
-} from './network.js'
+  artifactKeepFrom,
+  gcAllSandboxHostArtifacts,
+  gcSandboxHostArtifacts,
+  getArtifactGcStats,
+  readArtifactKeepSnapshot,
+  startArtifactGc,
+  stopArtifactGc,
+  type ArtifactGcRunReport,
+  type HostArtifactGcReport,
+} from './artifactGc.js'
 
 // 出口② 的 listener（独立 Fastify 实例；自 P0-3-9b 起它上面**真的挂着**两个 MCP 代理端点）
 export {
@@ -216,23 +198,23 @@ export {
 // 排队（位次可观测；编排层把位次变成 `queued` 事件）
 export { sandboxQueueDepth, sandboxQueueKey, sandboxQueuePosition } from './queue.js'
 
-// 多机归属（P1-14；P1-9 · R9 复用）：会话→实例目录 + 实例在线注册表 + 实例心跳
-// ｜ 进程入口（`index.ts`） | `claimInstanceIdentity`（启动同名自检）/ `startInstanceHeartbeat` / `markInstanceStartupReady`（对账完成后再报就绪）/ `stopInstanceHeartbeat`
+// 多机归属（P1-14；P1-9 · R9 复用；P1-25e-3 收缩为 cp:instance + sandbox:owner）
+// ｜ 进程入口（`index.ts`） | `claimControlPlaneIdentity`（启动同名自检）/ `startIdentityHeartbeat` / `markInstanceStartupReady`（对账完成后再报就绪）/ `stopIdentityHeartbeat`
 // ｜ 编排层（`manager.ts`） | `registerSandboxOwner` / `clearSandboxOwner`
 // ｜ 工作区（`workspace/service.ts` / `routes/conversations.ts`） | `ensureWorkspaceOwner`（寿命跟随工作区）
-// ｜ 诊断 / 纯函数核对 | `instanceAdvertiseAddr` / `workspaceOwnerTtlSec` / `instanceRegistrationTtlSec`
+// ｜ 诊断 / 纯函数核对 | `instanceAdvertiseAddr` / `workspaceOwnerTtlSec` / `identityRegistrationTtlSec`
 export {
-  claimInstanceIdentity,
+  claimControlPlaneIdentity,
   clearSandboxOwner,
   ensureWorkspaceOwner,
+  identityRegistrationTtlSec,
   instanceAdvertiseAddr,
-  instanceRegistrationTtlSec,
   isSandboxStartupReady,
   markInstanceStartupReady,
   readSandboxOwner,
   registerSandboxOwner,
-  startInstanceHeartbeat,
-  stopInstanceHeartbeat,
+  startIdentityHeartbeat,
+  stopIdentityHeartbeat,
   workspaceOwnerTtlSec,
 } from './owner.js'
 
@@ -251,6 +233,7 @@ export {
 // 名字与标签契约（纯函数；"哪些容器是我们的"**只**由它们回答）
 export {
   SANDBOX_AGENT_HOME,
+  SANDBOX_NETWORK_NAME,
   SANDBOX_SKILLS_DIR,
   SANDBOX_LABEL_CONVERSATION,
   SANDBOX_LABEL_MODEL,
@@ -258,9 +241,7 @@ export {
   SANDBOX_LABEL_STARTED_AT,
   SANDBOX_ROLE,
   SANDBOX_WORK_DIR,
-  WORK_VOLUME_PREFIX,
   readSandboxLabels,
-  workVolumeName,
 } from './spec.js'
 
 // LLM 目标的拼装（纯函数，P0-3-4）—— 容器内 `gen-models.mjs` 读的就是 `SANDBOX_LLM_ENV` 这几个名字

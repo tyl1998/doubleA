@@ -19,6 +19,7 @@
 import { egressPolicySchema, ok, updateEgressPolicyBodySchema, type UpdateEgressPolicyBody } from '@doubulea/shared'
 import type { FastifyInstance } from 'fastify'
 
+import { lastEgressRevision, pushEgressPolicy } from '../sandbox/egressPush.service.js'
 import { getEgressPolicy, setEgressPolicy } from '../services/egressPolicy.service.js'
 
 export function registerEgressPolicyRoutes(app: FastifyInstance): void {
@@ -26,6 +27,22 @@ export function registerEgressPolicyRoutes(app: FastifyInstance): void {
   app.get('/api/admin/egress-policy', { preHandler: app.requireAdmin }, async () =>
     ok(egressPolicySchema.parse(await getEgressPolicy())),
   )
+
+  /**
+   * host 侧的**下发状态**（P1-25b-5；仅 ADMIN）：本进程最近一次下发的 revision 与逐台回执。
+   *
+   * ⚠️ 只读、不触发下发（`PUT` 与周期心跳才是写路径）—— 管理页刷新状态不该顺带再推一轮。
+   */
+  app.get('/api/admin/egress-policy/hosts', { preHandler: app.requireAdmin }, async () => {
+    const last = lastEgressRevision()
+    return ok({ revision: last.revision, pushedAt: last.pushedAt === null ? null : new Date(last.pushedAt).toISOString() })
+  })
+
+  /**
+   * 立刻重推一次（仅 ADMIN；`POST`）：排障用（"host 回报的 revision 一直落后"时手动推一次）。
+   * 回执带上每台的结果，失败原因直接可见（不吞掉）。
+   */
+  app.post('/api/admin/egress-policy/hosts/push', { preHandler: app.requireAdmin }, async () => ok(await pushEgressPolicy()))
 
   /** 整体替换策略（仅 ADMIN）。`scope` / `allowHosts` / `denyHosts` 都是**整体替换** */
   app.put<{ Body: UpdateEgressPolicyBody }>(

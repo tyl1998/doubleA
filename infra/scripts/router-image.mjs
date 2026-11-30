@@ -4,7 +4,7 @@
  *
  * 依据：`docs/子方案/沙箱多机部署.md` §八 1（后端容器硬约束）/ §八 2（每台机器上跑什么）/ §八 4（网关）。
  *
- * ── 它解决的是什么问题（与 `sandbox-build.mjs` 同一条纪律）──────────────
+ * ── 它解决的是什么问题（与 `release:build` 同一条纪律）──────────────
  * 镜像 tag、`--build-arg`、compose 的 `image:`、`.env` 的 `BACKEND_IMAGE` 若各写各的，
  * 必然出现"改一处漏两处"——症状是**静默**的：构建成功、部署上去跑的还是上一版。
  * ⇒ 版本值只从 `infra/sandbox/versions.mjs` 读（`backendImageRef()` 是唯一来源）。
@@ -71,7 +71,7 @@ const fail = (line) => {
   process.exit(1)
 }
 
-// ── docker 可执行文件（与 `sandbox-build.mjs` 同款：非交互 shell 的 PATH 常缺它）──
+// ── docker 可执行文件（与 `release:build` 同款：非交互 shell 的 PATH 常缺它）──
 function findDocker() {
   const candidates = [process.env.DOCKER_BIN, '/usr/local/bin/docker', '/opt/homebrew/bin/docker', join(homedir(), '.orbstack/bin/docker')]
   for (const candidate of candidates) {
@@ -142,5 +142,5 @@ if (!dryRun) {
 }
 info(`业务后端：${BACKEND_START_COMMAND}（默认 CMD；每台容器宿主一台）`)
 info('路由网关是另一个镜像：pnpm gateway:build → infra/gateway/Dockerfile')
-info('部署：infra/router/docker-compose.host.yml（每台后端 + egress，单机自测也用它）')
-info('      infra/router/docker-compose.router.yml（网关；无 registry 时先 --save 再 load）')
+info('v2 部署：release.json digest + deploy/scripts/up.sh --role backend + sandbox-host（控制面不直连 Docker）')
+info('v1 迁移窗口仍保留：infra/router/docker-compose.host.yml（挂 docker.sock；不要用于新部署）')

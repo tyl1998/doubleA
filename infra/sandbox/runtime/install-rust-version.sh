@@ -42,7 +42,9 @@ case "${version}" in
   stable | beta | nightly)
     # ⚠️ channel toml 里第一个 `version =` 是 cargo 的（形如 `0.100.0`）⇒ 必须取 `[pkg.rust]` 段的，
     #    且其值带哈希后缀（`1.99.0 (b940084d7 2026-09-28)`）⇒ 取第一个空白前的部分。
-    full="$(node -e 'fetch(process.argv[1]).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text() }).then((t) => { const m = /\[pkg\.rust\]\s+version\s*=\s*"([^"]+)"/.exec(t); if (!m) { console.error("解析 channel 版本失败"); process.exit(1); } process.stdout.write(m[1].split(" ")[0]); })' "${mirror}/channel-rust-${version}.toml")"
+    #    ⚠️ 段内字段顺序**各镜像不同**（官方先 version，USTC / 清华先 git_commit_hash）⇒ 先切出
+    #    `[pkg.rust]` 段再找 version，不能假设 version 紧跟段头（2026-11-25 实测 USTC 因此失败）。
+    full="$(node -e 'fetch(process.argv[1]).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text() }).then((t) => { const section = /\[pkg\.rust\]([\s\S]*?)(?:\n\s*\[|$)/.exec(t); const m = section === null ? null : /(?:^|\n)\s*version\s*=\s*"([^"]+)"/.exec(section[1]); if (m === null) { console.error("解析 channel 版本失败"); process.exit(1); } process.stdout.write(m[1].split(" ")[0]); })' "${mirror}/channel-rust-${version}.toml")"
     ;;
   *)
     full="${version}"

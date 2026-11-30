@@ -1,6 +1,9 @@
 # =====================================================================
 # dev-up.ps1 - bring up dev dependencies (postgres / redis / minio)
 #
+# NOTE: dependencies only. sandbox-host / sandbox-builder belong to the app
+# layer; use dev-run.ps1 for the full dev environment.
+#
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File infra/scripts/dev-up.ps1
 #   powershell -ExecutionPolicy Bypass -File infra/scripts/dev-up.ps1 -NoBuild

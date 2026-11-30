@@ -283,7 +283,7 @@ export function UserGroupsPanel() {
           columns={columns}
           dataSource={groups.data?.items ?? []}
           loading={false}
-          pagination={false}
+          pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
           scroll={{ x: 800 }}
           locale={{ emptyText: groups.isFetching ? t('common.loading') : t('userGroups.emptyTable') }}
         />

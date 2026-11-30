@@ -1,6 +1,10 @@
 # ═══════════════════════════════════════════════════════════════════════
 # 每台机器上的后端 + 出口①（P1-14 · R1）
 #
+# ⚠️ v1 迁移窗口专用（P1-25e-4 后）：v2 控制面**不再挂 docker.sock / 不再自举节点**，
+#    base/toolbox/agent/runtime 与侧车都按 release.json digest 由 sandbox-host 管理。
+#    新部署用：pnpm release:build + deploy/scripts/up.sh --role ...
+#
 # 依据：`docs/子方案/沙箱多机部署.md` §八 1（后端容器硬约束）/ §八 2（每台机器上跑什么）/ §八 3（拓扑）。
 #
 # 【每台机器跑什么】backend 容器（经宿主 docker.sock 起沙箱）+ egress 代理容器（沙箱出公网）。

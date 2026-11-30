@@ -26,6 +26,38 @@ import {
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
 
+/**
+ * 模型池主机（**纯函数**；P1-25b-5 起由控制面解析、随策略下发 —— v1 是 `egress-up.sh` 用 psql 读）。
+ *
+ * 与 v1 脚本的 `db_model_hosts` 逐条同口径：
+ *   · 只取 `enabled` 的 provider（调用方按 where 过滤，这里不再判）；
+ *   · `base_url` 取主机名（去掉 scheme / 端口 / 路径）；
+ *   · **指到回环的跳过**（沙箱经代理到不了宿主回环；v1 会打一条告警，这里静默丢弃 —— 告警在
+ *     `listEnabledModelHosts` 的日志里）；
+ *   · 去重保序。
+ */
+export function modelHostsOfProviders(rows: ReadonlyArray<{ baseUrl: string; customUrl?: boolean }>): string[] {
+  const out: string[] = []
+  for (const row of rows) {
+    const host = hostOfUrl(row.baseUrl)
+    if (host === undefined) continue
+    if (['127.0.0.1', 'localhost', '::1', '0.0.0.0', '[::1]'].includes(host)) continue
+    if (!out.includes(host)) out.push(host)
+  }
+  return out
+}
+
+/** `https://user@host:8443/v1` → `host`（去掉 userinfo / 端口；不是 URL 形态 ⇒ `undefined`） */
+export function hostOfUrl(raw: string): string | undefined {
+  const value = raw.trim()
+  if (value === '') return undefined
+  try {
+    return new URL(value.includes('://') ? value : `https://${value}`).hostname.toLowerCase() || undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** 单例行的固定主键（与迁移里的 seed 一致） */
 const EGRESS_POLICY_ID = 'default'
 
@@ -106,5 +138,12 @@ export async function setEgressPolicy(input: UpdateEgressPolicyBody): Promise<Eg
     },
     '沙箱出网策略已更新（egress 代理将在同步间隔内热更新）',
   )
+  // ★ P1-25b-5：变更即下发（设计稿 §9「控制面在 `setEgressPolicy` 时…推给每个已注册 host」）。
+  //   ⚠️ 下发失败**不影响保存**：库里已经是新值，下一拍心跳会重推（本函数只记 warn）。
+  //   动态 import：`egressPush.service` 依赖本文件（读策略），静态互引会成环；这里只在写路径上需要它。
+  const { pushEgressPolicy } = await import('../sandbox/egressPush.service.js')
+  void pushEgressPolicy().catch((error: unknown) => {
+    getLogger().warn({ detail: error instanceof Error ? error.message : String(error) }, 'egress 策略已保存，但下发 host 失败（下一拍心跳重推）')
+  })
   return toPolicy(row)
 }

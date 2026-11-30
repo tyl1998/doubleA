@@ -52,6 +52,8 @@ import {
   updateActiveSnapshot,
 } from './sse.js'
 
+import { boundaryControlPlaneId } from '../sandbox/owner.js'
+
 /** 一次无人值守运行的结果（给调度器记状态用） */
 export interface ScheduledRunOutcome {
   conversationId: string
@@ -105,6 +107,8 @@ export async function runScheduledTaskTurn(input: {
     // 发起方（2026-10-22）：定时任务是**唯一**没有 HTTP 客户端的发起方 ⇒ 观察者要能据此
     // 如实显示"定时任务正在运行"，而不是把别的来源（外部 Open API 调用）也说成定时任务。
     startedBy: 'SCHEDULED',
+    // 持有本流的控制面副本（P1-25a-1；v2 的确认类回调据此粘性转发，阶段 a~d 只写不读）
+    controlPlaneId: boundaryControlPlaneId(),
   })
   if (!locked) {
     clearTimeout(timeoutTimer)

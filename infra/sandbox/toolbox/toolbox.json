@@ -1,0 +1,25 @@
+{
+  "artifact": "sandbox-toolbox",
+  "layoutVersion": 2,
+  "prefix": "/opt/toolbox",
+  "bin": [
+    "git-credential-doubulea.mjs",
+    "git-ssh-doubulea.mjs",
+    "ssh-proxy-doubulea.mjs",
+    "python3"
+  ],
+  "tools": [
+    "python3",
+    "numpy",
+    "pandas",
+    "openpyxl",
+    "jq",
+    "git",
+    "openssh-client",
+    "ripgrep"
+  ],
+  "python": "3.11.18 (uv-managed standalone, bundled under /opt/toolbox/python)",
+  "contracts": {
+    "toolboxLayout": 2
+  }
+}

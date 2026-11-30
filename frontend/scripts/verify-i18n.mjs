@@ -377,12 +377,12 @@ const COVERED = [
   'src/pages/admin/RemoteModelsDrawer.tsx',
   'src/pages/admin/SystemModelSection.tsx',
   'src/pages/admin/EgressPolicyPage.tsx',
-  'src/pages/admin/SandboxInstancesPage.tsx',
-  'src/pages/admin/NodeBootstrapProgress.tsx',
+  // P1-25b-7：沙箱 host 管理页（列表 / 实时明细 / 摘流 / 补拉）
+  'src/pages/admin/SandboxHostsPage.tsx',
+  'src/pages/admin/sandboxHostsModel.ts',
+  'src/api/sandboxHosts.ts',
   'src/pages/admin/UsagePage.tsx',
   'src/pages/admin/adminModel.ts',
-  'src/pages/admin/nodeBootstrapModel.ts',
-  'src/pages/admin/sandboxInstanceModel.ts',
   'src/pages/admin/usageModel.ts',
   // ── 末批：`shared` 收口的消费方（`components/*` 余下 + 共享标签表消费者）──
   'src/components/TransferOwnershipModal.tsx',

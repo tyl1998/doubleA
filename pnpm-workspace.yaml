@@ -2,6 +2,10 @@ packages:
   - 'shared'
   - 'backend'
   - 'frontend'
+  # P1-25b-2：执行面（独立包、独立镜像）。⚠️ 不 import backend、不连 PG（设计稿 §六 依赖规则）。
+  - 'sandbox-host'
+  # P1-25c-1：构建面（独立包、独立镜像；不 import backend / 不连 PG / 不连 Redis）。
+  - 'sandbox-builder'
 
 # https://pnpm.io/settings — pnpm 12.x 起 **配置唯一入口就是本文件**。
 

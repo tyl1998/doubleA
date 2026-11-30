@@ -21,9 +21,9 @@ printf '  %-26s %-22s %s\n' NAME STATUS PORTS
 # 否则「a 在跑、我配的是 demo」时只会看到一半容器，容易误判。
 # ⚠️ 去重：本实例的名字本身就带后缀，扫描会把它再列一次（否则同一行出现两遍）
 OTHER=$(docker ps -a --format '{{.Names}}' 2>/dev/null \
-  | grep -E '^doubulea-(backend|gateway|frontend)-' \
-  | grep -vxF -e "$C_BACKEND" -e "$C_GATEWAY" -e "$C_FRONTEND" | tr '\n' ' ')
-for c in "$C_PG" "$C_REDIS" "$C_MINIO" "$C_BACKEND" "$C_DOCKER_CLI" "$C_EGRESS" "$C_RELAY" "$C_GATEWAY" "$C_FRONTEND" $OTHER; do
+  | grep -E '^doubulea-(backend|gateway|frontend|sandbox-host|sandbox-builder)-' \
+  | grep -vxF -e "$C_BACKEND" -e "$C_GATEWAY" -e "$C_FRONTEND" -e "$C_SANDBOX_HOST" -e "$C_SANDBOX_BUILDER" | tr '\n' ' ')
+for c in "$C_PG" "$C_REDIS" "$C_MINIO" "$C_BACKEND" "$C_DOCKER_CLI" "$C_EGRESS" "$C_RELAY" "$C_GATEWAY" "$C_FRONTEND" "$C_SANDBOX_HOST" "$C_SANDBOX_BUILDER" $OTHER; do
   if exists "$c"; then
     line="$(docker inspect -f '{{.State.Status}}{{if .State.Health}}/{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)"
     ports="$(docker inspect -f '{{range $p, $v := .NetworkSettings.Ports}}{{if $v}}{{(index $v 0).HostPort}} {{end}}{{end}}' "$c" 2>/dev/null)"

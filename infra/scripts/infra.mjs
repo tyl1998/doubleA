@@ -12,7 +12,7 @@
  * ── 用法 ────────────────────────────────────────────────────────────
  *   pnpm infra:up                     等价于 dev-up
  *   pnpm infra:down                   等价于 dev-down
- *   pnpm infra:down -- --purge        参数原样透传（删数据卷，慎用）
+ *   pnpm infra:down -- --remove-images 参数原样透传（删镜像；**不删数据卷**）
  *
  * 需要直接调脚本时，用平台对应的那个即可，不必经过本文件。
  */
@@ -31,7 +31,7 @@ if (action !== 'up' && action !== 'down') {
   process.exit(2)
 }
 
-// process.argv 形如: [node, infra.mjs, up, --, --purge] —— 去掉 node/脚本名/动作，
+// process.argv 形如: [node, infra.mjs, down, --, --remove-images] —— 去掉 node/脚本名/动作，
 // 再丢掉 npm 传入的分隔符 `--`
 const passthrough = process.argv.slice(3).filter((a) => a !== '--')
 

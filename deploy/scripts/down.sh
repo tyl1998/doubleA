@@ -82,6 +82,15 @@ if exists "$C_BACKEND"; then
   drop "$C_BACKEND"
 fi
 
+# ④ v2 执行面 / 构建面（P1-25e-1）：backend 之后停，host 的 SIGTERM 会先 flush workspace 冷备
+for c in "$C_SANDBOX_HOST" "$C_SANDBOX_BUILDER"; do
+  [ -n "$c" ] || continue
+  if exists "$c"; then
+    docker stop --timeout 60 "$c" >/dev/null 2>&1 && ok "$c 已优雅退出" || warn "$c 停止超时，强杀"
+    drop "$c"
+  fi
+done
+
 # ⚠️ 基础服务**只在本包管理时**才停（MANAGE_INFRA=1）；默认一行不碰
 if [ "$all" -eq 1 ] && [ "$(env_get MANAGE_INFRA 0)" = '1' ]; then
   step '停止基础服务（MANAGE_INFRA=1）'

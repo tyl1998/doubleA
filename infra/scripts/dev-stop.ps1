@@ -2,9 +2,9 @@
 # dev-stop.ps1 - stop the dev-run.ps1 background processes (Windows)
 #
 # Windows counterpart of infra/scripts/dev-stop.sh. By default stops only
-# the application layer (frontend + gateway + backend); dependency services
-# stay up. Frontend first, then the gateway, then the backend, so the entry
-# point is gone before the process behind it.
+# the application layer (frontend + gateway + sandbox-host / builder + backend);
+# dependency services stay up. Frontend first, then the gateway, then the
+# host/builder (only when dev-run.ps1 started them), then the backend.
 #
 # Ports match dev-run.ps1: with the gateway on (default) the backend listens
 # on BACKEND_PORT+1 (internal) and the gateway on ROUTER_PORT (or
@@ -68,6 +68,11 @@ function Get-EnvValue($key, $default) {
     $line = $lines | Where-Object { $_ -match "^\s*$key\s*=" } | Select-Object -First 1
     if (-not $line) { return $default }
     return ($line -replace "^\s*$key\s*=", '').Trim()
+}
+function Get-AnyValue($key, $default) {
+    $v = [Environment]::GetEnvironmentVariable($key)
+    if ($v) { return $v }
+    return (Get-EnvValue $key $default)
 }
 
 function Test-PortBusy($port) {
@@ -183,10 +188,12 @@ function Stop-One($name, $pidFile, $ports) {
     # 4. path-scoped cleanup: catch orphans (parent died, reparented to 1)
     if ((Test-PidAlive $svcPid) -or (Test-AnyPortBusy $ports)) {
         Write-Warn2 "$name : still not clean -> path-scoped cleanup"
-        $markers = @('tsx watch', 'vite', 'dev:backend', 'dev:frontend', 'router:dev', 'router/main.ts')
+        $markers = @('tsx watch', 'vite', 'dev:backend', 'dev:frontend', 'router:dev', 'router/main.ts',
+                     'sandbox-host/src/main.ts', 'sandbox-builder/src/main.ts', 'sandbox:host:dev')
         Get-CimInstance Win32_Process | Where-Object {
-            $_.CommandLine -and $_.CommandLine.Contains($RepoRoot) -and
-            ($markers | Where-Object { $_.CommandLine.Contains($_) })
+            $proc = $_
+            $proc.CommandLine -and $proc.CommandLine.Contains($RepoRoot) -and
+            ($markers | Where-Object { $proc.CommandLine.Contains($_) })
         } | ForEach-Object {
             try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue -Confirm:$false } catch {}
         }
@@ -211,10 +218,26 @@ $BackendInternalPort = $BackendPort + 1
 $frontendPidFile = Join-Path $PidDir 'frontend.pid'
 $gatewayPidFile  = Join-Path $PidDir 'gateway.pid'
 $backendPidFile  = Join-Path $PidDir 'backend.pid'
+$hostPidFile     = Join-Path $PidDir 'host.pid'
+$builderPidFile  = Join-Path $PidDir 'builder.pid'
+$HostPort    = [int](Get-AnyValue 'SANDBOX_HOST_PORT' '7300')
+$BuilderPort = [int](Get-AnyValue 'SANDBOX_BUILDER_PORT' '7400')
 
 Write-Step 'Stopping application layer'
 Stop-One 'frontend' $frontendPidFile @($FrontendPort)
 Stop-One 'gateway'  $gatewayPidFile  @($GatewayPort)
+# P1-25: only stop host/builder when dev-run.ps1 started them (pid file);
+# -Force additionally falls back to the port.
+if ((Test-Path $builderPidFile) -or $Force) {
+    Stop-One 'sandbox-builder' $builderPidFile @($BuilderPort)
+} else {
+    Write-Info 'sandbox-builder: not started by dev-run.ps1 (kept; use -Force to stop by port)'
+}
+if ((Test-Path $hostPidFile) -or $Force) {
+    Stop-One 'sandbox-host' $hostPidFile @($HostPort)
+} else {
+    Write-Info 'sandbox-host: not started by dev-run.ps1 (kept; use -Force to stop by port)'
+}
 # backend: gateway layout listens on BACKEND_PORT+1, -NoGateway layout on
 # BACKEND_PORT -- cover both; with a valid pid file the tree decides.
 Stop-One 'backend'  $backendPidFile  @($BackendInternalPort, $BackendPort)

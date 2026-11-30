@@ -27,9 +27,17 @@
  * 两个问题都要问，但**不能互相替代** —— 漏打一个 label 就等于清道夫看不见它（§四 1 原话）。
  */
 
-import { DEFAULT_UPSTREAM_PROTOCOL, type UpstreamProtocol } from '@doubulea/shared'
+import {
+  DEFAULT_UPSTREAM_PROTOCOL,
+  SANDBOX_SPEC_SKILLS_DIR,
+  SANDBOX_SPEC_WORK_DIR,
+  type SandboxAgentRef,
+  type SandboxSpec,
+  type UpstreamProtocol,
+} from '@doubulea/shared'
 
-import type Docker from 'dockerode'
+/** 沙箱专用 internal bridge 的名字（由 host 负责创建 / 校验；控制面只把它写进 `SandboxSpec`） */
+export const SANDBOX_NETWORK_NAME = 'doubulea-sandbox'
 
 /** 角色标签的键：值恒为 {@link SANDBOX_ROLE}（`doubulea.role=sandbox`） */
 export const SANDBOX_LABEL_ROLE = 'doubulea.role'
@@ -63,9 +71,9 @@ export const SANDBOX_LABEL_RUNTIME = 'doubulea.runtime'
  * **镜像 tag**标签的键：值 = 建容器时用的具体镜像 ref（如 `doubulea/sandbox-runtime:python-1`）。
  *
  * 用途：**复用容器前判"这个容器用的还是不是当前部署的那份镜像"**（P1-17a 的收紧）。
- * 为什么需要它：`doubulea.runtime` 只记**栈枚举**，层版本一升（`RUNTIME_LAYER_VERSION` / toolkit /
- * base 改了 + 重建 + 换 `.env`）而栈没变 ⇒ 只比栈会让**已在跑的容器继续用旧镜像**（改了没生效，
- * 本仓最怕的静默无操作）。比 image tag 就会把这种情况判成"不一致 ⇒ 回收重建"。
+ * 为什么需要它：`doubulea.runtime` 只记**栈枚举**；同一栈换了 digest（`release.json` 重建）而栈名
+ * 没变 ⇒ 只比栈会让**已在跑的容器继续用旧镜像**（改了没生效，本仓最怕的静默无操作）。
+ * 比实际镜像 ref（`{repo}@{digest}`）就会把这种情况判成"不一致 ⇒ 回收重建"。
  * ⚠️ 同样**不参与对账判据**（"该不该活着"仍只看 {@link keepSandboxObject}）。
  */
 export const SANDBOX_LABEL_IMAGE = 'doubulea.image'
@@ -80,7 +88,7 @@ export const SANDBOX_LABEL_STARTED_AT = 'doubulea.startedAt'
 /** 角色标签的值 */
 export const SANDBOX_ROLE = 'sandbox'
 
-/** 容器内工作目录 = work 卷的挂载点（`子方案③` §四 2：产物唯一落点） */
+/** 容器内工作目录 = 工作区 bind 的挂载点（`子方案③` §四 2：产物唯一落点） */
 export const SANDBOX_WORK_DIR = '/work'
 
 /**
@@ -114,9 +122,6 @@ export const SANDBOX_SKILLS_DIR = `${SANDBOX_AGENT_HOME}/.skills`
  * 两处必须一致 —— 改了 Dockerfile 就要改这里，否则上面那条 tmpfs 的属主会指错人。
  */
 export const SANDBOX_AGENT_UID = 10001
-
-/** 具名卷名前缀。⚠️ 名字必须**唯一且可推导**（少一次"这卷是谁的"的考古，`子方案③` §九 1） */
-export const WORK_VOLUME_PREFIX = 'doubulea-work-'
 
 /** UUID 形态检查（只用来校验 label 里的会话 id 是不是我们写进去的那种；不做 RFC 全量校验） */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
@@ -163,22 +168,12 @@ export function sandboxLabels(input: {
   return labels
 }
 
-/** work 卷名：`doubulea-work-<conversationId>`（一个会话一个卷名 —— 回收后重建时复用同名卷） */
-export function workVolumeName(conversationId: string): string {
-  return `${WORK_VOLUME_PREFIX}${conversationId}`
-}
-
 /**
- * `listContainers` / `listVolumes` 的过滤条件：**只列我们的**。
- * 一处定义、两处使用（容器与卷），免得"容器按 label 列、卷按名字前缀列"这种两套判据悄悄分叉。
+ * `listContainers` 的过滤条件：**只列我们的**。
+ * 一处定义、多处使用，免得"容器按 label 列、卷按名字前缀列"这种两套判据悄悄分叉。
  */
 export function sandboxFilter(): { label: string[] } {
   return { label: [`${SANDBOX_LABEL_ROLE}=${SANDBOX_ROLE}`] }
-}
-
-/** 加上会话维度（回收某个会话时用它，避免误删同名的别的东西） */
-export function sandboxFilterFor(conversationId: string): { label: string[] } {
-  return { label: [`${SANDBOX_LABEL_ROLE}=${SANDBOX_ROLE}`, `${SANDBOX_LABEL_CONVERSATION}=${conversationId}`] }
 }
 
 /**
@@ -229,18 +224,16 @@ export function keepSandboxObject(labels: SandboxLabels | undefined, liveConvers
 export interface SandboxContainerSpecInput {
   image: string
   conversationId: string
-  volumeName: string
   /**
-   * ★ P1-9：工作区**宿主目录绝对路径**（`WORKSPACE_ROOT/{conversationId}`）。
+   * ★ P1-9 / P1-25d-4：工作区**宿主目录绝对路径**（`WORKSPACE_ROOT/{conversationId}`），
+   * **必填** —— 工作区只有一种存储形态：宿主 bind 目录（`{workspacePath} → /work`）。
+   * 容器里的 pi 与浏览器编辑器看到**同一批字节**（Code 模式的核心，`子方案/Code模式工作区.md` §二 1）。
    *
-   * 给了它就挂 **bind mount**（`{workspacePath} → /work`），容器里的 pi 与浏览器编辑器看到
-   * **同一批字节**（Code 模式的核心，`子方案/Code模式工作区.md` §二 1）；
-   * 不给则退回**具名卷**（P1-9 之前的行为，供手工 run / 旧路径复用）。
-   *
-   * ⚠️ 目录**必须已存在**（Docker bind 不会替你建，且会静默挂出一个 0600 空目录）——
+   * ⚠️ **P1-25d-4 起不再有具名卷回退**：v1 的名卷路径已随「删具名卷残留」一起删除，host 也只接受
+   * bind 目录。目录**必须已存在**（Docker bind 不会替你建，且会静默挂出一个 0600 空目录）——
    * 由调用方（`manager.ts#createSandbox`）先 `ensureWorkspaceDir`。
    */
-  workspacePath?: string
+  workspacePath: string
   /**
    * ★ P1-24b-1：Skill 宿主副本目录**绝对路径**（`{SKILL_RUNTIME_ROOT}/{conversationId}`）。
    *
@@ -362,7 +355,7 @@ export const SANDBOX_TOKEN_HEADER = 'x-sandbox-token'
 /**
  * 容器 → 后端的 **git 凭据代理路径**（P1-9 · R11 修订；"按需拉取"）。
  *
- * ⚠️ **跨边界契约**：容器脚本 `infra/sandbox/toolkit/git-credential-doubulea.mjs` /
+ * ⚠️ **跨边界契约**：容器脚本 `infra/sandbox/toolbox/lib/git-credential-doubulea.mjs` /
  *    `git-ssh-doubulea.mjs` 逐字用这个路径回调。改这里必须同步改两个脚本（并 +1 镜像层版本）。
  */
 export const SANDBOX_GIT_CREDENTIAL_PATH = '/api/sandbox/git/credential'
@@ -604,16 +597,13 @@ export function isNonRootImageUser(user: string | undefined): boolean {
  * | `NetworkMode` = 专用 internal bridge | 公网 `EAI_AGAIN`（不可达）；**到 Docker 宿主的网关地址可达**（200）⇒ 出口② 成立 |
  * | 非 root | `getuid() = 10001`（来自镜像 `USER agent`，建容器前由 `isNonRootImageUser` 再守一道） |
  *
- * ⚠️⚠️ **`StorageOpt`（`size=`）刻意不在这里** —— 三条实测理由，缺一条都不足以否掉它：
- *   ① 本机（OrbStack / APFS）守护进程**直接拒绝**：`--storage-opt is supported only for overlay
- *      over xfs with 'pquota' mount option` ⇒ 一旦写进 `HostConfig`，**建容器这一步就失败**；
- *   ② 即使换成 xfs + pquota，`size=` 管的是**容器的可写层**（overlay2 upperdir），
- *      而 `/work` 是**具名卷**（`/var/lib/docker/volumes/<name>/_data`），**不在它的管辖范围**；
- *   ③ 我们同时开着只读 rootfs ⇒ 可写层本来就不用。
- *   ⇒ `SANDBOX_WORK_VOLUME_MB` **不是硬配额、而是告警阈值**，由 `reaper.ts#auditWorkVolumes`
- *   周期性巡检并告警（`子方案③` §九 1 认可的降级方案："定期 du 巡检 + 超限告警 + 人工介入"）。
+ * ⚠️⚠️ **`StorageOpt`（`size=`）刻意不在这里** —— 实测守护进程直接拒绝
+ * （`--storage-opt is supported only for overlay over xfs with 'pquota'`），且它管的是**容器可写层**、
+ * 管不到工作区目录；写进 `HostConfig` 会让**建容器这一步就失败**。工作区是宿主 bind 目录
+ * （`{WORKSPACE_ROOT}/{conversationId}`），体量由工作区配额（`WORKSPACE_MAX_*`）与保留期单独收口。
+ * P1-25d-4 起 v1 的具名 work 卷与「卷体量告警」一并删除。
  */
-export function buildSandboxContainerSpec(input: SandboxContainerSpecInput): Docker.ContainerCreateOptions {
+export function buildSandboxContainerSpec(input: SandboxContainerSpecInput): Record<string, unknown> {
   const memBytes = input.limits.memMb * 1024 * 1024
   // `noexec` 只加在 /tmp 上：那条是设计（引擎与三方库的临时文件不该可执行）。
   // HOME 只要求"可写"，不加 noexec —— python 有些包会把 helper 脚本写进 HOME 再执行。
@@ -678,25 +668,18 @@ export function buildSandboxContainerSpec(input: SandboxContainerSpecInput): Doc
         '/tmp': `rw,nosuid,nodev,noexec,size=${input.limits.tmpfsMb}m`,
         [SANDBOX_AGENT_HOME]: `${tmpfsOpts},uid=${SANDBOX_AGENT_UID},gid=${SANDBOX_AGENT_UID},mode=0755`,
       },
-      // work 目录 → `/work`。★ P1-9：Code 模式工作区用**宿主 bind mount**（人与 agent 同一批字节），
-      // 无 workspacePath 时退回具名卷（P1-9 之前的行为）。⚠️ 写在 `HostConfig.Mounts` 而不是
-      // `Config.Binds`：`--mount` 的语义更明确（不会像 `-v` 那样在宿主上"顺手"建出不存在的目录、
-      // 也不会把名字里带 `/` 的东西解释成路径），且类型上就是它的家。
+      // work 目录 → `/work`。★ P1-9 / P1-25d-4：工作区**只有**宿主 bind mount 一种形态
+      // （人与 agent 同一批字节）；P1-25d-4 起删除了具名卷回退，host 与服务端都只接受 bind 目录。
+      // ⚠️ 写在 `HostConfig.Mounts` 而不是 `Config.Binds`：`--mount` 的语义更明确（不会像 `-v`
+      // 那样在宿主上"顺手"建出不存在的目录、也不会把名字里带 `/` 的东西解释成路径），且类型上就是它的家。
       Mounts: [
-        input.workspacePath === undefined
-          ? {
-              Type: 'volume',
-              Source: input.volumeName,
-              Target: SANDBOX_WORK_DIR,
-              ReadOnly: false,
-            }
-          : {
-              Type: 'bind',
-              // bind 的 Source 必须是**绝对路径**（宿主目录）；目录属主要匹配容器内 agent uid
-              Source: input.workspacePath,
-              Target: SANDBOX_WORK_DIR,
-              ReadOnly: false,
-            },
+        {
+          Type: 'bind',
+          // bind 的 Source 必须是**绝对路径**（宿主目录）；目录属主要匹配容器内 agent uid
+          Source: input.workspacePath,
+          Target: SANDBOX_WORK_DIR,
+          ReadOnly: false,
+        },
         // ★ P1-24b-1：第二条 —— Skill 宿主副本，**只读**挂到 `$HOME/.skills`（见 `skillRootPath`）。
         // 与 `/work` 并列写进 `Mounts`（不是 `Config.Binds`）；`Source` 是 manager 传入的绝对路径。
         ...(input.skillRootPath === undefined
@@ -710,34 +693,67 @@ export function buildSandboxContainerSpec(input: SandboxContainerSpecInput): Doc
               },
             ]),
       ],
-      // ⚠️ P0-3-3 刻意**没有** StorageOpt：理由见函数头上方那段（实测三条）。work 卷的体量
-      //    改由「周期巡检 + 超限告警」看着，不假装有硬配额。
+      // ⚠️ 刻意**没有** StorageOpt（理由见函数头上方那段）：工作区体量由工作区配额与保留期收口。
     },
   }
 }
 
-// ───────────────────────────── work 卷的体量巡检 ─────────────────────────────
-
-/** 一个卷的用量读数（`GET /system/df` 给的那几个字段里的三个） */
-export interface VolumeUsage {
-  name: string
-  sizeBytes: number
-  labels?: Readonly<Record<string, string>>
-}
+// ───────────────────────────── host 执行面规格（P1-25b-6）─────────────────────────────
 
 /**
- * 从 `GET /system/df` 的结果里挑出**超阈值**的沙箱工作卷。
+ * 控制面 → host 的 `SandboxSpec`（**唯一构造处**；host 自己翻译成 docker argv）。
  *
- * 为什么是"读数 + 纯函数"而不是直接写进 `reaper.ts`：这条判据（**标签是不是我们的** ∩
- * **体量是否越线**）要能在不连 Docker 的情况下逐条比对 —— 同一手法见本文件的标签族函数。
+ * 与 {@link buildSandboxContainerSpec} 的差别只有"谁来翻译"：这里只产出跨进程契约，**不 import
+ * dockerode**（`legacy` 路径仍走原函数）。判断依据必须一致：四维 label 由 `shared#sandboxSpecToLabels`
+ * 生成，工作区 / skill 两条 bind 的 target 用 `shared` 常量。
  *
- * ⚠️ 用**标签**判归属（`readSandboxLabels`），不用卷名前缀：与容器/卷的其余判据同一处
- * （"哪些是我们的"只能有一个答案）。名字前缀只是名字的构造约定。
- *
- * @param limitMb 告警阈值（= `SANDBOX_WORK_VOLUME_MB`，见 `buildSandboxContainerSpec` 上方那段：
- *        它**不是**硬配额，只是越线要出告警的那条线）
+ * ⚠️ `PATH` 必须前置 `/opt/toolbox/bin` 与 `/opt/pi-tools`（设计稿 §5.3）：v2 的 runtime 镜像不再继承
+ *   toolkit 层，只有 PATH 能把 git helper 与 gen-models 解析到物化目录。少了它 ⇒ `git clone` 认证
+ *   静默失败、模型列表生成失败，而容器本身一切正常。
  */
-export function findOversizedWorkVolumes(volumes: readonly VolumeUsage[], limitMb: number): VolumeUsage[] {
-  const limitBytes = limitMb * 1024 * 1024
-  return volumes.filter((volume) => readSandboxLabels(volume.labels) !== undefined && volume.sizeBytes > limitBytes)
+export function buildSandboxHostSpec(input: {
+  conversationId: string
+  runtime: string
+  imageDigest: string
+  baseDigest: string
+  toolboxDigest: string
+  agent: SandboxAgentRef
+  workspacePath: string | undefined
+  skillRootPath: string | undefined
+  networkName: string
+  startedAt: Date
+  modelId: string | undefined
+  limits: { memMb: number; cpu: number; pids: number; tmpfsMb: number }
+  cmd: readonly string[] | undefined
+  env: Readonly<Record<string, string>>
+}): SandboxSpec {
+  const mounts: SandboxSpec['mounts'] = []
+  if (input.skillRootPath !== undefined) {
+    mounts.push({ source: input.skillRootPath, target: SANDBOX_SPEC_SKILLS_DIR, readOnly: true })
+  }
+  return {
+    contractVersion: 1,
+    requestId: `spec-${input.conversationId}-${String(input.startedAt.getTime())}`,
+    conversationId: input.conversationId,
+    runtime: input.runtime,
+    image: { digest: input.imageDigest, name: input.runtime },
+    base: { digest: input.baseDigest },
+    toolbox: { digest: input.toolboxDigest },
+    agent: input.agent,
+    mounts,
+    network: { name: input.networkName },
+    limits: { ...input.limits },
+    env: {
+      // PATH 是 v2 的**跨边界契约**（toolbox / agent 物化目录），必须由控制面注入
+      PATH: '/opt/toolbox/bin:/opt/pi-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      ...input.env,
+    },
+    ...(input.cmd === undefined ? {} : { cmd: [...input.cmd] }),
+    ...(input.workspacePath === undefined ? {} : { workspacePath: input.workspacePath }),
+    ...(input.modelId === undefined ? {} : { modelId: input.modelId }),
+    startedAt: input.startedAt.getTime(),
+  }
 }
+
+/** 容器内工作区（`/work`）—— 供 host 模式回归断言与调用方对齐 */
+export { SANDBOX_SPEC_WORK_DIR }

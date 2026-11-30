@@ -43,7 +43,6 @@ import { fail } from '@doubulea/shared'
 
 import { config } from '../config.js'
 import { logger as pinoLogger } from '../infra/logger.js'
-import { describeSandboxNetwork, ensureSandboxNetwork } from './network.js'
 import { registerSandboxProxyRoutes } from './proxy.js'
 import { registerSandboxGitRoutes } from './gitProxy.js'
 import { registerWorkspaceProxyRoutes } from '../workspace/proxy.js'
@@ -69,20 +68,17 @@ let boundHost: string | undefined
  */
 export async function startSandboxListener(): Promise<boolean> {
   if (instance !== undefined) return true
-  // ★ P1-14 · R1：非沙箱宿主（路由网关与后端共用镜像）不起这条 listener —— 它绑定的是
-  //   **沙箱网桥的网关地址**（宿主接口），网关容器既不需要、也不该占用这个端口。
+  // ★ P1-14 · R1：网关角色不起这条 listener（它只服务控制面内部的容器回调反代）。
   if (!config.sandbox.enabled) {
     pinoLogger.info('非沙箱宿主（DOUBULEA_SANDBOX_ROLE=router）⇒ 不启动沙箱代理 listener（出口②）')
-    return false
-  }
-  if (config.sandbox.image === undefined) {
-    pinoLogger.info('未配置 SANDBOX_IMAGE ⇒ 不启动沙箱代理 listener（出口②，只服务于 MCP 代理）')
     return false
   }
 
   const port = config.sandbox.callbackPort
   try {
-    const host = config.sandbox.listenHost ?? (await ensureSandboxNetwork()).gateway
+    // 容器 → host listener → 网关内部入口 → 本控制面 `/internal/sandbox/*` → **本机 127.0.0.1**。
+    //   这条 listener 只被同进程反代访问，绑回环即可；控制面没有 Docker / 沙箱 bridge 网关地址。
+    const host = config.sandbox.listenHost ?? '127.0.0.1'
     const app = Fastify({
       loggerInstance: pinoLogger as unknown as FastifyBaseLogger,
       // 沙箱端点的报文极小（就是一次工具调用），1MB 的框架默认值已经富余；
@@ -113,10 +109,7 @@ export async function startSandboxListener(): Promise<boolean> {
     instance = app
     boundHost = host
     lastError = undefined
-    pinoLogger.info(
-      { host, port, network: await describeSandboxNetwork() },
-      '沙箱代理 listener 已启动（出口②：只有专用 bridge 内的容器可达）',
-    )
+    pinoLogger.info({ host, port }, '沙箱代理 listener 已启动（出口②：只绑回环，由 host 中转）')
     return true
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error)
