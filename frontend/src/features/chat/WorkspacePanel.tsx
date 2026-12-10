@@ -38,6 +38,9 @@ import {
   FolderAddOutlined,
   FolderOpenOutlined,
   FolderOutlined,
+  LayoutOutlined,
+  MessageOutlined,
+  MinusOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -67,6 +70,7 @@ import {
 import { ApiError } from '../../api/client.js'
 import { WorkspaceXmindPreview } from './WorkspaceXmindPreview.js'
 import { RuntimeSelect } from './RuntimeSelect.js'
+import type { CodeFocus } from './ConversationSettings.js'
 import {
   createWorkspaceFile,
   deleteWorkspaceDirectory,
@@ -234,7 +238,51 @@ export interface WorkspaceRuntimeControls {
   conversationId?: string
 }
 
-export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls) {
+/** P1-27d：Code 专注三选一从控件条移到工作区头部；`ChatPage` 持有真值 */
+export interface WorkspaceFocusControls {
+  codeFocus: CodeFocus
+  onChangeCodeFocus: (focus: CodeFocus) => void
+}
+
+function WorkspaceFocusSwitch({ codeFocus, onChangeCodeFocus }: WorkspaceFocusControls) {
+  const { t } = useT()
+  return (
+    <>
+      <Tooltip title={t('conversationSettings.focusNone')}>
+        <button
+          type="button"
+          className={`ws__icon-btn${codeFocus === 'none' ? ' is-on' : ''}`}
+          aria-pressed={codeFocus === 'none'}
+          onClick={() => onChangeCodeFocus('none')}
+        >
+          <MinusOutlined />
+        </button>
+      </Tooltip>
+      <Tooltip title={t('conversationSettings.focusWorkspace')}>
+        <button
+          type="button"
+          className={`ws__icon-btn${codeFocus === 'workspace' ? ' is-on' : ''}`}
+          aria-pressed={codeFocus === 'workspace'}
+          onClick={() => onChangeCodeFocus('workspace')}
+        >
+          <LayoutOutlined />
+        </button>
+      </Tooltip>
+      <Tooltip title={t('conversationSettings.focusChat')}>
+        <button
+          type="button"
+          className={`ws__icon-btn${codeFocus === 'chat' ? ' is-on' : ''}`}
+          aria-pressed={codeFocus === 'chat'}
+          onClick={() => onChangeCodeFocus('chat')}
+        >
+          <MessageOutlined />
+        </button>
+      </Tooltip>
+    </>
+  )
+}
+
+export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls & WorkspaceFocusControls) {
   const { t } = useT()
   return (
     <div className="ws" data-testid="workspace-panel-placeholder">
@@ -244,6 +292,7 @@ export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls) {
         </span>
         <span className="ws__title">{t('workspace.title')}</span>
         <div className="u-right">
+          <WorkspaceFocusSwitch codeFocus={props.codeFocus} onChangeCodeFocus={props.onChangeCodeFocus} />
           {/* 新会话态也能选运行时：会话建出来前先记意图、开流前落地（见 ChatPage#runtimePresetRef） */}
           <RuntimeSelect
             runtime={props.runtime}
@@ -268,8 +317,14 @@ export function WorkspacePanelPlaceholder(props: WorkspaceRuntimeControls) {
 export function WorkspacePanel({
   conversationId,
   codeMode,
+  codeFocus,
+  onChangeCodeFocus,
   ...runtimeControls
-}: { conversationId: string; codeMode: boolean } & WorkspaceRuntimeControls) {
+}: {
+  conversationId: string
+  codeMode: boolean
+} & WorkspaceRuntimeControls &
+  WorkspaceFocusControls) {
   const feedback = useFeedback()
   const { t, locale } = useT()
   const { modal } = App.useApp()
@@ -1095,6 +1150,8 @@ export function WorkspacePanel({
         </span>
         <span className="ws__title">{t('workspace.title')}</span>
         <div className="u-right">
+          {/* P1-27d：Code 专注三选一（常规 / 专注工作区 / 专注对话）在工作区头部 */}
+          <WorkspaceFocusSwitch codeFocus={codeFocus} onChangeCodeFocus={onChangeCodeFocus} />
           {/* 运行时选择（P1-17a）：建容器（派活）时用哪份预烘焙镜像；下次派活生效 */}
           <RuntimeSelect
             runtime={runtimeControls.runtime}

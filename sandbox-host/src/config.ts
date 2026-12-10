@@ -182,6 +182,14 @@ export const hostEnvSchema = z.object({
    * 对外端口**，与 egress 的"host 给每个沙箱网拉起一个"不同。host 只**如实上报**它是否在（`sidecarsRunning`）。
    */
   SANDBOX_HOST_RELAY_URL: z.string().trim().url().max(1024).optional(),
+  /**
+   * relay 侧车**容器名**（部署模板 `deploy/scripts/_lib.sh#C_RELAY` 的固定名）。
+   * host 用 `docker inspect {{.State.Running}}` 如实判断它是否**真的在跑** ——
+   * 「镜像在磁盘上」≠「容器在跑」（2026-12-09 实测：三项侧车都 Exited 7 天，页面仍全绿）。
+   */
+  SANDBOX_HOST_RELAY_CONTAINER: z.string().trim().min(1).max(120).default('doubulea-sandbox-relay'),
+  /** docker-cli 侧车**容器名**（`deploy/scripts/_lib.sh#C_DOCKER_CLI` 的固定名）；判据同上 */
+  SANDBOX_HOST_DOCKER_CLI_CONTAINER: z.string().trim().min(1).max(120).default('doubulea-docker-cli'),
   /** 心跳间隔（秒）；注册 TTL = 3 × 它（`shared#registrationTtlSec`） */
   SANDBOX_HOST_HEARTBEAT_SEC: z.coerce.number().int().positive().max(3600).default(15),
   /** cold start 的制品重试退避上限（毫秒；`0` = 不重试，只试一次 —— 回归脚本用它） */
@@ -286,6 +294,11 @@ export interface HostConfig {
   }
   /** relay 侧车基址（空 = 不起；host 只上报"在不在"） */
   relayUrl: string | undefined
+  /** 部署模板起的两个侧车容器名（host 用 `docker inspect .State.Running` 如实判断在不在） */
+  sidecars: {
+    relayContainer: string
+    dockerCliContainer: string
+  }
   /** attach 单帧原始字节上限（超过拆帧） */
   attachChunkBytes: number
   /** attach 取消后等 CLI 退出的宽限（毫秒） */
@@ -506,6 +519,10 @@ export function parseHostConfig(
         modelIdleTimeoutMs: value.SANDBOX_HOST_EGRESS_MODEL_IDLE_TIMEOUT_MS,
       },
       relayUrl: value.SANDBOX_HOST_RELAY_URL === undefined ? undefined : trimTrailingSlash(value.SANDBOX_HOST_RELAY_URL),
+      sidecars: {
+        relayContainer: value.SANDBOX_HOST_RELAY_CONTAINER,
+        dockerCliContainer: value.SANDBOX_HOST_DOCKER_CLI_CONTAINER,
+      },
       attachChunkBytes: value.SANDBOX_HOST_ATTACH_CHUNK_BYTES,
       attachCancelGraceMs: value.SANDBOX_HOST_ATTACH_CANCEL_GRACE_MS,
       attachBodyMaxBytes: value.SANDBOX_HOST_ATTACH_BODY_MAX_BYTES,
@@ -576,6 +593,7 @@ export function describeHostConfig(config: HostConfig): Record<string, string> {
     egressPolicyFile: `${config.egress.policyDir}/policy.json`,
     egressContainer: `${config.egress.containerName}:${String(config.egress.port)}`,
     relay: config.relayUrl ?? '未配置（不起 relay 侧车）',
+    sidecarContainers: `relay=${config.sidecars.relayContainer} docker-cli=${config.sidecars.dockerCliContainer}`,
     attachChunkBytes: String(config.attachChunkBytes),
     attachCancelGraceMs: String(config.attachCancelGraceMs),
     dockerBin: config.dockerBin,

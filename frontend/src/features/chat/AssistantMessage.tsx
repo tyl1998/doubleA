@@ -75,6 +75,10 @@ function footerText(view: ChatMessageView, locale: Locale): string | null {
   if (view.status === 'error') return null
 
   const usage = usageText(view.usage)
+  // 输出 token 上限截断（2026-12-09）：不是失败，但必须明确提示"没写完"
+  if (view.finishReason === 'TRUNCATED') {
+    return [translate(locale, 'assistant.truncatedFooter'), usage].filter((part) => part !== null).join(' · ')
+  }
   if (view.status === 'stopped') {
     return [translate(locale, 'assistant.stoppedFooter'), usage].filter((part) => part !== null).join(' · ')
   }

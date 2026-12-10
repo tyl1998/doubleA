@@ -61,7 +61,13 @@
  *    要的是**同一套**（§六.1 的差异收敛口径对 §八 同样成立）。本文件只留"对话协议"这一层。
  */
 
-import { appMsg, AppError, type UpstreamProtocol } from '@doubulea/shared'
+import {
+  appMsg,
+  AppError,
+  type ReasoningChoice,
+  type ReasoningLevel,
+  type UpstreamProtocol,
+} from '@doubulea/shared'
 
 import { randomUUID } from 'node:crypto'
 
@@ -124,12 +130,24 @@ export interface LlmTarget {
   modelName: string
   label: string
   maxContext: number | null
+  /** 最大输出 token 数（含 reasoning/thinking）；`null` = 未配置，交给引擎默认 */
+  maxOutputTokens: number | null
   supportsVision: boolean
   /**
    * 是否向上游请求"深度思考"（reasoning / thinking）。来自模型的 `supportsReasoning`。
    * `true` 时各协议在 `buildBody` 里落各自的思考参数；`false` 时不发任何思考参数（默认行为）。
    */
   supportsReasoning: boolean
+  /**
+   * 该模型**声明支持**的思考档位子集（P1-27）。空数组 = 只支持开/关
+   * （如 MiMo / DeepSeek 私有 `thinking`）；`supportsReasoning=false` 时无意义。
+   */
+  reasoningLevels: ReasoningLevel[]
+  /**
+   * 模型的**默认思考档位**（必须属于 {@link reasoningLevels}）；`null` = 未配置，
+   * 由运行时按平台归一默认（`MEDIUM`）兜底。
+   */
+  reasoningEffort: ReasoningLevel | null
   providerId: string
   providerName: string
   /**
@@ -245,6 +263,14 @@ export interface ChatOptions {
    */
   requestReasoning?: boolean
   /**
+   * 本轮**思考档位**（P1-27；聊天框选择）：`OFF` = 本轮关闭，其余为具体档位。
+   *
+   * 缺省 = 走模型的 `reasoningEffort`，再缺省按平台归一默认（`MEDIUM`）。
+   * 与 {@link ChatOptions.requestReasoning} 的关系：后者是布尔总闸（结构化抽取显式传 `false`），
+   * 它优先于档位（`requestReasoning=false` ⇒ 无论选了什么都关）。
+   */
+  reasoningEffort?: ReasoningChoice
+  /**
    * 原样并入请求体的额外字段（`top_p` / 多模态 part 之类）。
    * **本层不校验它** —— 这是给 F 包留的逃生口：上游差异不该逼着改传输层。
    * ⚠️ 它在 `buildBody` 的最后被 `Object.assign` ⇒ **能覆盖**同名的协议字段（含 `tools`）。
@@ -338,6 +364,34 @@ function vendorThinkingBody(target: LlmTarget, requestReasoning: boolean): Recor
   return { thinking: { type: requestReasoning ? 'enabled' : 'disabled' } }
 }
 
+/**
+ * 本轮**有效思考档位**（P1-27b）。
+ *
+ * 解析顺序（子方案 §4.1）：`请求 reasoningEffort ?? 模型 reasoningEffort ?? MEDIUM`。
+ * 三种"不思考"的来源：① `requestReasoning=false`（结构化抽取）；② 本轮选中 `OFF`；
+ * ③ 模型 `supportsReasoning=false`。返回的 `legacyDefault=true` 表示档位来自**平台归一默认**
+ * —— Anthropic 据此继续用 2048 的存量预算（未配置档位的模型行为逐字不变）。
+ *
+ * ⚠️ 这里**不按 `reasoningLevels` 校验**：校验发生在服务层闸门（按本轮选中的模型）。
+ * 传输层只负责把"能到达这里的那一个档位"落成报文；否则手工构造的 target 会被多拦一道。
+ */
+function effectiveReasoning(
+  target: LlmTarget,
+  options: ChatOptions,
+): { level: ReasoningLevel | null; legacyDefault: boolean } {
+  if (options.reasoningEffort === 'OFF') return { level: null, legacyDefault: false }
+  if ((options.requestReasoning ?? target.supportsReasoning) === false) {
+    return { level: null, legacyDefault: false }
+  }
+  if (options.reasoningEffort !== undefined) {
+    return { level: options.reasoningEffort, legacyDefault: false }
+  }
+  if (target.reasoningEffort !== null) {
+    return { level: target.reasoningEffort, legacyDefault: false }
+  }
+  return { level: 'MEDIUM', legacyDefault: true }
+}
+
 // ═════════════════════════════════════════════════════════════════════
 // chat()：非流式
 // ═════════════════════════════════════════════════════════════════════
@@ -362,8 +416,8 @@ export async function chat(
   const protocol = protocolOf(target.protocol)
   const endpoint = endpointOf(target)
 
-  const requestReasoning = options.requestReasoning ?? target.supportsReasoning
-  const vendorThinking = vendorThinkingBody(target, requestReasoning)
+  const reasoning = effectiveReasoning(target, options)
+  const vendorThinking = vendorThinkingBody(target, reasoning.level !== null)
   // 报文形状（路径 / 字段名 / system 放哪 / 有没有必填项）全部由协议决定 —— 见 `./protocol.ts`
   const body = protocol.buildBody({
     model: target.modelName,
@@ -372,8 +426,9 @@ export async function chat(
     maxTokens: options.maxTokens,
     temperature: options.temperature,
     tools: options.tools,
-    // 已知默认开思考的模型用私有 `thinking` 对象控制（见 `vendorThinkingBody`），不再叠 `reasoning_effort`
-    requestReasoning: vendorThinking === null ? requestReasoning : undefined,
+    // 已知默认开思考的模型用私有 `thinking` 对象控制（见 `vendorThinkingBody`），不再叠档位参数
+    reasoningLevel: vendorThinking === null ? reasoning.level : null,
+    reasoningLegacyDefault: vendorThinking === null && reasoning.legacyDefault,
     extraBody: { ...(vendorThinking ?? {}), ...(options.extraBody ?? {}) },
   })
 
@@ -464,8 +519,8 @@ export async function chatStream(
     }
   }
 
-  const requestReasoning = options.requestReasoning ?? target.supportsReasoning
-  const vendorThinking = vendorThinkingBody(target, requestReasoning)
+  const reasoning = effectiveReasoning(target, options)
+  const vendorThinking = vendorThinkingBody(target, reasoning.level !== null)
   const body = protocol.buildBody({
     model: target.modelName,
     messages,
@@ -473,8 +528,9 @@ export async function chatStream(
     maxTokens: options.maxTokens,
     temperature: options.temperature,
     tools: options.tools,
-    // 已知默认开思考的模型用私有 `thinking` 对象控制（见 `vendorThinkingBody`），不再叠 `reasoning_effort`
-    requestReasoning: vendorThinking === null ? requestReasoning : undefined,
+    // 已知默认开思考的模型用私有 `thinking` 对象控制（见 `vendorThinkingBody`），不再叠档位参数
+    reasoningLevel: vendorThinking === null ? reasoning.level : null,
+    reasoningLegacyDefault: vendorThinking === null && reasoning.legacyDefault,
     extraBody: { ...(vendorThinking ?? {}), ...(options.extraBody ?? {}) },
   })
   // ⚠️ 刻意不写 `stream_options`（见文件头 ②）：它是 400 的常见来源，而 usage 只是锦上添花

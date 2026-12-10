@@ -766,5 +766,19 @@ export const APP_MESSAGES: Readonly<Record<string, AppMessageEntry>> = {
     names: []
   },
   // 工作区数据面切 host（P1-25d-3）：host 拒绝路径
-  "工作区路径被 host 拒绝：{0}": { key: "app.m359", names: ["p0"] }
+  "工作区路径被 host 拒绝：{0}": { key: "app.m359", names: ["p0"] },
+  // 工作区代理：非法路径（绝对路径 / .. / 空路径）—— 不要复用「该路径是一个文件」
+  "路径不合法：工作区只接受会话内相对路径（不能以 / 开头，不能包含 ..）": { key: "app.m360", names: [] },
+  // 工作区代理：Skill 目录是只读挂载
+  "Skill 目录是只读的，请用 read_skill_file 读取": { key: "app.m361", names: [] },
+  // 工作区代理：Skill 文件不存在
+  "Skill 文件不存在：{0}": { key: "app.m362", names: ["p0"] },
+  // 工作区代理：Skill 路径不合法 / 不是文件
+  "Skill 路径不合法：{0}": { key: "app.m363", names: ["p0"] },
+  // 工作区代理：Skill 文件不是文本
+  "Skill 文件「{0}」不是文本，请用 read_skill_file 或 bash 读取": { key: "app.m364", names: ["p0"] },
+  // P1-27b：本轮请求的思考档位不被所选模型支持
+  "本轮所选模型不支持思考档位「{0}」，请关闭思考或改用该模型支持的档位": { key: "app.m365", names: ["p0"] },
+  // P1-27b：模型默认思考档位必须属于其支持档位
+  "默认思考档位必须属于该模型支持的档位（没有档位时请清空）": { key: "app.m366", names: [] }
 }

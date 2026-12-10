@@ -65,6 +65,7 @@ import {
 } from './assetAcl.js'
 import { offsetPageOf } from './envelope.js'
 import { validationMessage } from './i18n/validation.js'
+import { REASONING_LEVELS } from './model.js'
 
 // ───────────────────────────── 取值域 ─────────────────────────────
 
@@ -336,6 +337,12 @@ export const agentModelOptionSchema = z.object({
   modelLabel: z.string(),
   /** 现在能否直接用于对话（`models.enabled && model_providers.enabled`） */
   available: z.boolean(),
+  /** P1-27：是否支持深度思考（对话页据此决定要不要画「思考档位」控件） */
+  supportsReasoning: z.boolean(),
+  /** P1-27：该模型支持的思考档位子集；空数组 = 只支持开/关 */
+  reasoningLevels: z.array(z.enum(REASONING_LEVELS)),
+  /** P1-27：默认思考档位；`null` = 未指定（请求缺省时按平台既有默认归一） */
+  reasoningEffort: z.enum(REASONING_LEVELS).nullable(),
 })
 export type AgentModelOption = z.infer<typeof agentModelOptionSchema>
 

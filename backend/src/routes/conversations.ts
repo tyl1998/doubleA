@@ -663,6 +663,8 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         // 附件（P1-4）：闸门内完成归属校验 + 取对象 + 图片 base64 / 文本解析；
         // 失败走前置信封（404/409/400），在写出任何 SSE 帧之前
         request.body.attachmentFileIds,
+        // P1-27b：本轮思考档位（聊天框控件）；闸门按本轮选中模型校验 "OFF 或支持档位"
+        request.body.reasoningEffort,
       )
       await streamChatReply({
         reply,
@@ -674,6 +676,10 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         // 已解析的附件（P1-4）——转交编排层拼报文 + 随用户消息落库
         attachments: sendable.attachments,
         target: sendable.target,
+        // P1-27b：把本轮档位带进流（ChatBot 转成上游协议参数）
+        ...(sendable.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: sendable.reasoningEffort }),
         // ⚠️ 判据来自闸门（= 库里的 `agents.type`），**不是请求体** —— 见 `ChatSendContext#agentType`
         producer: resolveChatProducer(sendable.agentType),
       })
@@ -712,6 +718,7 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         request.params.id,
         viewer,
         request.body.modelId,
+        request.body.reasoningEffort,
       )
       await streamChatReply({
         reply,
@@ -720,6 +727,9 @@ export function registerConversationRoutes(app: FastifyInstance): void {
         // 正文来自库里最后一条用户消息（闸门读出来的），**不是请求体** —— 见 `RegenerateContext`
         content: regenerable.content,
         target: regenerable.target,
+        ...(regenerable.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: regenerable.reasoningEffort }),
         producer: resolveChatProducer(regenerable.agentType),
         // ★ 锁已就绪 ⇒ 撤掉上一轮（在锁之后删才安全，见 `StreamChatReplyInput#onLockAcquired`）
         onLockAcquired: async () => {

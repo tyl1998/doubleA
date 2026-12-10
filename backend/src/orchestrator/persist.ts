@@ -124,6 +124,8 @@ export interface PersistRoundInput {
    * 不传 / 空数组 ⇒ 省键（本轮没有投递过的插话）。被撤回的插话由编排层摘掉后再传（见 `taskAgent.ts`）。
    */
   steers?: readonly SteerRecord[]
+  /** 本轮因输出 token 上限被截断（正文为空、thinking 吃光预算） */
+  truncated?: boolean
   usage: RoundUsage | null
   /**
    * 本轮的计量行（**P0-3-12**；TaskAgent 专属）。
@@ -206,6 +208,7 @@ export async function persistRoundQuietly(input: PersistRoundInput): Promise<str
     artifacts,
     model,
     steers,
+    truncated,
     usage,
     usageRecord,
     logger,
@@ -253,6 +256,7 @@ export async function persistRoundQuietly(input: PersistRoundInput): Promise<str
                 artifacts,
                 ...(model === undefined ? {} : { model }),
                 ...(steers === undefined ? {} : { steers }),
+                ...(truncated === true ? { truncated: true } : {}),
               }),
             ),
             // `tokens_*` 可空（`schema.prisma` 的说明：上游不给 usage 时就是不知道，不编一个 0）

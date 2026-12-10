@@ -363,18 +363,24 @@ fi
 # 后端本次要补的进程环境（release 文件 / 本地 builder 目标）
 BACKEND_EXTRA_ENV=()
 if [ "$DO_HOST" -eq 1 ]; then
-  # 容器里的 /api/sandbox/* 必须打到 **host listener**（P1-25 设计稿 §9），
-  # 不是 v1 的 relay，也不是网关。macOS / Windows 用 host.docker.internal。
+  # 容器里的 /api/sandbox/* 必须打到 **host listener**（P1-25 设计稿 §9），不是网关。
   # ⚠️ 控制面的执行面已固定为 host（e-4），不再有 SANDBOX_EXECUTION 开关。
-  CONTAINER_BACKEND_URL="http://host.docker.internal:${HOST_PORT}"
+  # ★ 地址优先用显式配置（infra/.env / 进程环境）：macOS / Windows 的沙箱在 internal 网络里
+  #   **解析不了 host.docker.internal**（OrbStack 实测 EAI_AGAIN），必须指向与沙箱网双宿的 relay
+  #   （infra/.env 默认 `http://doubulea-sandbox-relay:14001`，relay 再转发到 host listener）。
+  #   Linux 同宿主也可以直接用 relay（或显式给宿主机地址）；留空才退回 host.docker.internal。
+  CONTAINER_BACKEND_URL="$(env_any SANDBOX_BACKEND_URL)"
+  if [ -z "$CONTAINER_BACKEND_URL" ]; then
+    CONTAINER_BACKEND_URL="http://host.docker.internal:${HOST_PORT}"
+    case "$(uname -s)" in
+      Linux) warn 'Linux dev：host.docker.internal 不走 --add-host 时可能不可解析；建议在 infra/.env 显式给 SANDBOX_BACKEND_URL' ;;
+    esac
+  fi
   BACKEND_EXTRA_ENV+=(
     "SANDBOX_RELEASE_FILE=$RELEASE_FILE"
     "SANDBOX_BACKEND_URL=$CONTAINER_BACKEND_URL"
   )
   info "容器回调地址：SANDBOX_BACKEND_URL=${CONTAINER_BACKEND_URL}（host listener）"
-  case "$(uname -s)" in
-    Linux) warn 'Linux dev：host.docker.internal 不走 --add-host 时可能不可解析；容器回调可能需要改成网桥网关地址' ;;
-  esac
 fi
 if [ "$DO_BUILDER" -eq 1 ]; then
   BUILDER_URL_CFG="$(env_any SANDBOX_BUILDER_URL)"

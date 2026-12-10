@@ -250,11 +250,16 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
   check('F5 镜像引用是 {repo}@{digest}（不能只给裸 top digest）', argv[argv.length - 1] === image && DIGEST_RE.test(image.split('@')[1] ?? ''), argv[argv.length - 1])
   check('F6 `<no value>` / 空 ⇒ 没有 digest label', parseEgressDigestLabel('<no value>') === undefined && parseEgressDigestLabel('  ') === undefined && parseEgressDigestLabel(dig(2)) === dig(2))
 
-  // ensureEgress：digest 一致 ⇒ 不动容器（只做沙箱腿核对）
+  // ensureEgress：digest 一致且**在跑** ⇒ 不动容器（只做沙箱腿核对）
   const calls: string[][] = []
   const runner: CommandRunner = async (_command, args): Promise<CommandResult> => {
     calls.push([...args])
-    if (args[0] === 'inspect') return { code: 0, signal: null, stdout: `${dig(1)}\n`, stderr: '', spawnError: undefined }
+    if (args[0] === 'inspect') {
+      const format = args[2] ?? ''
+      if (format.includes('egressDigest')) return { code: 0, signal: null, stdout: `${dig(1)}|true\n`, stderr: '', spawnError: undefined }
+      if (format === '{{.State.Running}}') return { code: 0, signal: null, stdout: 'true\n', stderr: '', spawnError: undefined }
+      return { code: 0, signal: null, stdout: `${dig(1)}\n`, stderr: '', spawnError: undefined }
+    }
     if (args[0] === 'network' && args[1] === 'inspect') return { code: 0, signal: null, stdout: 'doubulea-egress other ', stderr: '', spawnError: undefined }
     return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
   }
@@ -268,16 +273,21 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
     probeRelay: async () => true,
   })
   const reused = await manager.ensureEgress()
-  check('F7 digest 一致 ⇒ `reused`（重启 host 不掐断正在跑的回合）', reused.action === 'reused', reused)
+  check('F7 digest 一致且在跑 ⇒ `reused`（重启 host 不掐断正在跑的回合）', reused.action === 'reused' && reused.state === 'running', reused)
   check('F8 digest 一致时**没有** rm / create / start', !calls.some((args) => args[0] === 'rm' || args[0] === 'create' || args[0] === 'start'), calls)
   const running = await manager.running()
-  check('F9 `running()`：digest 与期望一致 ⇒ sidecarsRunning=true', running.sidecarsRunning && running.detail === undefined, running)
+  check('F9 `running()`：egress + relay + docker-cli 容器都在跑 ⇒ sidecarsRunning=true', running.sidecarsRunning && running.detail === undefined, running)
 
   // digest 不一致 ⇒ 先删后建，再接沙箱腿
   const driftCalls: string[][] = []
   const driftRunner: CommandRunner = async (_command, args): Promise<CommandResult> => {
     driftCalls.push([...args])
-    if (args[0] === 'inspect') return { code: 0, signal: null, stdout: `${dig(9)}\n`, stderr: '', spawnError: undefined }
+    if (args[0] === 'inspect') {
+      const format = args[2] ?? ''
+      if (format.includes('egressDigest')) return { code: 0, signal: null, stdout: `${dig(9)}|true\n`, stderr: '', spawnError: undefined }
+      if (format === '{{.State.Running}}') return { code: 0, signal: null, stdout: 'true\n', stderr: '', spawnError: undefined }
+      return { code: 0, signal: null, stdout: `${dig(9)}\n`, stderr: '', spawnError: undefined }
+    }
     if (args[0] === 'network' && args[1] === 'inspect') return { code: 0, signal: null, stdout: 'other ', stderr: '', spawnError: undefined }
     return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
   }
@@ -308,7 +318,12 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
   // relay 探活失败 ⇒ 不 ready（绝不假装 sidecarsRunning=true）
   const relayDown = createSidecarManager({
     runner: async (_command, args): Promise<CommandResult> => {
-      if (args[0] === 'inspect') return { code: 0, signal: null, stdout: `${dig(1)}\n`, stderr: '', spawnError: undefined }
+      if (args[0] === 'inspect') {
+        const format = args[2] ?? ''
+        if (format.includes('egressDigest')) return { code: 0, signal: null, stdout: `${dig(1)}|true\n`, stderr: '', spawnError: undefined }
+        if (format === '{{.State.Running}}') return { code: 0, signal: null, stdout: 'true\n', stderr: '', spawnError: undefined }
+        return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
+      }
       return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
     },
     network: 'n',
@@ -319,12 +334,16 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
     probeRelay: async () => false,
   })
   const relayState = await relayDown.running()
-  check('F13 relay 不可达 ⇒ sidecarsRunning=false + relay-unreachable', !relayState.sidecarsRunning && relayState.detail === 'relay-unreachable', relayState)
+  check('F13 relay 端点不可达 ⇒ sidecarsRunning=false + relay-unreachable', !relayState.sidecarsRunning && relayState.detail === 'relay-unreachable', relayState)
 
   // 侧车跑的是旧 digest ⇒ stale（不假装就绪）
   const staleSidecar = createSidecarManager({
     runner: async (_command, args): Promise<CommandResult> => {
-      if (args[0] === 'inspect') return { code: 0, signal: null, stdout: `${dig(8)}\n`, stderr: '', spawnError: undefined }
+      if (args[0] === 'inspect') {
+        const format = args[2] ?? ''
+        if (format.includes('egressDigest')) return { code: 0, signal: null, stdout: `${dig(8)}|true\n`, stderr: '', spawnError: undefined }
+        return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
+      }
       return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
     },
     network: 'n',
@@ -465,6 +484,8 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
         const ref = args[args.length - 1] ?? ''
         return { code: ref.includes('@sha256:') ? 0 : 1, signal: null, stdout: `${JSON.stringify(ref.includes('@sha256:') ? [ref] : [])}\n`, stderr: '', spawnError: undefined }
       }
+      // relay / docker-cli 容器在跑（`docker inspect --format {{.State.Running}}`）
+      if (args[0] === 'inspect' && args[2] === '{{.State.Running}}') return { code: 0, signal: null, stdout: 'true\n', stderr: '', spawnError: undefined }
       return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
     },
     network: 'n',
@@ -474,7 +495,26 @@ section('F egress 侧车（两条腿 / digest 身份 / 幂等）')
     relayUrl: undefined,
   })
   const probe = await probeManager.probeUnmanaged()
-  check('F26 probeUnmanaged 用 repo@digest 判定 ⇒ imagesPresent=true', probe.imagesPresent && probe.actions.every((item) => item.detail.startsWith('镜像就绪')), probe)
+  check('F26 probeUnmanaged：镜像在 + 容器在跑 ⇒ imagesPresent=true 且 state=running', probe.imagesPresent && probe.actions.every((item) => item.state === 'running'), probe)
+
+  // ★ 2026-12-09 故障回归：镜像在磁盘上但**容器 Exited** ⇒ 必须报 stopped，不能报 running
+  const stoppedManager = createSidecarManager({
+    runner: async (_command, args): Promise<CommandResult> => {
+      if (args[0] === 'image' && args[1] === 'inspect') {
+        const ref = args[args.length - 1] ?? ''
+        return { code: 0, signal: null, stdout: `${JSON.stringify([ref])}\n`, stderr: '', spawnError: undefined }
+      }
+      if (args[0] === 'inspect' && args[2] === '{{.State.Running}}') return { code: 0, signal: null, stdout: 'false\n', stderr: '', spawnError: undefined }
+      return { code: 0, signal: null, stdout: '', stderr: '', spawnError: undefined }
+    },
+    network: 'n',
+    infra: { egress: dig(1), relay: dig(2), dockerCli: dig(3) },
+    repos: { egress: 'r/egress', relay: 'r/relay', dockerCli: 'r/docker-cli' },
+    egress: { containerName: 'e', policyDir: '/p', containerPolicyDir: '/c', containerPolicyPath: '/c/policy.json', port: 3128, modelIdleTimeoutMs: 1 },
+    relayUrl: undefined,
+  })
+  const stoppedProbe = await stoppedManager.probeUnmanaged()
+  check('F26b 镜像在但容器 Exited ⇒ state=stopped（不把「镜像就绪」当「在跑」）', stoppedProbe.imagesPresent && stoppedProbe.actions.every((item) => item.state === 'stopped'), stoppedProbe)
 
   // 首次侧车失败、下一拍恢复：health 的 ready 由实时状态推导，不需要重启
   const failedTick = liveHostReadiness({ coreReady: true, sidecarImagesPresent: true, sidecarsRunning: false, sidecarDetail: 'egress-sidecar-unlabeled' })

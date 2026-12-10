@@ -43,6 +43,7 @@ import type {
   ConversationListResult,
   MessageItem,
   MessagePageResult,
+  ReasoningChoice,
   RecallConversationResult,
   RemoveConversationResult,
   SetConversationAutoApproveResult,
@@ -421,12 +422,15 @@ export async function streamChat(
   signal?: AbortSignal,
   modelId?: string,
   attachmentFileIds?: readonly string[],
+  reasoningEffort?: ReasoningChoice,
 ): Promise<Awaited<ReturnType<typeof readChatEventStream>>> {
   const response = await openEventStream(`/api/conversations/${encodeURIComponent(conversationId)}/chat`, {
     // `modelId` 省略 ⇒ 走该会话智能体的默认模型；给了则必须是其模型池成员（后端校验）
     body: {
       content,
       ...(modelId === undefined ? {} : { modelId }),
+      // P1-27：本轮思考档位（省略 = 走模型默认；`OFF` = 本轮关闭）
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       // 附件（P1-4）：省略 / 空数组都不带这个键（服务层按"没有附件"处理）
       ...(attachmentFileIds === undefined || attachmentFileIds.length === 0
         ? {}
@@ -452,11 +456,16 @@ export async function streamRegenerate(
   handlers: StreamChatHandlers,
   signal?: AbortSignal,
   modelId?: string,
+  reasoningEffort?: ReasoningChoice,
 ): Promise<Awaited<ReturnType<typeof readChatEventStream>>> {
   const response = await openEventStream(
     `/api/conversations/${encodeURIComponent(conversationId)}/regenerate`,
     {
-      body: { ...(modelId === undefined ? {} : { modelId }) },
+      body: {
+        ...(modelId === undefined ? {} : { modelId }),
+        // P1-27：本轮思考档位（语义同 `/chat`）
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      },
       ...(signal === undefined ? {} : { signal }),
     },
   )

@@ -68,6 +68,7 @@ import {
   toolCallRecordSchema,
 } from './conversation.js'
 import { ERROR_CODES } from './errors.js'
+import { REASONING_CHOICES } from './model.js'
 
 // ───────────────────────────── 事件名与取值域 ─────────────────────────────
 
@@ -141,8 +142,12 @@ export const SSE_EVENT_NAMES = [
 export type SseEventName = (typeof SSE_EVENT_NAMES)[number]
 
 
-/** 流结束原因（`02` §5.1 的 `done.finishReason`）；`ERROR` 当前无产生路径，见文件头 ③ */
-export const CHAT_FINISH_REASONS = ['COMPLETE', 'STOPPED', 'ERROR'] as const
+/**
+ * 流结束原因（`02` §5.1 的 `done.finishReason`）。
+ * · `ERROR` 当前无产生路径，见文件头 ③；
+ * · `TRUNCATED` = 单 turn 只产出 thinking、正文为空（通常是输出 token 上限），前端提示后可继续。
+ */
+export const CHAT_FINISH_REASONS = ['COMPLETE', 'STOPPED', 'ERROR', 'TRUNCATED'] as const
 export type ChatFinishReason = (typeof CHAT_FINISH_REASONS)[number]
 
 /**
@@ -459,6 +464,20 @@ export type SseEvent = { [K in SseEventName]: { name: K; data: SsePayloadByName[
 export const MAX_CHAT_CONTENT_CHARS = 20_000
 
 /**
+ * P1-27：本轮思考档位（`OFF` + 模型支持的档位）。
+ *
+ * 缺省 = 走模型默认档位；服务层按**本轮选中模型**校验（`supportsReasoning=false`
+ * 或 `reasoningLevels=[]` 时只接受 `OFF` / 缺省）。
+ */
+const reasoningChoiceSchema = z.enum(REASONING_CHOICES, {
+  errorMap: () => ({
+    message: validationMessage('validation.model.reasoningLevelAllowed', {
+      allowed: REASONING_CHOICES.join('/'),
+    }),
+  }),
+})
+
+/**
  * `POST /api/conversations/:id/chat` 请求体（`02` §五 开头：`{ content, attachmentFileIds?[] }`）。
  *
  * `attachmentFileIds` 是**本轮附件**（P1-4）：先走 `POST /api/files/upload` 拿到 `fileId`，
@@ -486,6 +505,12 @@ export const chatRequestBodySchema = z.object({
    * 不存在 404。这样"对话时选具体模型"不必新建会话，也不会绕过智能体的模型白名单。
    */
   modelId: z.string().uuid(validationMessage('validation.chat.modelIdNotUuid')).optional(),
+  /**
+   * P1-27：**本轮思考档位**（聊天框的「思考档位」控件）。`OFF` = 本轮关闭思考，
+   * 其余值必须是**本轮选中模型**支持的档位；缺省 = 走模型默认档位。
+   * 它不是会话列，每轮随请求发送（切换模型时不受支持的档位由前端回落）。
+   */
+  reasoningEffort: reasoningChoiceSchema.optional(),
   attachmentFileIds: z
     .array(z.string().uuid(validationMessage('validation.chat.fileIdNotUuid')))
     .max(
@@ -512,6 +537,8 @@ export type ChatRequestBody = z.infer<typeof chatRequestBodySchema>
  */
 export const regenerateConversationBodySchema = z.object({
   modelId: z.string().uuid(validationMessage('validation.chat.modelIdNotUuid')).optional(),
+  /** P1-27：本轮思考档位（语义同 `chatRequestBodySchema.reasoningEffort`） */
+  reasoningEffort: reasoningChoiceSchema.optional(),
 })
 export type RegenerateConversationBody = z.infer<typeof regenerateConversationBodySchema>
 

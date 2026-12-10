@@ -192,6 +192,9 @@ role_backend_args() {
     -e CORS_ORIGINS="${CORS_ORIGINS:-}"
     -e CHATBOT_CONCURRENCY="${CHATBOT_CONCURRENCY:-50}" -e SANDBOX_CONCURRENCY="${SANDBOX_CONCURRENCY:-10}"
     -e SANDBOX_CALLBACK_PORT="${SANDBOX_CALLBACK_PORT:-13001}"
+    # 容器眼里的 host listener 地址：默认走本机 sandbox-host 角色起的 relay
+    # （relay listen=SANDBOX_CALLBACK_PORT，target=SANDBOX_HOST_PORT）。
+    -e SANDBOX_BACKEND_URL="${SANDBOX_BACKEND_URL:-http://${C_RELAY}:${SANDBOX_CALLBACK_PORT:-13001}}"
     -e SANDBOX_INSTANCE_ID="$INSTANCE_ID"
     -e SANDBOX_INSTANCE_ADVERTISE_ADDR="$ADVERTISE_ADDR"
     -e CONTROL_PLANE_ID="${CONTROL_PLANE_ID:-$INSTANCE_ID}"
@@ -453,8 +456,9 @@ role_start_relay() {
     docker run -d --name "$C_RELAY" --restart unless-stopped \
       --network bridge --add-host host.docker.internal:host-gateway \
       ${publish[@]+"${publish[@]}"} \
+      -e RELAY_LISTEN_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
       -e RELAY_TARGET_HOST="${RELAY_TARGET_HOST:-host.docker.internal}" \
-      -e RELAY_TARGET_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
+      -e RELAY_TARGET_PORT="${RELAY_TARGET_PORT:-${SANDBOX_HOST_PORT:-7300}}" \
       "$SIDECAR_RELAY_REF" >/dev/null || die "relay 起不来（docker logs ${C_RELAY}）"
     wait_up "$C_RELAY" 60
     ok 'sandbox-relay 已启动（按 release digest）'
@@ -524,7 +528,8 @@ role_host_actual_id() {
   printf '%s' "$body" | sed -n 's/.*"hostId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
 }
 
-# host：`/host/health` ready=true 且 `GET /host/sidecars` 三项 present（egress running / relay / docker-cli 镜像就绪）
+# host：`/host/health` ready=true 且 `GET /host/sidecars` 三项都 `status=running`
+# （egress 由 host 按 digest 起停；relay / docker-cli 由部署模板起，host 用容器 `State.Running` 如实判定）
 role_wait_host_ready() {
   local container="$1" timeout="${2:-600}" i=0 body='' probe_base=''
   while [ "$i" -lt "$timeout" ]; do
@@ -563,7 +568,7 @@ role_wait_host_ready() {
     attempt=$((attempt + 1)); sleep 5
   done
   printf '      %s\n' "$(printf '%s' "$sidecars" | cut -c1-300)"
-  die 'GET /host/sidecars 没有三项 present（relay / docker-cli 容器或镜像没起？看上一行）'
+  die 'GET /host/sidecars 三项不是都 running（egress 侧车没起 / relay / docker-cli 容器 Exited？看上一行与 docker ps -a）'
 }
 
 role_builder_idle() {

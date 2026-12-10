@@ -99,6 +99,7 @@ import { appMsg,
   type ListMessagesQuery,
   type MessageItem,
   type MessagePageResult,
+  type ReasoningChoice,
   type RecallConversationResult,
   type RemoveConversationResult,
   type RenameConversationBody,
@@ -902,6 +903,13 @@ export interface ChatSendContext {
   openKeyId?: string
   /** 本轮确认卡超时（秒）；仅开放层会传（Key 配了 `confirmTimeoutSec` 时），否则用全局默认 */
   confirmTimeoutSec?: number
+  /**
+   * 本轮请求的思考档位（P1-27b）：`undefined` = 走模型默认，`OFF` = 本轮关闭。
+   *
+   * 原样随请求透传进 `ChatProducerInput`（ChatBot 转成 `chatStream` 的 `reasoningEffort`）；
+   * 闸门已按**本轮选中模型**校验过（`OFF` 或该模型支持的档位）。
+   */
+  reasoningEffort?: ReasoningChoice
 }
 
 /** 只做归属校验（观察端点 `GET /:id/stream` 用：仅本人能看这条会话的帧流）；不是我的 / 不存在都 404 */
@@ -931,6 +939,29 @@ export async function getConversationRuntimeForViewer(
   })
   if (row === null) throw AppError.notFound(appMsg('app.m001'))
   return { id: row.id, runtime: row.runtime, codeMode: row.codeMode }
+}
+
+/**
+ * P1-27b：按**本轮选中的模型**校验思考档位。
+ *
+ * 口径（子方案 §3.2）：
+ *   · `undefined` = 走模型默认，任何模型都接受；
+ *   · `OFF` = 本轮关闭，任何模型都接受（`supportsReasoning=false` 时也只允许它与缺省）；
+ *   · 具体档位：必须 `supportsReasoning=true` 且落在 `reasoningLevels` 里；
+ *     `reasoningLevels=[]`（仅开/关，如 MiMo / DeepSeek 私有 thinking）⇒ 不接受具体档位。
+ *
+ * 不猜、不静默回落：前端在切换模型时会自己回落；绕过前端直接请求的客户端应当收到明确 400，
+ * 而不是"看起来生效、其实发了一个上游不认的参数"。
+ */
+function assertReasoningEffortSupported(target: LlmTarget, requested: ReasoningChoice | undefined): void {
+  if (requested === undefined || requested === 'OFF') return
+  if (
+    !target.supportsReasoning ||
+    target.reasoningLevels.length === 0 ||
+    !target.reasoningLevels.includes(requested)
+  ) {
+    throw AppError.validation(appMsg('app.m365', { p0: requested }))
+  }
 }
 
 /**
@@ -970,6 +1001,7 @@ export async function assertConversationSendable(
   viewer: ConversationViewer,
   requestedModelId?: string,
   attachmentFileIds?: readonly string[],
+  requestedReasoningEffort?: ReasoningChoice,
 ): Promise<ChatSendContext> {
   const db = getPrisma()
   const row = await db.conversation.findFirst({
@@ -1000,6 +1032,8 @@ export async function assertConversationSendable(
   // 是该 Agent 池的成员）。公开 Agent 引用 SHARED Provider 等于所属人自愿共享 Key 额度（用户定案）。
   // P1-18：模型上游凭据的主语 = **会话发起者**（`PER_USER` 模式的 Provider 取他的 Key，缺 ⇒ 424）
   const target = await resolveChatTarget(chosenModelId, viewer.id)
+  // P1-27b：本轮档位按**这个**模型校验（不是会话默认模型 —— 模型池允许本轮换模型）
+  assertReasoningEffortSupported(target, requestedReasoningEffort)
 
   // ③″ 附件（P1-4）：整段解析（归属校验 + 取对象 + 图片 base64 / 文本解析）都在服务层完成，
   //     编排层只拿结果 —— 于是"附件能不能用"的失败走**前置信封**（在写出任何 SSE 帧之前）。
@@ -1019,7 +1053,14 @@ export async function assertConversationSendable(
     }
   }
 
-  return { conversationId: row.id, agentId: row.agentId, target, agentType: row.agent.type, attachments }
+  return {
+    conversationId: row.id,
+    agentId: row.agentId,
+    target,
+    agentType: row.agent.type,
+    attachments,
+    ...(requestedReasoningEffort === undefined ? {} : { reasoningEffort: requestedReasoningEffort }),
+  }
 }
 
 // ═════════════════════════════════════════════════════════════════════
@@ -1067,8 +1108,15 @@ export async function assertConversationRegenerable(
   id: string,
   viewer: ConversationViewer,
   requestedModelId?: string,
+  requestedReasoningEffort?: ReasoningChoice,
 ): Promise<RegenerateContext> {
-  const sendable = await assertConversationSendable(id, viewer, requestedModelId)
+  const sendable = await assertConversationSendable(
+    id,
+    viewer,
+    requestedModelId,
+    undefined,
+    requestedReasoningEffort,
+  )
 
   const lastUser = await getPrisma().message.findFirst({
     where: { conversationId: id, role: 'USER' },

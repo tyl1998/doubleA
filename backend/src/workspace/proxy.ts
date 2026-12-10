@@ -30,7 +30,16 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 
-import { AppError, isWorkspaceTextMime } from '@doubulea/shared'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative as relativePath, sep } from 'node:path'
+
+import {
+  AppError,
+  appMsg,
+  isWorkspaceTextMime,
+  normalizeWorkspacePath,
+  workspaceMimeOf,
+} from '@doubulea/shared'
 
 import { config } from '../config.js'
 import { getLogger } from '../infra/logger.js'
@@ -43,11 +52,13 @@ import {
   sandboxTokenFromHeader,
   sendSandboxProxyError,
 } from '../sandbox/proxyAuth.js'
+import { SANDBOX_SKILLS_DIR, SANDBOX_WORK_DIR } from '../sandbox/spec.js'
 import { claimWorkspaceFile, releaseWorkspaceFile } from './claims.js'
 import { applyWorkspaceEdit, applyWorkspaceEdits } from './edit.js'
 import { resolveWorkspacePath } from './paths.js'
 import { assertWorkspaceWriteRate } from './rateLimit.js'
 import { ensureWorkspace, openWorkspaceFileSource, writeWorkspaceFile } from './service.js'
+import { workspaceContentIsBinary } from './store.js'
 
 /** 200 那一类的结果（见文件头"状态码的分界"） */
 export type WorkspaceProxyResult =
@@ -100,6 +111,98 @@ function agentAuthor(agentId: string): { actor: 'AGENT'; actorId: string } {
   return { actor: 'AGENT', actorId: agentId }
 }
 
+// ───────────────────── 容器绝对路径（/work、$HOME/.skills）─────────────────────
+
+const SKILL_PATH_PREFIX = `${SANDBOX_SKILLS_DIR}/`
+const WORK_PATH_PREFIX = `${SANDBOX_WORK_DIR}/`
+
+/**
+ * 容器里的 Skill 路径（`$HOME/.skills/**`）。
+ *
+ * 为什么要在工作区代理里认它：模型经常把 Skill 参考文件当成普通文件，用覆盖后的 `read`
+ * 传**绝对路径**（`/home/agent/.skills/...`）—— 以前会落到 `normalizeWorkspacePath` 的
+ * "非法路径"分支，复用 `app.m239`，于是用户看到的是"该路径是一个文件，请使用删除文件"。
+ * 现在：读请求直接从宿主 `SKILL_RUNTIME_ROOT/{conversationId}`（就是容器里那份只读挂载的源）
+ * 读出来；写/编辑明确拒绝（Skill 目录只读）。
+ */
+function isSkillPath(raw: string): boolean {
+  return raw === SANDBOX_SKILLS_DIR || raw.startsWith(SKILL_PATH_PREFIX)
+}
+
+/**
+ * 容器绝对路径 → 会话内相对路径：
+ * ` /work/foo` → `foo`；`/work` → `''`（根，后续按非法路径拒绝）；
+ * 其它（相对路径 / `/home/agent/.skills/...`）原样返回。
+ */
+function workspacePathForContainer(raw: string): string {
+  if (raw === SANDBOX_WORK_DIR) return ''
+  if (raw.startsWith(WORK_PATH_PREFIX)) return raw.slice(WORK_PATH_PREFIX.length)
+  return raw
+}
+
+/**
+ * 读 Skill 宿主副本里的一个文件（**只读**）。
+ *
+ * @returns `null` = 不是 Skill 路径（调用方继续按普通工作区路径处理）；
+ *          否则是给扩展的 200 结论（`ok:false` 也是结论，模型能读懂并换工具）。
+ */
+async function readSkillFileFromRuntime(
+  conversationId: string,
+  rawPath: string,
+): Promise<WorkspaceProxyResult | null> {
+  if (!isSkillPath(rawPath)) return null
+  if (rawPath === SANDBOX_SKILLS_DIR) {
+    return { ok: false, code: 'VALIDATION', message: appMsg('app.m363', { p0: rawPath }).text }
+  }
+  const relative = normalizeWorkspacePath(rawPath.slice(SKILL_PATH_PREFIX.length))
+  if (relative === null) {
+    return { ok: false, code: 'VALIDATION', message: appMsg('app.m363', { p0: rawPath }).text }
+  }
+
+  const root = join(config.skill.runtimeRoot, conversationId)
+  let realRoot: string
+  let realTarget: string
+  try {
+    realRoot = await realpath(root)
+    realTarget = await realpath(join(root, relative))
+  } catch {
+    return { ok: false, code: 'NOT_FOUND', message: appMsg('app.m362', { p0: rawPath }).text }
+  }
+  // realpath 之后再判包含性：`current/<slug>` 是软链，但仍必须落在本会话副本根内
+  const inside = relativePath(realRoot, realTarget)
+  if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    return { ok: false, code: 'VALIDATION', message: appMsg('app.m363', { p0: rawPath }).text }
+  }
+  let body: Buffer
+  try {
+    const info = await stat(realTarget)
+    if (!info.isFile()) {
+      return { ok: false, code: 'VALIDATION', message: appMsg('app.m363', { p0: rawPath }).text }
+    }
+    body = await readFile(realTarget)
+  } catch {
+    return { ok: false, code: 'NOT_FOUND', message: appMsg('app.m362', { p0: rawPath }).text }
+  }
+  const mime = workspaceMimeOf(relative)
+  if (!isWorkspaceTextMime(mime) || workspaceContentIsBinary(body)) {
+    return { ok: false, code: 'VALIDATION', message: appMsg('app.m364', { p0: rawPath }).text }
+  }
+  return {
+    ok: true,
+    path: rawPath,
+    // Skill 文件是只读副本，没有工作区版本号；0 = 只读（后续 write/edit 会被明确拒绝）
+    version: 0,
+    mime,
+    size: body.byteLength,
+    content: decodeTextBuffer(body).text,
+  }
+}
+
+/** Skill 目录是只读挂载：写/编辑统一回可读的拒绝结论（而不是落到"路径非法"） */
+function skillReadOnlyResult(): WorkspaceProxyResult {
+  return { ok: false, code: 'FORBIDDEN', message: appMsg('app.m361').text }
+}
+
 /** 把 `AppError` 翻成 200 那一类的结果（只翻领域的四种，其余交给外层 500） */
 function toFailure(error: AppError): WorkspaceProxyResult {
   const code =
@@ -132,7 +235,13 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
     if (!parsed.success) return sendSandboxProxyError(reply, 400, 'VALIDATION', '请求体不合法：需要 { path }')
 
     try {
-      const source = await openWorkspaceFileSource(auth.record.conversationId, parsed.data.path)
+      // ① Skill 只读副本：模型常拿 `read` + `$HOME/.skills/...` 绝对路径读参考文件，
+      //    直接映射到宿主 `SKILL_RUNTIME_ROOT/{conversationId}`，不再落到"非法路径"分支。
+      const skillRead = await readSkillFileFromRuntime(auth.record.conversationId, parsed.data.path)
+      if (skillRead !== null) return reply.send(skillRead)
+      // ② 容器里 `/work` 是工作区根：接受 `/work/foo`，等价于相对路径 `foo`（不改变相对路径语义）
+      const path = workspacePathForContainer(parsed.data.path)
+      const source = await openWorkspaceFileSource(auth.record.conversationId, path)
       // 二进制闸门（P6 · R6）：扩展名说文本、**内容**却含二进制字节 ⇒ 同样不交给引擎当文本（乱码）
       if (!isWorkspaceTextMime(source.mime) || source.binary) {
         return reply.send({
@@ -163,7 +272,10 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
     if (!parsed.success) {
       return sendSandboxProxyError(reply, 400, 'VALIDATION', '请求体不合法：需要 { path, content, baseVersion? }')
     }
-    const { path, content, baseVersion } = parsed.data
+    const { path: rawPath, content, baseVersion } = parsed.data
+    // Skill 目录是只读挂载：写/编辑一律回可读的拒绝结论，不再落到"路径非法"
+    if (isSkillPath(rawPath)) return reply.send(skillReadOnlyResult())
+    const path = workspacePathForContainer(rawPath)
 
     try {
       // 写入限流（P6 · R6）：超限抛 BUSY，由 `toFailure` 翻成 200 + `{ok:false,code:'BUSY'}` 回给引擎
@@ -206,7 +318,9 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
     if (!parsed.success) {
       return sendSandboxProxyError(reply, 400, 'VALIDATION', '请求体不合法：需要 { path, edits: [{ oldText, newText }] }')
     }
-    const { path, edits, oldString, newString, replaceAll, baseVersion } = parsed.data
+    const { path: rawPath, edits, oldString, newString, replaceAll, baseVersion } = parsed.data
+    if (isSkillPath(rawPath)) return reply.send(skillReadOnlyResult())
+    const path = workspacePathForContainer(rawPath)
 
     try {
       // 写入限流（P6 · R6）：edit 也是一次写

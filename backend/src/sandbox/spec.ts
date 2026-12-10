@@ -31,6 +31,8 @@ import {
   DEFAULT_UPSTREAM_PROTOCOL,
   SANDBOX_SPEC_SKILLS_DIR,
   SANDBOX_SPEC_WORK_DIR,
+  type ReasoningChoice,
+  type ReasoningLevel,
   type SandboxAgentRef,
   type SandboxSpec,
   type UpstreamProtocol,
@@ -413,6 +415,9 @@ export function workspaceMediationEnv(codeMode: boolean): Record<string, string>
  * | `DOUBULEA_LLM_MODEL` | `models.json` 的 `models[].id` | 上游 model id |
  * | `DOUBULEA_LLM_PROVIDER` | `models.json` 的 provider 键 | P0-3-5 用它拼 `--model <provider>/<model>` |
  * | `DOUBULEA_LLM_LABEL` | `models.json` 的 `models[].name` | 显示名（可选） |
+ * | `DOUBULEA_LLM_MAX_OUTPUT_TOKENS` | `models.json` 的 `models[].maxTokens` | 含 reasoning 的输出上限；缺省交给 pi |
+ * | `DOUBULEA_LLM_CONTEXT_WINDOW` | `models.json` 的 `models[].contextWindow` | 缺省交给 pi |
+ * | `DOUBULEA_LLM_REASONING` / `DOUBULEA_LLM_VISION` | `models.json` 的 `reasoning` / `input` | `1`/`0` |
  *
  * ⚠️ 名字统一加 `DOUBULEA_` 前缀是刻意的：pi 自己有一套 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`
  * 之类的**按 provider 名**取的变量，用了那些名字就等于把"我们注入的 Key"悄悄变成了
@@ -426,6 +431,14 @@ export const SANDBOX_LLM_ENV = {
   model: 'DOUBULEA_LLM_MODEL',
   provider: 'DOUBULEA_LLM_PROVIDER',
   label: 'DOUBULEA_LLM_LABEL',
+  /** 模型最大输出 token（含 reasoning）；缺省 = 交给 pi 的模型默认值 */
+  maxOutputTokens: 'DOUBULEA_LLM_MAX_OUTPUT_TOKENS',
+  /** 模型上下文窗口（`models.max_context`）；缺省 = 交给 pi 默认值 */
+  contextWindow: 'DOUBULEA_LLM_CONTEXT_WINDOW',
+  /** 是否支持/开启 reasoning（`1`/`0`） */
+  reasoning: 'DOUBULEA_LLM_REASONING',
+  /** 是否支持图片输入（`1`/`0`） */
+  vision: 'DOUBULEA_LLM_VISION',
 } as const
 
 /**
@@ -436,6 +449,54 @@ export const SANDBOX_LLM_ENV = {
  * `agents.model_id`），多注册几个 provider 只会让"这一轮到底用哪个"变成一个要读配置才知道的问题。
  */
 export const SANDBOX_PI_PROVIDER_ID = 'doubulea'
+
+/**
+ * pi 的**思考档位**（P1-27c）—— `--thinking` / `set_thinking_level` 的报文取值。
+ *
+ * 与 `shared` 的 `REASONING_LEVELS` 只差一个小写与一个 `off`：那是**模型能力**词表
+ * （没有 `off`，关闭由 `supportsReasoning` 表达），这里是**引擎报文**词表
+ * （`off` 就是"本轮关闭"，见 pi `docs/rpc-commands.md`）。
+ */
+export const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number]
+
+/** 模型档位 → pi 档位（一张表，避免 `.toLowerCase()` 的隐式约定漂移） */
+const PI_THINKING_LEVEL_OF: Readonly<Record<ReasoningLevel, PiThinkingLevel>> = {
+  MINIMAL: 'minimal',
+  LOW: 'low',
+  MEDIUM: 'medium',
+  HIGH: 'high',
+  XHIGH: 'xhigh',
+  MAX: 'max',
+}
+
+/**
+ * 模型档位 → pi 档位；`null` / 缺省返回 `undefined` = **不追加任何参数**（交给引擎默认）。
+ *
+ * 用途是新建容器时的启动兜底（{@link piRpcArgv}）：`--thinking` 只影响"第一轮派活之前"
+ * 的引擎初始状态，每轮真正生效的是 `set_thinking_level`（会话中途改档位不回收容器）。
+ */
+export function piThinkingLevelOf(level: ReasoningLevel | null | undefined): PiThinkingLevel | undefined {
+  return level === null || level === undefined ? undefined : PI_THINKING_LEVEL_OF[level]
+}
+
+/**
+ * 本轮**有效思考档位**（P1-27c）—— 与 ChatBot 的 `effectiveReasoning` 同一解析顺序：
+ * `请求 reasoningEffort ?? 模型默认 ?? MEDIUM`。
+ *
+ * pi 只认报文词表 ⇒ 三种"不思考"的来源（`OFF` / `supportsReasoning=false`）一律落成 `off`
+ * （"不请求思考"的引擎表达）。请求值已由服务层按本轮模型校验过，这里不再二次判断子集。
+ */
+export function piEffectiveThinkingLevel(input: {
+  requested?: ReasoningChoice
+  supportsReasoning: boolean
+  modelDefault: ReasoningLevel | null
+}): PiThinkingLevel {
+  const requested = input.requested
+  if (requested === 'OFF' || !input.supportsReasoning) return 'off'
+  const chosen: ReasoningLevel = requested ?? input.modelDefault ?? 'MEDIUM'
+  return PI_THINKING_LEVEL_OF[chosen]
+}
 
 /**
  * 容器主进程（= 引擎 pi）的命令行（**纯函数**，P0-3-5）。
@@ -462,8 +523,19 @@ export const SANDBOX_PI_PROVIDER_ID = 'doubulea'
  *    理由：这一处的每一段都是"引擎能不能说话"的必要条件，而重复的那一份是**常量**、
  *    不是另一个真相（改镜像 CMD 只影响"手 run"，不影响桥）。
  */
-export function piRpcArgv(modelName: string): string[] {
-  return ['--mode', 'rpc', '--provider', SANDBOX_PI_PROVIDER_ID, '--model', modelName, '--no-approve']
+export function piRpcArgv(modelName: string, thinkingLevel?: PiThinkingLevel): string[] {
+  return [
+    '--mode',
+    'rpc',
+    '--provider',
+    SANDBOX_PI_PROVIDER_ID,
+    '--model',
+    modelName,
+    '--no-approve',
+    // P1-27c：启动兜底（缺省 = 不加参数，行为与 P1-27 之前逐字一致）。
+    // 每轮真正生效的是 `set_thinking_level`，所以改档位不需要回收已有容器。
+    ...(thinkingLevel === undefined ? [] : ['--thinking', thinkingLevel]),
+  ]
 }
 
 /**
@@ -536,6 +608,13 @@ export interface SandboxLlmInput {
   baseUrl: string
   /** 明文 Key —— ⚠️ 调用方**不得**把它写进任何日志（见文件尾那段） */
   apiKey: string
+  /** 最大输出 token（含 reasoning）；`null`/缺省 = 不注入，交给 pi 默认值 */
+  maxOutputTokens?: number | null
+  /** 上下文窗口；`null`/缺省 = 不注入，交给 pi 默认值 */
+  contextWindow?: number | null
+  /** 能力位：写进 models.json 的 `reasoning` / `input` */
+  supportsReasoning?: boolean
+  supportsVision?: boolean
 }
 
 /**
@@ -557,6 +636,14 @@ export function sandboxLlmEnv(input: SandboxLlmInput): Record<string, string> {
     [SANDBOX_LLM_ENV.provider]: SANDBOX_PI_PROVIDER_ID,
   }
   if (input.label !== undefined && input.label !== '') env[SANDBOX_LLM_ENV.label] = input.label
+  if (input.maxOutputTokens !== undefined && input.maxOutputTokens !== null) {
+    env[SANDBOX_LLM_ENV.maxOutputTokens] = String(input.maxOutputTokens)
+  }
+  if (input.contextWindow !== undefined && input.contextWindow !== null) {
+    env[SANDBOX_LLM_ENV.contextWindow] = String(input.contextWindow)
+  }
+  env[SANDBOX_LLM_ENV.reasoning] = input.supportsReasoning === true ? '1' : '0'
+  env[SANDBOX_LLM_ENV.vision] = input.supportsVision === true ? '1' : '0'
   return env
 }
 

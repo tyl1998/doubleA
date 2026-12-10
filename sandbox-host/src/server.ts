@@ -339,6 +339,18 @@ export function createHostServer(options: HostServerOptions): HostServer {
     })
   })
 
+  /**
+   * ⚠️ **必须关掉 `requestTimeout`**（Node 18+ 默认 300000ms）：attach 的请求体是**长连接上行流**
+   * （一轮生成可能跑几十分钟、几十次工具调用），5 分钟时 Node 会按"请求体还没收完"把流 abort 掉。
+   * 症状（2026-12-09 实测）：`.dev-logs/backend.log` 在整 5 分钟后出现 `引擎桥断开：引擎已退出
+   * （连接出错：aborted）`，容器本身还 running（StdinOnce=false 已修），但这一轮直接报
+   * `UPSTREAM_ERROR` —— 看起来就是"跑着跑着就断"。
+   *
+   * `0` = 关闭这个总时限；`headersTimeout` / `keepAliveTimeout` 保持默认（它们只约束建连，
+   * 与本问题无关）。若将来要防恶意长请求，改成大于最长一轮的有限值，别恢复默认 300s。
+   */
+  server.requestTimeout = 0
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', `http://${options.config.advertiseHost}`)
     const pathname = url.pathname
@@ -583,19 +595,22 @@ export function createHostServer(options: HostServerOptions): HostServer {
     const probe = await manager.probeUnmanaged()
     const managed = probe.actions
     const running = await manager.running()
+    // egress 行用**它自己的**状态（不受 relay / docker-cli 影响 —— 那两项由 running() 一并聚合）
+    const egressState = await manager.egressStatus()
     const egressDigest = infra.egress
     const sidecars = [
       {
         artifact: 'egress' as const,
         managed: true,
-        status: running.sidecarsRunning ? ('running' as const) : running.detail === 'egress-sidecar-stale' ? ('stale' as const) : ('stopped' as const),
+        status: egressState.status,
         digest: egressDigest,
-        ...(running.detail === undefined ? {} : { detail: running.detail }),
+        ...(egressState.detail === undefined ? {} : { detail: egressState.detail }),
       },
       ...managed.map((item) => ({
         artifact: item.artifact,
         managed: false,
-        status: (item.detail.startsWith('镜像就绪') ? 'running' : 'missing') as 'running' | 'missing',
+        // 用**容器运行态**（不是"镜像在不在"）：镜像在磁盘上但容器 Exited ⇒ `stopped`，不能报 `running`
+        status: (item.state ?? 'missing') as 'running' | 'stopped' | 'missing',
         digest: infra[item.artifact as 'relay' | 'dockerCli'],
         detail: item.detail,
       })),

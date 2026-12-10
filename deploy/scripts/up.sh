@@ -319,8 +319,9 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
       docker network connect doubulea-sandbox "$C_BACKEND" >/dev/null 2>&1 || true
       docker run -d --name "$C_RELAY" --restart unless-stopped \
         --network bridge --add-host host.docker.internal:host-gateway \
+        -e RELAY_LISTEN_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
         -e RELAY_TARGET_HOST=host.docker.internal \
-        -e RELAY_TARGET_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
+        -e RELAY_TARGET_PORT="${RELAY_TARGET_PORT:-${SANDBOX_HOST_PORT:-7300}}" \
         "$RELAY_REF" >/dev/null \
         || die "relay 起不来（docker logs ${C_RELAY}）"
       docker network connect doubulea-sandbox "$C_RELAY" >/dev/null 2>&1 || true
@@ -334,8 +335,9 @@ if [ "$NODE_ROLE" = 'taskAgent' ]; then
     docker run -d --name "$C_RELAY" --restart unless-stopped \
       --network bridge --add-host host.docker.internal:host-gateway \
       -v "$DOCKER_DIR/sandbox-relay.mjs:/app/sandbox-relay.mjs:ro" \
+      -e RELAY_LISTEN_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
       -e RELAY_TARGET_HOST=host.docker.internal \
-      -e RELAY_TARGET_PORT="${SANDBOX_CALLBACK_PORT:-13001}" \
+      -e RELAY_TARGET_PORT="${RELAY_TARGET_PORT:-${SANDBOX_HOST_PORT:-7300}}" \
       --entrypoint node node:22-bookworm-slim /app/sandbox-relay.mjs >/dev/null \
       || die "relay 起不来（docker logs ${C_RELAY}）"
     docker network connect doubulea-sandbox "$C_RELAY" >/dev/null 2>&1 || true

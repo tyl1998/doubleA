@@ -1,0 +1,13 @@
+-- 模型池：对话模型的最大输出 token 数（含 reasoning/thinking）。
+--
+-- 为什么需要：沙箱引擎 pi 对自定义模型只拿到 `{id,name}` 时，会把 maxTokens 落到
+-- 默认 16384；reasoning 模型在长任务里可能把 16.4K 全花在 thinking 上，正文为空。
+-- 运行时读取的是 **模型池配置**（`models.max_output_tokens` → `resolveChatTarget`
+-- → `sandboxLlmEnv` → `gen-models.mjs` 的 `maxTokens`），迁移只负责建列。
+--
+-- ⚠️ 刻意**不**在这里回填任何具体模型的数值：
+--   · 每个模型的真实上限属于模型池配置，由管理员在模型表单里按上游能力填写；
+--   · 迁移里写死一个值，等于把一次性的补救固化成所有环境的默认，后续换模型/换供应商
+--     时反而更难发现"这个值是猜的"。
+-- 未配置（NULL）时行为与今天一致：不注入 `maxTokens`，交给引擎默认。
+ALTER TABLE "models" ADD COLUMN "max_output_tokens" INTEGER;

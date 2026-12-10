@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# ⚠️ P1-25e-4：**仅本地开发用（v1-only 便利件，不是 v2 部署路径）**。生产/预发的 沙箱中转 由 sandbox-host 角色按 release.json 的侧车 digest 起停；
-#    控制面镜像已不再携带本脚本，nodeBootstrap 也已删除 —— 这里只是给 `pnpm dev` 手工补环境。
+# ⚠️ 本地开发便利脚本：v2 部署里 relay 由 sandbox-host 角色按 release.json 的 infra.relay
+#    digest 起停（deploy/scripts/roles.sh#role_start_relay），这里只是给 `pnpm dev` 手工补环境。
+#    控制面镜像不携带本脚本。
 # =====================================================================
-# relay-up.sh — 起一个「两条腿」的沙箱中转容器（出口②：容器 → 后端）
+# relay-up.sh — 起一个「两条腿」的沙箱中转容器（出口②：容器 → sandbox-host listener）
 #
-# 【什么时候需要】只在「后端与 Docker 不同宿主」时 —— macOS（OrbStack）/
-#   Windows（Docker Desktop）上 Docker 跑在 Linux VM 里，bridge 网关是那台
-#   VM，容器到不了跑后端的宿主（P0-3-3 实测 `ENETUNREACH`）。
-#   生产（后端与 Docker 同宿主）**不需要**它：`manager.ts` 会把
-#   `SANDBOX_BACKEND_URL` 兜底成 `http://<沙箱网网关>:<SANDBOX_CALLBACK_PORT>`。
+# 【什么时候需要】macOS（OrbStack）/ Windows（Docker Desktop）上 Docker 跑在 Linux VM 里，
+#   沙箱所在的 internal bridge 到不了宿主；Linux 同宿主也统一走它，避免平台分叉。
+#   v2 里容器必须打到 **sandbox-host listener**（默认 :7300），不是 v1 backend callback：
+#   listen = SANDBOX_CALLBACK_PORT（容器看到的端口），target = SANDBOX_HOST_PORT（host listener）。
 #
 # 【两条腿】沙箱容器挂在 `doubulea-sandbox`（`Internal: true`）上：
-#   · 默认 bridge          → 够得着 host.docker.internal（后端那条腿）
+#   · 默认 bridge          → 够得着 host.docker.internal（host listener 那条腿）
 #   · doubulea-sandbox     → 沙箱容器够得着本中转（沙箱那条腿）
 #   只有一条腿的中转，在 internal 网络上等于没有。
 #
@@ -20,9 +20,9 @@
 #   网不在时会直接告诉你。
 #
 # 用法：
-#   bash infra/scripts/relay-up.sh                    # 默认端口取 infra/.env 的 SANDBOX_CALLBACK_PORT
+#   bash infra/scripts/relay-up.sh                    # listen=SANDBOX_CALLBACK_PORT，target=SANDBOX_HOST_PORT(7300)
 #   bash infra/scripts/relay-up.sh --write-env        # 顺便把两个 env 写进 infra/.env
-#   bash infra/scripts/relay-up.sh --target 10.0.0.5:14001   # 后端在别的机器
+#   bash infra/scripts/relay-up.sh --target host.docker.internal:7300   # 显式指定 host listener
 #   bash infra/scripts/relay-up.sh --port 14001 --name doubulea-sandbox-relay
 #
 # 停止：bash infra/scripts/relay-down.sh
@@ -70,15 +70,19 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# ★ 端口以 `infra/.env` 的 SANDBOX_CALLBACK_PORT 为准（与后端 listener 同一处口径）：
-#   relay 是**纯 TCP 转发**，listen 与 target 都是这个口 ⇒ 两边读同一个 env 才不会漂。
-#   显式传了 `--port` 就以命令行为准（给"后端在别的机器/别的端口"那种场景留口子）。
+# ★ 端口以 `infra/.env` 的 SANDBOX_CALLBACK_PORT 为准（v2 里这是**容器看到的** relay 端口）；
+#   目标端口默认取 `SANDBOX_HOST_PORT`（host listener，默认 7300），而不是 listen 端口 ——
+#   v2 的 `/api/sandbox/*` 入口在 sandbox-host，不再直连 v1 的 backend callback。
+#   显式传了 `--port` / `--target host:port` 就以命令行为准。
 if [ -z "$PORT_FROM_CLI" ]; then
   env_cb="$(awk -F= '$1=="SANDBOX_CALLBACK_PORT" {print $2}' "$ENV_FILE" 2>/dev/null | tail -1)"
   [ -n "$env_cb" ] && PORT="$env_cb"
 fi
 
-[ -n "$TARGET_PORT" ] || TARGET_PORT="$PORT"
+if [ -z "$TARGET_PORT" ]; then
+  env_host_port="$(awk -F= '$1=="SANDBOX_HOST_PORT" {print $2}' "$ENV_FILE" 2>/dev/null | tail -1)"
+  TARGET_PORT="${env_host_port:-7300}"
+fi
 
 C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_C=$'\033[36m'; C_D=$'\033[90m'; C_X=$'\033[0m'
 step() { printf '\n%s=== %s ===%s\n' "$C_C" "$1" "$C_X"; }
@@ -237,6 +241,7 @@ cat <<EOF
   日志：$DOCKER_BIN logs -f $NAME
   停止：bash infra/scripts/relay-down.sh
 
-  ⚠️ 生产（后端与 Docker 同宿主）**不需要**本中转：把 infra/.env 里
-     SANDBOX_BACKEND_URL / SANDBOX_LISTEN_HOST 留空即可（后端自动取沙箱网网关）。
+  ⚠️ v2：relay 的目标是 sandbox-host listener（默认 :7300）。生产由 sandbox-host 角色
+     起 relay 侧车（deploy/scripts/roles.sh#role_start_relay）；不要把 SANDBOX_BACKEND_URL
+     留空 —— v2 的 ensureSandbox 会直接报 NOT_CONFIGURED。
 EOF

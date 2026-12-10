@@ -18,7 +18,7 @@
  * | ✅ 停止路径（`taskAgent.ts` 收尾调用） | `closeSandboxRpc`（只拆连接；**容器保留**，2026-10-29 口径变更 —— 用户停止不再回收，下一轮复用同一容器） |
  * | P0-3-5 的引擎桥 | `SANDBOX_PI_PROVIDER_ID` + `SANDBOX_LLM_ENV` / `piRpcArgv`（拼容器命令行）、`SANDBOX_WORK_DIR` |
  * | 日志 / 将来的 `GET /api/tasks` | `getSandboxStats` / `getSandboxReaperStats` / `getSandboxListenerStats` / `getSandboxRpcStats` / `sandboxQueueDepth` |
- * | 诊断 / 纯函数核对 | `piApiForProtocol` / `piBaseUrlFor` / `sandboxLlmEnv`（LLM 目标的拼装，P0-3-4）、`piRpcArgv` 与 `createJsonlDecoder`（P0-3-5）、`readEngineUsage` / `isKnownEngineEventType` / **`engineTurnBoundaryOf`**（事件映射与用量归集，P0-3-6 / P0-3-12） |
+ * | 诊断 / 纯函数核对 | `piApiForProtocol` / `piBaseUrlFor` / `sandboxLlmEnv`（LLM 目标的拼装，P0-3-4）、`piRpcArgv` / `piThinkingLevelOf` / `piEffectiveThinkingLevel` 与 `createJsonlDecoder`（P0-3-5 / P1-27c）、`readEngineUsage` / `isKnownEngineEventType` / **`engineTurnBoundaryOf`**（事件映射与用量归集，P0-3-6 / P0-3-12） |
  */
 
 // 生命周期（拿、收、刷活跃、观测）
@@ -248,9 +248,13 @@ export {
 export {
   piApiForProtocol,
   piBaseUrlFor,
+  piEffectiveThinkingLevel,
   piRpcArgv,
+  piThinkingLevelOf,
   sandboxLlmEnv,
+  PI_THINKING_LEVELS,
   SANDBOX_LLM_ENV,
   SANDBOX_PI_PROVIDER_ID,
+  type PiThinkingLevel,
   type SandboxLlmInput,
 } from './spec.js'

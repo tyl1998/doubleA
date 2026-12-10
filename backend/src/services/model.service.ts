@@ -847,10 +847,13 @@ const MODEL_MANAGE_SELECT = {
   label: true,
   type: true,
   maxContext: true,
+  maxOutputTokens: true,
   embeddingDim: true,
   embeddingMultimodal: true,
   supportsVision: true,
   supportsReasoning: true,
+  reasoningLevels: true,
+  reasoningEffort: true,
   enabled: true,
   createdAt: true,
   updatedAt: true,
@@ -890,10 +893,13 @@ interface ModelRow {
   label: string
   type: ModelItem['type']
   maxContext: number | null
+  maxOutputTokens: number | null
   embeddingDim: number | null
   embeddingMultimodal: boolean
   supportsVision: boolean
   supportsReasoning: boolean
+  reasoningLevels: ModelItem['reasoningLevels']
+  reasoningEffort: ModelItem['reasoningEffort']
   enabled: boolean
   createdAt: Date
   updatedAt: Date
@@ -912,6 +918,8 @@ const MODEL_OPTION_SELECT = {
   embeddingDim: true,
   supportsVision: true,
   supportsReasoning: true,
+  reasoningLevels: true,
+  reasoningEffort: true,
   provider: { select: { name: true, credentialMode: true } },
 } as const
 
@@ -926,6 +934,8 @@ interface ModelOptionRow {
   embeddingDim: number | null
   supportsVision: boolean
   supportsReasoning: boolean
+  reasoningLevels: ModelOption['reasoningLevels']
+  reasoningEffort: ModelOption['reasoningEffort']
   provider: { name: string; credentialMode: ModelOption['providerCredentialMode'] }
 }
 
@@ -940,10 +950,13 @@ function toModelItem(row: ModelRow, viewer: AssetViewer): ModelItem {
     label: row.label,
     type: row.type,
     maxContext: row.maxContext,
+    maxOutputTokens: row.maxOutputTokens,
     embeddingDim: row.embeddingDim,
     embeddingMultimodal: row.embeddingMultimodal,
     supportsVision: row.supportsVision,
     supportsReasoning: row.supportsReasoning,
+    reasoningLevels: row.reasoningLevels,
+    reasoningEffort: row.reasoningEffort,
     enabled: row.enabled,
     agentCount: row._count.agentPool,
     knowledgeBaseCount: row._count.knowledgeBases,
@@ -970,6 +983,8 @@ function toModelOption(row: ModelOptionRow, myProviderKeyIds: ReadonlySet<string
     embeddingDim: row.embeddingDim,
     supportsVision: row.supportsVision,
     supportsReasoning: row.supportsReasoning,
+    reasoningLevels: row.reasoningLevels,
+    reasoningEffort: row.reasoningEffort,
     // P1-18：把"凭据模式 + 我有没有自己的 Key"随模型下发 —— 智能体表单据此就地提示
     // "选了它但还没配 Key，去「我的凭据」"。`providerUserHasKey` 只有布尔，凭据无明文。
     providerCredentialMode: row.provider.credentialMode,
@@ -1151,6 +1166,13 @@ export async function createModel(input: CreateModelBody, viewer: AssetViewer): 
   // ③ 向量模型：维度优先用请求里显式给的；否则**尽力**探测一次（探测失败不阻断保存，留空由管理员补填）
   const isEmbedding = input.type === 'EMBEDDING'
   const embeddingMultimodal = isEmbedding ? input.embeddingMultimodal ?? false : false
+  // P1-27b：向量模型不写思考能力；对话模型按输入落"支持档位 + 默认档位"。
+  // 默认档位必须属于支持档位（空集合时只能为 null）—— 与子方案 §3.1 / §八·2 同口径。
+  const reasoningLevels = isEmbedding ? [] : input.reasoningLevels ?? []
+  const reasoningEffort = isEmbedding ? null : input.reasoningEffort ?? null
+  if (reasoningEffort !== null && !reasoningLevels.includes(reasoningEffort)) {
+    throw AppError.validation(appMsg('app.m366'))
+  }
   let embeddingDim: number | null = null
   if (isEmbedding) {
     embeddingDim =
@@ -1167,12 +1189,15 @@ export async function createModel(input: CreateModelBody, viewer: AssetViewer): 
         type: input.type,
         // 向量模型不写对话侧字段（上下文/图片/思考），对话模型按输入写
         maxContext: isEmbedding ? null : input.maxContext ?? null,
+        maxOutputTokens: isEmbedding ? null : input.maxOutputTokens ?? null,
         embeddingDim,
         embeddingMultimodal,
         // 显式写出两个默认值：DB 默认也是 false/true，但"新模型默认启用、默认不支持图片"
         // 属于契约，不该藏在迁移里（与 createModelProvider 同款理由）
         supportsVision: isEmbedding ? false : input.supportsVision ?? false,
         supportsReasoning: isEmbedding ? false : input.supportsReasoning ?? false,
+        reasoningLevels,
+        reasoningEffort,
         enabled: input.enabled ?? true,
       },
       select: MODEL_MANAGE_SELECT,
@@ -1230,6 +1255,8 @@ export async function updateModel(id: string, input: UpdateModelBody, viewer: As
       type: true,
       embeddingDim: true,
       embeddingMultimodal: true,
+      reasoningLevels: true,
+      reasoningEffort: true,
       provider: { select: { createdBy: true, protocol: true } },
       // 与 `agentCount` / `removeModel` 同口径 = 默认模型 ∪ 模型池成员（池 ⊇ 默认 ⇒ 数池即可，见 MODEL_MANAGE_SELECT）。
       // 前端 `modelTypeChangeBlocked` 就是 `agentCount > 0`，两边必须同源，否则会出现"前端锁类型、后端却放行"。
@@ -1279,6 +1306,22 @@ export async function updateModel(id: string, input: UpdateModelBody, viewer: As
 
   const nextIsEmbedding = nextType === 'EMBEDDING'
   const nextMultimodal = nextIsEmbedding ? input.embeddingMultimodal ?? target.embeddingMultimodal : false
+  /**
+   * P1-27b：思考能力三态。向量模型强制清空；对话模型按输入走：
+   *   · `reasoningLevels`：不带 = 不动；`[]` = 清成仅开/关；数组 = 设置；
+   *   · `reasoningEffort`：不带 = 不动；`null` = 清空；值 = 设置。
+   * 校验放在**合并后的最终值**上 —— 只校验本次传入的那一半会漏掉"改了档位子集、
+   * 把原默认档位挤出集合"的情况（那会让下一次对话按一个不存在的档位发报文）。
+   */
+  const nextReasoningLevels = nextIsEmbedding ? [] : input.reasoningLevels ?? target.reasoningLevels
+  const nextReasoningEffort = nextIsEmbedding
+    ? null
+    : input.reasoningEffort !== undefined
+      ? input.reasoningEffort
+      : target.reasoningEffort
+  if (nextReasoningEffort !== null && !nextReasoningLevels.includes(nextReasoningEffort)) {
+    throw AppError.validation(appMsg('app.m366'))
+  }
   // 向量模型：维度优先用请求里显式给的；改名/维度缺失/切换了端点形状时尽力重探（失败留空，不阻断）
   let embeddingDimData: { embeddingDim?: number | null } = {}
   if (nextIsEmbedding) {
@@ -1307,12 +1350,26 @@ export async function updateModel(id: string, input: UpdateModelBody, viewer: As
         ...(input.type === undefined ? {} : { type: input.type }),
         // 向量模型不写对话侧字段（上下文/图片/思考）；对话模型按输入走三态
         ...(nextIsEmbedding
-          ? { maxContext: null, supportsVision: false, supportsReasoning: false, embeddingMultimodal: nextMultimodal }
+          ? {
+              maxContext: null,
+              maxOutputTokens: null,
+              supportsVision: false,
+              supportsReasoning: false,
+              reasoningLevels: [],
+              reasoningEffort: null,
+              embeddingMultimodal: nextMultimodal,
+            }
           : {
               // 三态落点：undefined = 不带这一列（不动）；null = 显式清空；number = 设置
               ...(input.maxContext === undefined ? {} : { maxContext: input.maxContext }),
+              ...(input.maxOutputTokens === undefined ? {} : { maxOutputTokens: input.maxOutputTokens }),
               ...(input.supportsVision === undefined ? {} : { supportsVision: input.supportsVision }),
               ...(input.supportsReasoning === undefined ? {} : { supportsReasoning: input.supportsReasoning }),
+              ...(input.reasoningLevels === undefined ? {} : { reasoningLevels: nextReasoningLevels }),
+              // 默认档位的三态按**合并后的值**写：档位子集被改成不含旧默认时可以显式带 null 清空
+              ...(nextReasoningEffort === target.reasoningEffort
+                ? {}
+                : { reasoningEffort: nextReasoningEffort }),
               ...(target.type === 'EMBEDDING' ? { embeddingMultimodal: false } : {}),
             }),
         ...embeddingDimData,
@@ -1532,8 +1589,11 @@ export async function resolveChatTarget(
       type: true,
       enabled: true,
       maxContext: true,
+      maxOutputTokens: true,
       supportsVision: true,
       supportsReasoning: true,
+      reasoningLevels: true,
+      reasoningEffort: true,
       providerId: true,
       provider: { select: { name: true, baseUrl: true, customUrl: true, enabled: true, protocol: true } },
     },
@@ -1562,8 +1622,11 @@ export async function resolveChatTarget(
     modelName: row.modelName,
     label: row.label,
     maxContext: row.maxContext,
+    maxOutputTokens: row.maxOutputTokens,
     supportsVision: row.supportsVision,
     supportsReasoning: row.supportsReasoning,
+    reasoningLevels: row.reasoningLevels,
+    reasoningEffort: row.reasoningEffort,
     providerId: row.providerId,
     providerName: row.provider.name,
     // 上游协议来自 **Provider**（不是模型）：同一 Provider 下所有模型走同一种协议
@@ -1742,8 +1805,12 @@ export async function probeModelChat(
     modelName: input.modelName,
     label: input.modelName,
     maxContext: null,
+    maxOutputTokens: null,
     supportsVision: false,
     supportsReasoning: false,
+    // P1-27b：探测不做思考（见上方注释），能力位取保守值
+    reasoningLevels: [],
+    reasoningEffort: null,
     providerId: input.providerId,
     providerName: credential.providerName,
     protocol: credential.protocol,

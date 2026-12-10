@@ -264,8 +264,10 @@ it('E3 ChatPage 头部 = 智能体 chip + 设置图标；会话控件走输入�
   includes(chatPage, 'ConversationSettings', '会话控件仍挂在 ChatPage 上（作为 ChatInput 的 controls）')
   includes(chatPage, 'chat__settings', '头部右侧是设置图标（进编辑智能体）')
   const settings = read('../src/features/chat/ConversationSettings.tsx')
-  notIncludes(settings, '<Popover', 'R3/R4：会话控件不再用 popover')
+  // P1-27d：控件条收敛为「模型 / 思考 / 自动审批 / 更多」——只有「更多」用 Popover 收低频项
   includes(settings, 'composer-control', 'R4：会话控件是图标按钮')
+  includes(settings, 'Popover', '「更多」用 Popover 收低频项')
+  includes(settings, 'MoreOutlined', '「更多」入口用 MoreOutlined')
 })
 
 it('E4 面板宽度按会话写进 localStorage（刷新恢复）', () => {
@@ -374,7 +376,7 @@ it('F8 新会话态开 Code 模式：第三列 = 空工作区占位（不回落�
   includes(panel, "t('workspace.placeholderEmpty')", '空态说明走 i18n key（指向"建会话后才创建工作区"）')
 })
 
-it('F9 非 Code 的产物面板可收起 / 展开（第三列开关）', () => {
+it('F9 非 Code 的产物面板可收起 / 展开（P1-27d：开关移到面板头 + 标题栏还原入口）', () => {
   const chatPage = read('../src/pages/chat/ChatPage.tsx')
   // 收起时摘掉 `chat--with-panel`（消息流占满整宽）；第三列渲染由 panelVisible 决定
   includes(chatPage, 'panelOpen', 'ChatPage 持有产物面板展开态')
@@ -384,10 +386,11 @@ it('F9 非 Code 的产物面板可收起 / 展开（第三列开关）', () => {
     '第三列可见性 = showPanel ∩ (codeMode ∪ panelOpen)',
   )
   includes(chatPage, "panelVisible ? ' chat--with-panel'", '收起时摘掉 chat--with-panel')
-  includes(chatPage, 'onTogglePanel={setPanelOpen}', '把开关接到会话控件')
-  const settings = read('../src/features/chat/ConversationSettings.tsx')
-  includes(settings, 'onTogglePanel', '会话控件暴露收起 / 展开回调')
-  includes(settings, 'FolderOpenOutlined', '收起 / 展开用图标按钮')
+  const artifactPanel = read('../src/features/chat/ArtifactPanel.tsx')
+  includes(artifactPanel, 'onCollapse', '收起开关在 ArtifactPanel 的 panel__head')
+  includes(chatPage, 'onCollapse={() => setPanelOpen(false)}', '把收起回调接到产物面板')
+  includes(chatPage, 'setPanelOpen(true)', '标题栏保留展开入口')
+  includes(chatPage, 'FolderOpenOutlined', '展开入口用图标按钮')
 })
 
 // ───────────────────────────── G 侧边栏两层（2026-10-26 修订） ─────────────────────────────
@@ -403,9 +406,9 @@ it('G1 ConvRail 分两层：上层平台功能、下层会话；旧的「管理�
   notIncludes(convRail, 'convrail__nav-item--sub', '不再有"展开后就地插入"的子项类')
 })
 
-it('G2 上层五个直达入口（凭据收进管理）+ 「管理 ▸」向右浮层展开', () => {
+it('G2 上层直达入口（含 Skill；凭据收进管理）+ 「管理 ▸」向右浮层展开', () => {
   const convRail = read('../src/features/chat/ConvRail.tsx')
-  includes(convRail, "['AG', 'KB', 'MC', 'TK', 'AH']", '直达入口：智能体/知识库/MCP/任务/会话产物')
+  includes(convRail, "['AG', 'KB', 'SK', 'MC', 'TK', 'AH']", '直达入口：智能体/知识库/Skill/MCP/任务/会话产物')
   notIncludes(convRail, "'CR', 'AH'", '我的凭据不再是一级直达入口')
   includes(convRail, 'manageOpen', '「管理」由浮层开关持有')
   includes(convRail, "placement=\"rightTop\"", '「管理」向右展开（不是就地）')

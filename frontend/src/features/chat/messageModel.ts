@@ -524,6 +524,8 @@ export function messageToView(item: MessageItem): ChatMessageView {
     model: pickModel(content),
     createdAt: item.createdAt,
     status: 'complete',
+    // 输出上限截断（2026-12-09）：落库标记让刷新后仍能提示
+    ...(content['truncated'] === true ? { finishReason: 'TRUNCATED' as const } : {}),
     // 每轮 token（P1-7）：来自消息行本身（不是 content 段），刷新后收尾行据此显示
     usage: usageOf(item),
   }

@@ -43,6 +43,7 @@ import type {
   ModelProviderItem,
   ModelType,
   ProviderCredentialMode,
+  ReasoningLevel,
   RemoteModelListResult,
   UpdateModelBody,
   UpdateModelProviderBody,
@@ -485,6 +486,8 @@ export interface ModelFormValues {
   type: ModelType
   /** `null` = 未填写（界面上显示"未知"）。⚠️ 与"清空"共用 `null`，靠**与已存值比较**区分 */
   maxContext: number | null
+  /** 最大输出 token（含 reasoning/thinking）。`null` = 交给引擎默认 */
+  maxOutputTokens: number | null
   /** **向量模型专属**：输出维度（可手动填写；留空则保存时后端尽力探测） */
   embeddingDim: number | null
   /** **向量模型专属**：是否走多模态 embedding 端点（`/embeddings/multimodal` + content 分片 input） */
@@ -492,6 +495,10 @@ export interface ModelFormValues {
   supportsVision: boolean
   /** 是否支持"深度思考"（reasoning / thinking）。对话链路会据此决定是否向上游请求思考 */
   supportsReasoning: boolean
+  /** P1-27：该模型支持的思考档位子集（空 = 只支持开/关） */
+  reasoningLevels: ReasoningLevel[]
+  /** P1-27：默认思考档位（必须属于 `reasoningLevels`；`null` = 未指定） */
+  reasoningEffort: ReasoningLevel | null
   enabled: boolean
 }
 
@@ -501,10 +508,13 @@ export const EMPTY_MODEL_FORM_VALUES: ModelFormValues = {
   label: '',
   type: 'CHAT',
   maxContext: null,
+  maxOutputTokens: null,
   embeddingDim: null,
   embeddingMultimodal: false,
   supportsVision: false,
   supportsReasoning: false,
+  reasoningLevels: [],
+  reasoningEffort: null,
   enabled: true,
 }
 
@@ -515,10 +525,13 @@ export function modelEditValuesOf(model: ModelItem): ModelFormValues {
     label: model.label,
     type: model.type,
     maxContext: model.maxContext,
+    maxOutputTokens: model.maxOutputTokens,
     embeddingDim: model.embeddingDim,
     embeddingMultimodal: model.embeddingMultimodal,
     supportsVision: model.supportsVision,
     supportsReasoning: model.supportsReasoning,
+    reasoningLevels: model.reasoningLevels,
+    reasoningEffort: model.reasoningEffort,
     enabled: model.enabled,
   }
 }
@@ -526,6 +539,17 @@ export function modelEditValuesOf(model: ModelItem): ModelFormValues {
 /** `maxContext` 的界面校验（与 `maxContextSchema` 同口径：1 ~ 1000 万整数） */
 export const MAX_CONTEXT_MIN = 1
 export const MAX_CONTEXT_MAX = 10_000_000
+/** 最大输出 token 的界面校验（与 `maxOutputTokensSchema` 同口径：1 ~ 100 万整数） */
+export const MAX_OUTPUT_TOKENS_MIN = 1
+export const MAX_OUTPUT_TOKENS_MAX = 1_000_000
+
+export function validateMaxOutputTokens(value: number | null, locale: Locale): string | null {
+  if (value === null) return null
+  if (!Number.isInteger(value)) return translate(locale, 'admin.maxOutputTokens.integer')
+  if (value < MAX_OUTPUT_TOKENS_MIN) return translate(locale, 'admin.maxOutputTokens.min', { min: MAX_OUTPUT_TOKENS_MIN })
+  if (value > MAX_OUTPUT_TOKENS_MAX) return translate(locale, 'admin.maxOutputTokens.max', { max: MAX_OUTPUT_TOKENS_MAX })
+  return null
+}
 
 export function validateMaxContext(value: number | null, locale: Locale): string | null {
   if (value === null) return null
@@ -557,8 +581,12 @@ export function buildCreateModelBody(values: ModelFormValues): CreateModelBody {
       : {
           // ⚠️ 留空 ⇒ **不带这个键**（`null` 与缺省在 create 侧同义，但"不带"更明确）
           ...(values.maxContext === null ? {} : { maxContext: values.maxContext }),
+          ...(values.maxOutputTokens === null ? {} : { maxOutputTokens: values.maxOutputTokens }),
           supportsVision: values.supportsVision,
           supportsReasoning: values.supportsReasoning,
+          // P1-27：空数组 = 只支持开/关；默认档位 `null` 与缺省同义（按平台默认归一）
+          reasoningLevels: values.reasoningLevels,
+          ...(values.reasoningEffort === null ? {} : { reasoningEffort: values.reasoningEffort }),
         }),
     enabled: values.enabled,
   }
@@ -602,8 +630,14 @@ export function buildModelUpdateBody(model: ModelItem, values: ModelFormValues):
     }
   } else {
     if (values.maxContext !== model.maxContext) body.maxContext = values.maxContext
+    if (values.maxOutputTokens !== model.maxOutputTokens) body.maxOutputTokens = values.maxOutputTokens
     if (values.supportsVision !== model.supportsVision) body.supportsVision = values.supportsVision
     if (values.supportsReasoning !== model.supportsReasoning) body.supportsReasoning = values.supportsReasoning
+    // P1-27：档位子集按集合比较（顺序无关）；默认档位三态同 `maxContext`（null = 清空）
+    if (!sameReasoningLevels(values.reasoningLevels, model.reasoningLevels)) {
+      body.reasoningLevels = values.reasoningLevels
+    }
+    if (values.reasoningEffort !== model.reasoningEffort) body.reasoningEffort = values.reasoningEffort
   }
 
   if (values.enabled !== model.enabled) body.enabled = values.enabled
@@ -657,6 +691,13 @@ export const MODEL_TYPE_LOCKED_REASON_KEY: MessageKey = 'admin.typeLockedReason'
  * （`shared#embeddingModelAllowedOnProtocol`），前端按同一判据把提示写在表单里。
  */
 export const MODEL_TYPE_HINT_KEY: MessageKey = 'admin.modelTypeHint'
+
+/** P1-27：档位子集按**集合**比较（多选的勾选顺序不该被当成一次改动） */
+function sameReasoningLevels(a: readonly ReasoningLevel[], b: readonly ReasoningLevel[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(a)
+  return b.every((level) => set.has(level))
+}
 
 /**
  * 删模型前的"点下去会怎样"。`null` = 可以直接删（走 Popconfirm）。

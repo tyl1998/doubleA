@@ -163,11 +163,11 @@ function passThroughHeaders(headers: Record<string, string | string[]>): Record<
 }
 
 export function registerSandboxInternalRoutes(app: FastifyInstance): void {
-  // ⚠️ 内部入口要**原始字节**（签名覆盖 body，不能先反序列化）⇒ 这条前缀整体用 `parseAs: 'buffer'`
-  app.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => {
-    done(null, body)
-  })
-
+  // ⚠️ 内部入口要**原始字节**（签名覆盖 body，不能先反序列化）⇒ 这条前缀整体用 `parseAs: 'buffer'`。
+  // ⚠️ 但 Fastify 内置的 `application/json` 解析器**优先于** `*`：在根作用域直接挂 `*` 时，
+  //    JSON 回调的 body 已被解析成对象，验签只能按空 body 算 ⇒ 必然 `BAD_SIGNATURE`。
+  //    解析器是**插件作用域**的，所以真正的注册放在本函数末尾的独立 scope 里（先清空再挂 `*`）；
+  //    根作用域不能动，否则所有普通 JSON 路由都会拿到 Buffer。
   const handleWorkspaceCallback = async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const raw = request.body
     const body = Buffer.isBuffer(raw) ? raw : typeof raw === 'string' ? Buffer.from(raw, 'utf8') : Buffer.alloc(0)
@@ -287,9 +287,17 @@ export function registerSandboxInternalRoutes(app: FastifyInstance): void {
     return reply.code(relayed.status).send({ error: { code: relayed.code, message: relayed.message } })
   }
 
-  // ⚠️ 每个方法都挂（容器侧都是 POST；HEAD/OPTIONS 不挂 —— 没有客户端会那么调）
-  for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) {
-    app.route({ method, url: '/internal/sandbox/*', handler: handle })
-    app.route({ method, url: '/internal/workspace/*', handler: handle })
-  }
+  // ⚠️ 每个方法都挂（容器侧都是 POST；HEAD/OPTIONS 不挂 —— 没有客户端会那么调）。
+  // ⚠️ 必须放进**独立插件作用域**：内容类型解析器按 scope 继承，只有在该 scope 里清空并重挂
+  //    才能让 `application/json` 也走 buffer（根作用域的解析器不能动，见函数开头的注释）。
+  void app.register(async (scope: FastifyInstance) => {
+    scope.removeAllContentTypeParsers()
+    scope.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => {
+      done(null, body)
+    })
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      scope.route({ method, url: '/internal/sandbox/*', handler: handle })
+      scope.route({ method, url: '/internal/workspace/*', handler: handle })
+    }
+  })
 }

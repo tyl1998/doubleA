@@ -129,7 +129,10 @@ export async function planeIsEmpty(plane: WorkspaceBytePlane): Promise<boolean> 
 export function planeRelativeOf(plane: WorkspaceBytePlane, rawPath: unknown): string {
   if (plane.mode === 'host') {
     const relative = normalizeWorkspacePath(rawPath)
-    if (relative === null) throw AppError.validation(appMsg('app.m239'))
+    // ⚠️ 不要复用 `app.m239`（"该路径是一个文件，请使用删除文件"）：那是**删除目录时的领域结论**。
+    //    这里失败的原因只是"路径不是合法的会话内相对路径"（绝对路径 / `..` / 空 / NUL），
+    //    复用会让调用方（尤其容器里的 read/write/edit）看到完全错误的提示。
+    if (relative === null) throw AppError.validation(appMsg('app.m360'))
     return relative
   }
   return resolveLocalPath(plane.rootPath, rawPath).relative

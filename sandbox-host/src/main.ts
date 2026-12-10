@@ -198,6 +198,10 @@ async function main(): Promise<void> {
       modelIdleTimeoutMs: config.egress.modelIdleTimeoutMs,
     },
     relayUrl: config.relayUrl,
+    containerNames: {
+      relay: config.sidecars.relayContainer,
+      dockerCli: config.sidecars.dockerCliContainer,
+    },
     log: (level, fields, message) => logger[level](fields, message),
   })
 

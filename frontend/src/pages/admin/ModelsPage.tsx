@@ -37,6 +37,7 @@ import {
   MODEL_TYPES,
   MODEL_TYPE_KEY,
   PROVIDER_CREDENTIAL_MODE_KEY,
+  REASONING_LEVEL_KEY,
   UPSTREAM_PROTOCOL_KEY,
   type ModelItem,
   type ModelProviderItem,
@@ -361,6 +362,15 @@ export function ModelsPage() {
         ),
     },
     {
+      title: t('models.colMaxOutput'),
+      dataIndex: 'maxOutputTokens',
+      width: 120,
+      align: 'right',
+      render: (_, model) => (
+        <span className="num">{model.type === 'EMBEDDING' ? '—' : maxContextText(model.maxOutputTokens, locale)}</span>
+      ),
+    },
+    {
       title: t('models.colVision'),
       dataIndex: 'supportsVision',
       width: 70,
@@ -372,11 +382,18 @@ export function ModelsPage() {
     {
       title: t('models.colReasoning'),
       dataIndex: 'supportsReasoning',
-      width: 70,
+      width: 90,
       align: 'center',
-      render: (_, model) => (
-        <span className="num">{model.type === 'EMBEDDING' ? '—' : model.supportsReasoning ? '✓' : '—'}</span>
-      ),
+      render: (_, model) => {
+        if (model.type === 'EMBEDDING' || !model.supportsReasoning) return <span className="num">—</span>
+        // P1-27：有档位时显示默认档位（`✓ 中`）；只有开/关时显示 `✓`
+        const level = model.reasoningEffort === null ? null : t(REASONING_LEVEL_KEY[model.reasoningEffort])
+        return (
+          <span className="num" title={t('models.colReasoningTip')}>
+            {level === null ? '✓' : `✓ ${level}`}
+          </span>
+        )
+      },
     },
     {
       title: t('models.colStatus'),

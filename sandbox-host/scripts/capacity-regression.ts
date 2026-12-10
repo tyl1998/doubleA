@@ -159,7 +159,7 @@ interface FakeDockerOptions {
 
 interface FakeDockerState {
   calls: DockerCall[]
-  containers: Map<string, { name: string; labels: Record<string, string>; running: boolean; status: string; image: string; imageDigest?: string; createdAt: string }>
+  containers: Map<string, { name: string; labels: Record<string, string>; running: boolean; status: string; image: string; imageDigest?: string; createdAt: string; stdinOnce?: boolean }>
   networks: Set<string>
   /** `start` 失败（模拟镜像坏了） */
   failStart?: boolean
@@ -220,6 +220,23 @@ function fakeDocker(options: FakeDockerOptions = {}): { runner: CommandRunner; s
       state.containers.set(id, { name, labels, running: false, status: 'created', image, createdAt: new Date(1_700_000_000_000).toISOString() })
       return ok(`${id}\n`)
     }
+    // `docker run --detach`（沙箱建容器走这条：建 + 起原子；桩里直接落成 running）
+    if (sub === 'run') {
+      const name = args[args.indexOf('--name') + 1] ?? ''
+      if (options.conflictName !== undefined && name === options.conflictName) return fail(`docker: Error response from daemon: Conflict. The container name "/${name}" is already in use by container "x".`)
+      if (state.failStart === true) return fail('docker: Error response from daemon: failed to create task for container: exec: "x": executable file not found')
+      const labels: Record<string, string> = {}
+      for (let index = 0; index < args.length; index += 1) {
+        if (args[index] !== '--label') continue
+        const pair = args[index + 1] ?? ''
+        const at = pair.indexOf('=')
+        if (at > 0) labels[pair.slice(0, at)] = pair.slice(at + 1)
+      }
+      const image = imageArgOf(args)
+      const id = idOf()
+      state.containers.set(id, { name, labels, running: true, status: 'running', image, createdAt: new Date(1_700_000_000_000).toISOString() })
+      return ok(`${id}\n`)
+    }
     if (sub === 'start') {
       const container = find(args[1] ?? '')
       if (container === undefined) return fail(`Error response from daemon: No such container: ${args[1] ?? ''}`)
@@ -261,7 +278,7 @@ function fakeDocker(options: FakeDockerOptions = {}): { runner: CommandRunner; s
           Name: `/${container.name}`,
           Created: container.createdAt,
           State: { Running: container.running, Status: container.status, ExitCode: container.running ? 0 : 137 },
-          Config: { Labels: container.labels },
+          Config: { Labels: container.labels, StdinOnce: container.stdinOnce === true },
           RepoDigests: [`registry.local.example/doubulea/sandbox-runtime@${container.imageDigest ?? container.image}`],
         }),
       )
@@ -535,14 +552,14 @@ async function main(): Promise<void> {
     check('D1 首次 create ⇒ created', first.ok && first.value.outcome === 'created' && hostCreateResultSchema.safeParse(first.value).success, first)
     const containerId = first.ok && first.value.outcome === 'created' ? first.value.containerId : ''
     check('D2 create 之后名额占 1', env.ledger.slotsUsed === 1 && env.lifecycle.capacity().slotsUsed === 1, env.lifecycle.capacity())
-    check('D3 docker create 的 argv 里带 toolkit / agent 挂载（host 侧物化目录）', env.docker.state.calls.some((call) => call.args[0] === 'create' && call.args.some((arg) => String(arg).includes('dst=/opt/toolbox'))))
+    check('D3 docker run -d 的 argv 里带 toolkit / agent 挂载（host 侧物化目录）', env.docker.state.calls.some((call) => call.args[0] === 'run' && call.args.some((arg) => String(arg).includes('dst=/opt/toolbox'))))
 
     const again = await env.lifecycle.create({ spec: makeSpec(), requestId: 'r-2' })
     check('D4 同规格再来一次 ⇒ reused **同一个 containerId**（§3.3 幂等）', again.ok && again.value.outcome === 'reused' && again.value.containerId === containerId, again)
     check('D5 reused 不新增占用（仍是 1 个名额）', env.ledger.slotsUsed === 1, env.ledger.snapshot())
 
     const retry = await env.lifecycle.create({ spec: makeSpec(), requestId: 'r-1' })
-    check('D6 同一 requestId 重试 ⇒ 命中缓存，**不再 docker create**', retry.ok && env.docker.state.calls.filter((call) => call.args[0] === 'create').length === 1, env.docker.state.calls.filter((call) => call.args[0] === 'create').length)
+    check('D6 同一 requestId 重试 ⇒ 命中缓存，**不再 docker run -d**', retry.ok && env.docker.state.calls.filter((call) => call.args[0] === 'run').length === 1, env.docker.state.calls.filter((call) => call.args[0] === 'run').length)
 
     // 四维不匹配（runtime 换了）⇒ 旧容器先删、再建
     const changed = await env.lifecycle.create({
@@ -559,7 +576,7 @@ async function main(): Promise<void> {
     const results = await Promise.all(Array.from({ length: 5 }, (_item, index) => concurrent.lifecycle.create({ spec: makeSpec({ conversationId: 'c-conc' }), requestId: `conc-${String(index)}` })))
     const createdIds = new Set(results.flatMap((result) => (result.ok && result.value.outcome !== 'queued' ? [result.value.containerId] : [])))
     check('D10 并发 create 只产出一套容器（同一个 containerId）', createdIds.size === 1, [...createdIds])
-    check('D11 docker create 只被调了一次', concurrentDocker.state.calls.filter((call) => call.args[0] === 'create').length === 1, concurrentDocker.state.calls.filter((call) => call.args[0] === 'create').length)
+    check('D11 docker run -d 只被调了一次', concurrentDocker.state.calls.filter((call) => call.args[0] === 'run').length === 1, concurrentDocker.state.calls.filter((call) => call.args[0] === 'run').length)
     check('D12 并发后名额**恰好**占 1（不多占也不漏占）', concurrent.ledger.slotsUsed === 1, concurrent.ledger.snapshot())
 
     // 容量满 ⇒ 排队（不建容器）
@@ -567,7 +584,7 @@ async function main(): Promise<void> {
     const holder = await full.lifecycle.create({ spec: makeSpec({ conversationId: 'c-occupy' }), requestId: 'occupy' })
     const queued = await full.lifecycle.create({ spec: makeSpec({ conversationId: 'c-wait' }), requestId: 'wait' })
     check('D13 名额满 ⇒ queued + 位次 + ticket（**不建容器**）', holder.ok && queued.ok && queued.value.outcome === 'queued' && queued.value.position === 1, queued)
-    check('D14 排队时 docker create 只调过一次（那次是 holder）', full.docker.state.calls.filter((call) => call.args[0] === 'create').length === 1)
+    check('D14 排队时 docker run -d 只调过一次（那次是 holder）', full.docker.state.calls.filter((call) => call.args[0] === 'run').length === 1)
     check('D15 capacity/release 释放后队头被提升', full.lifecycle.releaseCapacity({ conversationId: 'c-occupy' }).freed && full.ledger.has('c-wait'), full.ledger.snapshot())
 
     // start 失败 ⇒ 回滚（删容器 + 放名额 + 返回失败）
@@ -614,6 +631,19 @@ async function main(): Promise<void> {
     })
     const adopted = await conflict.lifecycle.create({ spec: makeSpec({ conversationId: 'c-conflict' }), requestId: 'conflict' })
     check('D24 容器名冲突 + 同名容器四维匹配 ⇒ 复用它（不建第二套）', adopted.ok && adopted.value.outcome === 'reused' && adopted.value.containerId === 'existing-id', adopted)
+
+    // ★ 2026-12-09 故障回归：旧版 `docker create -i` 建出的容器 `StdinOnce=true` ⇒ attach 一断开就关容器
+    //   stdin、引擎读到 EOF 直接退（"停止会话即杀容器、下一条消息必 engine-exited"）。复用前必须自愈成新容器。
+    const legacyDocker = fakeDocker()
+    const legacy = makeLifecycle({ docker: legacyDocker })
+    // 先正常建一套（新逻辑 ⇒ StdinOnce=false），再把桩里这条改成"旧容器"形态（StdinOnce=true）
+    const legacyCreated = await legacy.lifecycle.create({ spec: makeSpec({ conversationId: 'c-legacy' }), requestId: 'legacy-1' })
+    const legacyFirstId = legacyCreated.ok && legacyCreated.value.outcome === 'created' ? legacyCreated.value.containerId : ''
+    const legacyRow = legacyDocker.state.containers.get(legacyFirstId)
+    if (legacyRow !== undefined) legacyRow.stdinOnce = true
+    const healed = await legacy.lifecycle.create({ spec: makeSpec({ conversationId: 'c-legacy' }), requestId: 'legacy-2' })
+    check('D26 复用前发现旧容器 StdinOnce=true ⇒ 先删后建成新容器（换 containerId）', healed.ok && healed.value.outcome === 'created' && healed.value.containerId !== legacyFirstId, healed)
+    check('D27 自愈时旧容器被 rm（不留 StdinOnce=true 的老容器）', legacyDocker.state.calls.some((call) => call.args[0] === 'rm' && call.args.includes(legacyFirstId)), legacyDocker.state.calls.filter((call) => call.args[0] === 'rm'))
 
     // 不存在的容器清单：list 只回沙箱容器
     const listing = await idem.lifecycle.listContainers({})
@@ -808,7 +838,7 @@ async function main(): Promise<void> {
     const heldStore: Record<string, string> = { 'sandbox:owner:c-busy': JSON.stringify({ instanceId: 'h-other', at: 9 }) }
     const busy = makeLifecycle({ owner: { hostId: 'h-open', redis: heldStore } })
     const blocked = await busy.lifecycle.create({ spec: makeSpec({ conversationId: 'c-busy' }), requestId: 'busy' })
-    check('G9 抢不到 owner ⇒ 409 owner-held，**不建容器**', !blocked.ok && blocked.error.status === 409 && blocked.error.reason === 'owner-held' && busy.docker.state.calls.filter((call) => call.args[0] === 'create').length === 0, blocked)
+    check('G9 抢不到 owner ⇒ 409 owner-held，**不建容器**', !blocked.ok && blocked.error.status === 409 && blocked.error.reason === 'owner-held' && busy.docker.state.calls.filter((call) => call.args[0] === 'run').length === 0, blocked)
     check('G10 抢不到 ⇒ 名额被退回（不泄漏名额）', busy.ledger.slotsUsed === 0, busy.ledger.snapshot())
   }
 

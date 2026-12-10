@@ -140,7 +140,17 @@ const AGENT_SELECT = {
     orderBy: { modelId: 'asc' },
     select: {
       modelId: true,
-      model: { select: { modelName: true, label: true, enabled: true, provider: { select: { enabled: true } } } },
+      model: {
+        select: {
+          modelName: true,
+          label: true,
+          enabled: true,
+          supportsReasoning: true,
+          reasoningLevels: true,
+          reasoningEffort: true,
+          provider: { select: { enabled: true } },
+        },
+      },
     },
   },
   creator: { select: { username: true, nickname: true } },
@@ -167,7 +177,15 @@ interface AgentRow {
   model: { modelName: string; label: string; enabled: boolean; provider: { enabled: boolean } } | null
   pool: {
     modelId: string
-    model: { modelName: string; label: string; enabled: boolean; provider: { enabled: boolean } }
+    model: {
+      modelName: string
+      label: string
+      enabled: boolean
+      supportsReasoning: boolean
+      reasoningLevels: AgentItem['models'][number]['reasoningLevels']
+      reasoningEffort: AgentItem['models'][number]['reasoningEffort']
+      provider: { enabled: boolean }
+    }
   }[]
   creator: { username: string; nickname: string | null }
   audiences: { subjectType: 'USER' | 'GROUP'; subjectId: string }[]
@@ -301,6 +319,9 @@ function toItem(
       modelName: entry.model.modelName,
       modelLabel: entry.model.label,
       available: entry.model.enabled && entry.model.provider.enabled,
+      supportsReasoning: entry.model.supportsReasoning,
+      reasoningLevels: entry.model.reasoningLevels,
+      reasoningEffort: entry.model.reasoningEffort,
     })),
     createdBy: row.createdBy,
     creatorName: row.creator.nickname ?? row.creator.username,

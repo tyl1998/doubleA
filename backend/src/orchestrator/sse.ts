@@ -91,6 +91,7 @@ import {
   type ConfirmRequestBody,
   type ConfirmSource,
   type ConversationActiveSnapshot,
+  type ReasoningChoice,
   type SseDonePayload,
   type SseErrorPayload,
   type SseEvent,
@@ -783,6 +784,13 @@ export interface ChatProducerInput {
   attachments: readonly ChatAttachmentContext[]
   /** 已解析的上游目标（含明文 Key ⇒ 只进内存，日志用 `describeTarget`） */
   target: LlmTarget
+  /**
+   * 本轮请求的思考档位（P1-27b；`OFF` = 关闭，缺省 = 模型默认）。
+   *
+   * 由出口层从 `StreamChatReplyInput#reasoningEffort` 原样转交；ChatBot 把它转成
+   * `chatStream` 的 `reasoningEffort`，TaskAgent 用它算本轮 pi `set_thinking_level` 的档位（P1-27c）。
+   */
+  reasoningEffort?: ReasoningChoice
   /** 本次流的开始时刻（ISO 8601）—— 同时也是锁的归属标识（见文件头 ③） */
   startedAt: string
   signal: AbortSignal
@@ -1548,6 +1556,8 @@ export interface StreamChatReplyInput {
   /** 本轮附件（P1-4；已解析）—— 转交给 producer，`regenerate` 恒传空数组 */
   attachments?: readonly ChatAttachmentContext[]
   target: LlmTarget
+  /** 本轮思考档位（P1-27b）—— 原样转交给 producer（ChatBot 用于上游协议参数） */
+  reasoningEffort?: ReasoningChoice
   /** 编排循环（P0-1-27）；本批是占位实现，见 `orchestrator/index.ts` */
   producer: ChatProducer
   /**
@@ -1723,6 +1733,7 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
         content,
         attachments: attachments ?? [],
         target,
+        ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
         startedAt,
         signal: channel.signal,
         emit: (event) => channel?.emit(event) ?? Promise.resolve(),

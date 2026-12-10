@@ -786,7 +786,12 @@ export const chatBotProducer: ChatProducer = async (input) => {
             // ⚠️ **不写 `onUsage`**：用量从每一轮返回的 `round.usage` 里取（那是外壳合并好的
             //    完整值）。两者同时算会把同一轮的用量记两遍（`onUsage` 回的就是 `round.usage`）。
           },
-          withTools ? { abortSignal: signal, tools } : { abortSignal: signal },
+          {
+            abortSignal: signal,
+            ...(withTools ? { tools } : {}),
+            // P1-27b：本轮思考档位（`OFF` = 关闭；缺省 = 模型默认 → 平台归一默认）
+            ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
+          },
         )
         summary = round
         totalUsage = sumUsages(totalUsage, round.usage)

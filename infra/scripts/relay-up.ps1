@@ -1,12 +1,13 @@
 # =====================================================================
-# relay-up.ps1 - start the sandbox relay container (exit 2: container -> backend)
+# relay-up.ps1 - start the sandbox relay container (exit 2: container -> sandbox-host listener)
 #
 # WHY: sandbox containers sit on `doubulea-sandbox` (Internal: true) and can
 #   only reach that bridge's gateway. On Docker Desktop (Windows/macOS) that
 #   gateway is a Linux VM, NOT the host running the backend, so containers
-#   cannot reach the backend (P0-3-3 measured ENETUNREACH). This relay is a
+#   cannot reach the host (P0-3-3 measured ENETUNREACH). This relay is a
 #   raw TCP forwarder dual-homed on the default bridge + the sandbox network.
-#   Production (backend on the Docker host) does NOT need it.
+#   v2: containers must reach the sandbox-host listener (SANDBOX_HOST_PORT,
+#   default 7300), NOT the v1 backend callback.
 #
 # PREREQ: the `doubulea-sandbox` network is created by the BACKEND at startup
 #   (backend/src/sandbox/listener.ts) => start the backend first.
@@ -61,14 +62,19 @@ function Get-EnvValue($key) {
 }
 
 # Port resolution: explicit -Port wins, otherwise infra/.env's
-# SANDBOX_CALLBACK_PORT (the backend sandbox listener reads the very same key),
+# SANDBOX_CALLBACK_PORT (the port containers use to reach the relay),
 # otherwise the historical default 13001.
 if ($Port -eq 0) {
     $envPort = Get-EnvValue 'SANDBOX_CALLBACK_PORT'
     if ($envPort -match '^\d+$' -and [int]$envPort -gt 0) { $Port = [int]$envPort } else { $Port = 13001 }
 }
 
-if ($TargetPort -eq 0) { $TargetPort = $Port }
+# v2: the relay targets the sandbox-host listener (SANDBOX_HOST_PORT, default
+# 7300), NOT the v1 backend callback. Explicit -TargetPort still wins.
+if ($TargetPort -eq 0) {
+    $envHostPort = Get-EnvValue 'SANDBOX_HOST_PORT'
+    if ($envHostPort -match '^\d+$' -and [int]$envHostPort -gt 0) { $TargetPort = [int]$envHostPort } else { $TargetPort = 7300 }
+}
 
 function Write-Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "  [OK] $msg" -ForegroundColor Green }
@@ -216,5 +222,5 @@ if ($WriteEnv) {
 
 Write-Host "`n  logs: docker logs -f $Name" -ForegroundColor DarkGray
 Write-Host "  stop: powershell -ExecutionPolicy Bypass -File infra/scripts/relay-down.ps1" -ForegroundColor DarkGray
-Write-Host "`n  NOTE: production (backend on the Docker host) does NOT need this relay:" -ForegroundColor DarkGray
-Write-Host "        leave SANDBOX_BACKEND_URL / SANDBOX_LISTEN_HOST empty there." -ForegroundColor DarkGray
+Write-Host "`n  NOTE: v2 relay target is the sandbox-host listener (SANDBOX_HOST_PORT, default 7300)." -ForegroundColor DarkGray
+Write-Host "        Production starts this relay as a sandbox-host sidecar; do NOT leave SANDBOX_BACKEND_URL empty." -ForegroundColor DarkGray

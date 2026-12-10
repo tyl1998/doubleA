@@ -250,10 +250,13 @@ function makeModel(overrides = {}) {
     label: 'GPT-4o mini',
     type: 'CHAT',
     maxContext: 128_000,
+    maxOutputTokens: 131_072,
     embeddingDim: null,
     embeddingMultimodal: false,
     supportsVision: true,
     supportsReasoning: false,
+    reasoningLevels: [],
+    reasoningEffort: null,
     enabled: true,
     agentCount: 0,
     knowledgeBaseCount: 0,
@@ -286,10 +289,13 @@ function makeModelForm(overrides = {}) {
     label: 'GPT-4o mini',
     type: 'CHAT',
     maxContext: 128_000,
+    maxOutputTokens: 131_072,
     embeddingDim: null,
     embeddingMultimodal: false,
     supportsVision: true,
     supportsReasoning: false,
+    reasoningLevels: [],
+    reasoningEffort: null,
     enabled: true,
     ...overrides,
   }
@@ -580,15 +586,60 @@ await it('F8 模型表单的编辑初值与契约逐字段对齐（含布尔开�
       label: 'GPT-4o mini',
       type: 'CHAT',
       maxContext: null,
+      maxOutputTokens: 131_072,
       embeddingDim: null,
       embeddingMultimodal: false,
       supportsVision: false,
       supportsReasoning: true,
+      reasoningLevels: [],
+      reasoningEffort: null,
       enabled: false,
     },
     '编辑初值',
   )
   assertDeepEqual(Object.keys(EMPTY_MODEL_FORM_VALUES).sort(), Object.keys(values).sort(), '建/编两个表单同形状')
+})
+
+// ───────────────────────────── Fb P1-27 思考档位 ─────────────────────────────
+
+groupStart('Fb', '思考档位的集合比较与三态（P1-27d）', '判据：`buildCreateModelBody` / `buildModelUpdateBody` / `modelEditValuesOf`')
+
+await it('Fb1 档位子集按**集合**比较：勾选顺序不同不算改动', () => {
+  const model = makeModel({ supportsReasoning: true, reasoningLevels: ['LOW', 'HIGH'], reasoningEffort: 'LOW' })
+  const body = buildModelUpdateBody(
+    model,
+    makeModelForm({ supportsReasoning: true, reasoningLevels: ['HIGH', 'LOW'], reasoningEffort: 'LOW' }),
+  )
+  assertEqual(body, null, '零改动 ⇒ 不发请求')
+})
+
+await it('Fb2 改子集 / 改默认档位 / 清空默认档位各自只带该键', () => {
+  const model = makeModel({ supportsReasoning: true, reasoningLevels: ['LOW', 'HIGH'], reasoningEffort: 'LOW' })
+  assertDeepEqual(
+    buildModelUpdateBody(
+      model,
+      makeModelForm({ supportsReasoning: true, reasoningLevels: ['LOW', 'MEDIUM'], reasoningEffort: 'MEDIUM' }),
+    ),
+    { reasoningLevels: ['LOW', 'MEDIUM'], reasoningEffort: 'MEDIUM' },
+    '子集与默认档位一起变',
+  )
+  assertDeepEqual(
+    buildModelUpdateBody(
+      model,
+      makeModelForm({ supportsReasoning: true, reasoningLevels: ['LOW', 'HIGH'], reasoningEffort: null }),
+    ),
+    { reasoningEffort: null },
+    '清空默认档位必须显式 null',
+  )
+})
+
+await it('Fb3 建模型总是带上子集；默认档位 `null` 与缺省同义（不带键）', () => {
+  const empty = buildCreateModelBody(makeModelForm({ reasoningLevels: [], reasoningEffort: null }))
+  assertDeepEqual(empty.reasoningLevels, [], '空集合 = 只支持开/关')
+  assertEqual('reasoningEffort' in empty, false, '未指定不带键')
+  const withLevel = buildCreateModelBody(makeModelForm({ reasoningLevels: ['MEDIUM'], reasoningEffort: 'MEDIUM' }))
+  assertDeepEqual(withLevel.reasoningLevels, ['MEDIUM'], '子集')
+  assertEqual(withLevel.reasoningEffort, 'MEDIUM', '默认档位')
 })
 
 // ───────────────────────────── G 分组呈现与顺序 ─────────────────────────────

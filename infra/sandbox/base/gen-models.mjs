@@ -38,7 +38,11 @@
  * | `DOUBULEA_LLM_API`       | ✔ | pi 的 api 名（三种之一） |
  * | `DOUBULEA_LLM_MODEL`     | ✔ | 上游 model id |
  * | `DOUBULEA_LLM_PROVIDER`  |  | provider id（缺省 `doubulea`）⇒ P0-3-5 用它拼 `--model <provider>/<model>` |
- * | `DOUBULEA_LLM_LABEL`     |  | 显示名（进 `models[].name`），可选 |
+ * | `DOUBULEA_LLM_LABEL`    |  | 显示名（进 `models[].name`），可选 |
+ * | `DOUBULEA_LLM_MAX_OUTPUT_TOKENS` |  | 最大输出 token（进 `models[].maxTokens`）；缺省 = pi 默认 16384 |
+ * | `DOUBULEA_LLM_CONTEXT_WINDOW`    |  | 上下文窗口（进 `models[].contextWindow`）；缺省 = pi 默认 128K |
+ * | `DOUBULEA_LLM_REASONING`         |  | `1`/`0` → `models[].reasoning` |
+ * | `DOUBULEA_LLM_VISION`            |  | `1`/`0` → `models[].input` |
  *
  * ⚠️ **缺必需项时「跳过」而不是报错**：镜像要能直接 `docker run` 起来手工调试
  *    （没有后端注入的 env 时就该安静地不生成）。生产路径上这些变量必然齐 —— 后端在
@@ -70,6 +74,22 @@ const api = process.env.DOUBULEA_LLM_API
 const model = { id: modelId }
 // `name` 只是选择器里的显示名（上游 models.md 的 model 定义里它是可选字段）
 if (label !== undefined && label !== '') model.name = label
+
+/**
+ * ★ 模型能力位必须显式写进 `models.json`。
+ *
+ * 不给时 pi 的回落是 `contextWindow ?? 128e3`、`maxTokens ?? 16384`（bundle 里实测）——
+ * 一个 reasoning 模型在长任务里可能把 16.4K 全花在 thinking 上，正文一个 token 都不剩。
+ * 这几个值由后端从模型池（`models.max_context` / `max_output_tokens` / 能力位）注入。
+ */
+const maxOutputTokens = Number(process.env.DOUBULEA_LLM_MAX_OUTPUT_TOKENS)
+if (Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) model.maxTokens = Math.trunc(maxOutputTokens)
+
+const contextWindow = Number(process.env.DOUBULEA_LLM_CONTEXT_WINDOW)
+if (Number.isFinite(contextWindow) && contextWindow > 0) model.contextWindow = Math.trunc(contextWindow)
+
+model.reasoning = process.env.DOUBULEA_LLM_REASONING === '1'
+model.input = process.env.DOUBULEA_LLM_VISION === '1' ? ['text', 'image'] : ['text']
 
 const document = {
   providers: {

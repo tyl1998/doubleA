@@ -74,6 +74,22 @@ enum ModelType {
   @@map("model_type")
 }
 
+/// **思考档位**（P1-27）：与 pi 的 `get_available_thinking_levels` / `--thinking` 对齐。
+///
+/// ⚠️ `OFF` 不在这里：它由 `models.supports_reasoning` 表达（关闭思考），
+/// 档位集合只描述"该模型支持哪些力度"。`models.reasoning_levels` 是它的子集
+/// （空数组 = 只支持开/关，如 MiMo / OpenCSG `deepseek-v4*` 的私有 `thinking`）。
+enum ReasoningLevel {
+  MINIMAL
+  LOW
+  MEDIUM
+  HIGH
+  XHIGH
+  MAX
+
+  @@map("reasoning_level")
+}
+
 /// **上游协议**（P0-1-37）：Provider 的上游"怎么说话"。
 ///
 /// ⚠️ 与 `ModelType`（用途）是两件事：同一个"对话"用途可以走三种报文形状。
@@ -378,9 +394,9 @@ model User {
   memories                Memory[]
   gitCredentials          GitCredential[]
   /// P1-22：我名下的开放平台 Key（Key 可被硬删）
-  apiKeys                 ApiKey[]                 @relation("ApiKeyOwner")
+  apiKeys                 ApiKey[]                    @relation("ApiKeyOwner")
   /// P1-22：我签发的 Key（ADMIN 代建时与 `apiKeys` 不同；留痕）
-  issuedApiKeys           ApiKey[]                 @relation("ApiKeyIssuer")
+  issuedApiKeys           ApiKey[]                    @relation("ApiKeyIssuer")
   /// P1-13：知识库的**所属人**（新增 `created_by` 列）
   knowledgeBases          KnowledgeBase[]
   /// P1-13：模型池 Provider 的**所属人**（新增 `created_by` 列）
@@ -392,13 +408,13 @@ model User {
   /// P1-24a-1：本用户名下的 Skill（`skills.created_by` = 所属人）
   skills                  Skill[]
   /// P1-24a-2：本用户写下的 Skill 变更记录（`skill_changes.created_by`）
-  skillChanges            SkillChange[]           @relation("SkillChangeCreator")
+  skillChanges            SkillChange[]               @relation("SkillChangeCreator")
   /// P1-24c-4b：本用户创建的会话级 Skill 覆写（`conversation_skill_overrides.created_by`）
   skillOverrides          ConversationSkillOverride[]
   /// P1-24c-6：本用户提交的更新建议（`skill_proposals.proposed_by`）
-  skillProposals          SkillProposal[]         @relation("SkillProposalProposer")
+  skillProposals          SkillProposal[]             @relation("SkillProposalProposer")
   /// P1-24c-6：本用户审核过的更新建议（`skill_proposals.reviewed_by`）
-  reviewedSkillProposals  SkillProposal[]         @relation("SkillProposalReviewer")
+  reviewedSkillProposals  SkillProposal[]             @relation("SkillProposalReviewer")
   /// P1-24c-7a：本用户的 Skill 草稿（`skill_drafts.user_id`；跨设备恢复）
   skillDrafts             SkillDraft[]
 
@@ -486,36 +502,46 @@ model ProviderUserCredential {
 ///   `enabled=false` 的必须筛掉 —— `01` §3.2「无效模型创建 Agent 时不可选」）。
 /// · 删除语义 `onDelete: Cascade`：模型之于 provider 没有独立意义，provider 没了模型也留不住。
 model Model {
-  id                  String    @id @default(uuid(7)) @db.Uuid
-  providerId          String    @map("provider_id") @db.Uuid
-  modelName           String    @map("model_name") @db.VarChar(128)
-  label               String    @db.VarChar(128)
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  providerId          String           @map("provider_id") @db.Uuid
+  modelName           String           @map("model_name") @db.VarChar(128)
+  label               String           @db.VarChar(128)
   type                ModelType
-  maxContext          Int?      @map("max_context")
+  maxContext          Int?             @map("max_context")
+  /// 对话模型**最大输出 token 数**（含 reasoning/thinking tokens）。NULL = 未配置，
+  /// 由引擎（pi）按模型默认值处理（当前缺省 16384 —— 这正是"思考吃光预算、正文为空"的根因）。
+  /// 运行时注入容器 `models.json` 的 `maxTokens`，见 `sandbox/spec.ts` + `gen-models.mjs`。
+  maxOutputTokens     Int?             @map("max_output_tokens")
   /// **向量模型专属**：embedding 输出维度（建/改模型时向上游**探测**写入）。对话模型为 NULL。
   /// 知识库建库时**复制**该值作为维度快照（`KnowledgeBase.embeddingDim`），故正常不再二次探测。
-  embeddingDim        Int?      @map("embedding_dim")
+  embeddingDim        Int?             @map("embedding_dim")
   /// **向量模型专属**：是否走**多模态** embedding 端点（如火山 `doubao-embedding-vision`）。
   /// 为 true 时请求打 `POST {baseUrl}/embeddings/multimodal` 且 `input` 为 `[{type:"text",text}]`；
   /// 为 false（默认）走标准 OpenAI `POST {baseUrl}/embeddings` + `input: [string]`。
-  embeddingMultimodal Boolean   @default(false) @map("embedding_multimodal")
-  supportsVision      Boolean   @default(false) @map("supports_vision")
+  embeddingMultimodal Boolean          @default(false) @map("embedding_multimodal")
+  supportsVision      Boolean          @default(false) @map("supports_vision")
   // 是否支持"深度思考"（reasoning / thinking）。默认 false —— 与 supportsVision 同款：
   // 既是选模型侧的读数，也在对话链路上决定"是否向上游请求思考"（见 llm/protocol.ts 各协议 buildBody）。
-  supportsReasoning   Boolean   @default(false) @map("supports_reasoning")
-  enabled             Boolean   @default(true)
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  supportsReasoning   Boolean          @default(false) @map("supports_reasoning")
+  /// P1-27：该模型支持的**思考档位子集**（空数组 = 只支持开/关，如 MiMo / DeepSeek 的私有
+  /// `thinking`）。仅 `supports_reasoning=true` 时生效；不回填存量行。
+  reasoningLevels     ReasoningLevel[] @default([]) @map("reasoning_levels")
+  /// P1-27：**默认思考档位**，必须属于 `reasoning_levels`。NULL = 未指定（按平台既有默认归一：
+  /// OpenAI/Responses `medium`、Anthropic `budget=2048`）。不回填存量行。
+  reasoningEffort     ReasoningLevel?  @map("reasoning_effort")
+  enabled             Boolean          @default(true)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  provider              ModelProvider      @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  agents                Agent[]
-  agentPool             AgentModel[]
+  provider                 ModelProvider             @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  agents                   Agent[]
+  agentPool                AgentModel[]
   /// 把本模型用作 embedding 的知识库（`KnowledgeBase.embeddingModelId`）
-  knowledgeBases        KnowledgeBase[]    @relation("KnowledgeBaseEmbeddingModel")
+  knowledgeBases           KnowledgeBase[]           @relation("KnowledgeBaseEmbeddingModel")
   /// 把本模型用作"图片描述（VLM 描述）"的知识库（`KnowledgeBase.captionModelId`，P1-11）
-  captionKnowledgeBases KnowledgeBase[]    @relation("KnowledgeBaseCaptionModel")
+  captionKnowledgeBases    KnowledgeBase[]           @relation("KnowledgeBaseCaptionModel")
   /// 把本模型用作"会话标题生成"的平台配置（`TitleModelConfig.modelId`）
-  titleModelConfigs     TitleModelConfig[] @relation("TitleModelConfigModel")
+  titleModelConfigs        TitleModelConfig[]        @relation("TitleModelConfigModel")
   /// 把本模型用作"从会话抽取 Skill"的平台配置（`SkillExtractModelConfig.modelId`，P1-24c-2）
   skillExtractModelConfigs SkillExtractModelConfig[] @relation("SkillExtractModelConfigModel")
 
@@ -729,8 +755,8 @@ model Conversation {
   createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  agent             Agent                @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  user              User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  agent             Agent                       @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  user              User                        @relation(fields: [userId], references: [id], onDelete: Restrict)
   messages          Message[]
   /// 本会话的滚动小结（P1-8 L1，1:1；删会话级联删行）
   summary           ConversationSummary?
@@ -741,7 +767,7 @@ model Conversation {
   /// 清理器做**（`02` §三"消息与产物都不删"指的是不跟会话/Agent 的删除走）
   artifacts         Artifact[]
   /// 把本会话当作"最近一次运行"的定时任务（P1-6；删会话置空，不级联删任务）
-  scheduledTaskRuns ScheduledTask[]      @relation("ScheduledTaskLastRun")
+  scheduledTaskRuns ScheduledTask[]             @relation("ScheduledTaskLastRun")
   /// Code 模式工作区（P1-9，1:1）。⚠️ 删会话级联删**索引行**，但宿主目录上的字节由
   /// workspace reaper 另行清理（与产物"行保留、对象由保留期收口"是两条不同的纪律：
   /// 工作区是会话的**派生计算目录**，会话没了它就没有归属，故行随会话走）
@@ -1138,26 +1164,26 @@ model Sandbox {
 /// ⚠️ 刻意**不建** `variant` 的外键 / 枚举：变体由 `release.json.runtimes` 与前端"任意版本"共同决定，
 ///    DB 不该是"能建哪些运行时"的第二个来源。
 model SandboxRuntime {
-  id                   String              @id @default(uuid(7)) @db.Uuid
+  id                   String               @id @default(uuid(7)) @db.Uuid
   /// runtime 变体 id（`python310` / `node22-python38`…；同 `runtimeImages.ts` 的 id 口径）
-  variant              String              @db.VarChar(200)
+  variant              String               @db.VarChar(200)
   /// `FROM base@sha256:…` 的那个 digest（base 升级后旧桶整体失效）
-  baseDigest           String              @map("base_digest") @db.VarChar(120)
+  baseDigest           String               @map("base_digest") @db.VarChar(120)
   /// builder 自己的源/镜像基线配置摘要；基线 runtime 由 release 以字面量 `release` 写入
-  builderProfileDigest String              @map("builder_profile_digest") @db.VarChar(200)
+  builderProfileDigest String               @map("builder_profile_digest") @db.VarChar(200)
   /// 本行的镜像 top digest（`status=failed` 时为 `NULL`）
-  digest               String?             @db.VarChar(120)
+  digest               String?              @db.VarChar(120)
   status               SandboxRuntimeStatus @default(CURRENT)
   /// 本 digest 覆盖的平台（`os/arch[/variant]`；`partial` 时只覆盖其中一部分）
-  platforms            String[]            @default([])
+  platforms            String[]             @default([])
   /// 构建者（builder id / `release`）；基线行可为 `NULL`
-  builtBy              String?             @map("built_by") @db.VarChar(200)
+  builtBy              String?              @map("built_by") @db.VarChar(200)
   /// 构建（或失败）时刻 epoch ms。**由调用方显式传入**（不参与调度比较的 JS/PG 时区问题，
   /// 但保持与本仓其它"精确到毫秒的时刻"同一条纪律：不让 DB 默认值成为第二来源）。
-  builtAt              BigInt?             @map("built_at")
+  builtAt              BigInt?              @map("built_at")
   /// 行写入时刻（本表自己的记账，非业务判据）
-  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt            DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   /// 桶键（**唯一判据**：每桶一行 ⇒ "每桶最多一个 current" 由写入方在该行上就地更新得到）
   @@unique([variant, baseDigest, builderProfileDigest])
@@ -1179,48 +1205,48 @@ model SandboxRuntime {
 /// `idempotency_key` 唯一：同 `(variant, baseDigest, buildContextDigest, builderProfileDigest)` 只一行；
 /// `failed` / `canceled` 释放 Redis 锁后允许新的任务（本表的旧行保留审计）。
 model BuildJob {
-  id                   String         @id @default(uuid(7)) @db.Uuid
+  id               String  @id @default(uuid(7)) @db.Uuid
   /// 归属（userId 是真实用户；agentId 缺省 `unknown`，旧前端不带该字段）
-  userId               String         @map("user_id") @db.VarChar(64)
-  agentId              String         @map("agent_id") @db.VarChar(64)
+  userId           String  @map("user_id") @db.VarChar(64)
+  agentId          String  @map("agent_id") @db.VarChar(64)
   /// 仅审计：已有会话切换环境时带上；新会话在构建成功前还没有 id
-  conversationId       String?        @map("conversation_id") @db.VarChar(64)
+  conversationId   String? @map("conversation_id") @db.VarChar(64)
   /// 发起任务的控制面副本（审计：任务本身 Global，任何副本都能轮询 / 取消）
-  originInstanceId     String?        @map("origin_instance_id") @db.VarChar(120)
+  originInstanceId String? @map("origin_instance_id") @db.VarChar(120)
 
-  variant              String         @db.VarChar(200)
-  label                String         @db.VarChar(200)
+  variant              String   @db.VarChar(200)
+  label                String   @db.VarChar(200)
   /// `[{language, version}]`（原样保留请求；展示与审计用）
   components           Json
   /// 四段幂等键（唯一；见 `shared#buildIdempotencyKey`）
-  idempotencyKey       String         @unique @map("idempotency_key") @db.VarChar(512)
-  baseDigest           String         @map("base_digest") @db.VarChar(120)
-  buildContextDigest   String         @map("build_context_digest") @db.VarChar(120)
-  builderProfileDigest String         @map("builder_profile_digest") @db.VarChar(200)
-  platforms            String[]       @default([])
+  idempotencyKey       String   @unique @map("idempotency_key") @db.VarChar(512)
+  baseDigest           String   @map("base_digest") @db.VarChar(120)
+  buildContextDigest   String   @map("build_context_digest") @db.VarChar(120)
+  builderProfileDigest String   @map("builder_profile_digest") @db.VarChar(200)
+  platforms            String[] @default([])
 
   /// 选中 / 实际接活的 builder
-  builderId            String         @map("builder_id") @db.VarChar(200)
+  builderId    String  @map("builder_id") @db.VarChar(200)
   /// builder 自己的 job id（`bld_*`；控制面轮询 / 取消用它，**不**暴露给前端）
-  builderJobId         String?        @map("builder_job_id") @db.VarChar(200)
+  builderJobId String? @map("builder_job_id") @db.VarChar(200)
 
-  status               BuildJobStatus @default(QUEUED)
-  phase                String         @db.VarChar(40)
-  detail               String?        @db.Text
+  status           BuildJobStatus @default(QUEUED)
+  phase            String         @db.VarChar(40)
+  detail           String?        @db.Text
   /// 0..1（来自 builder；只增不减）
-  progress             Float          @default(0)
+  progress         Float          @default(0)
   /// 日志**尾部**（持久化；完整流仍可由 builder 按 `builder_job_id` 重放）
-  logTail              String         @default("") @map("log_tail") @db.Text
-  error                String?        @db.Text
+  logTail          String         @default("") @map("log_tail") @db.Text
+  error            String?        @db.Text
   /// 成功的 top digest / 覆盖平台（builder 回传后写入 catalog）
-  imageDigest          String?        @map("image_digest") @db.VarChar(120)
-  platformsCovered     String[]       @default([]) @map("platforms_covered")
-  partial              Boolean        @default(false)
-  startedAt            BigInt?        @map("started_at")
-  finishedAt           BigInt?        @map("finished_at")
+  imageDigest      String?        @map("image_digest") @db.VarChar(120)
+  platformsCovered String[]       @default([]) @map("platforms_covered")
+  partial          Boolean        @default(false)
+  startedAt        BigInt?        @map("started_at")
+  finishedAt       BigInt?        @map("finished_at")
 
-  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   /// 归属查询（"我的构建" / 权限判据）
   @@index([userId, agentId])
@@ -1298,30 +1324,30 @@ model ScheduledTask {
 /// **只由保留期清理器做**（`sandbox/artifacts.ts#reapExpiredArtifacts`，
 /// `ARTIFACT_RETENTION_DAYS` 默认 7 天），不存在"会话一删文件就没了"的路径。
 model Artifact {
-  id             String   @id @default(uuid(7)) @db.Uuid
+  id             String    @id @default(uuid(7)) @db.Uuid
   /// 所属会话；**可空** = 会话已删（产物转为历史产物，`GET /api/artifacts/history` 查得到）
-  conversationId String?  @map("conversation_id") @db.Uuid
+  conversationId String?   @map("conversation_id") @db.Uuid
   /// 产物归属用户（= 当时会话的 `conversations.user_id`，建行时从会话查一次写入）。
   /// ⚠️ 它是"我的历史产物"的**唯一判据**：删除会话后 `conversationId` 被置空，
   /// 只有这一列还能把产物归回给用户（`02` §三 的"产物 → 会话 → 本人"对历史产物不再成立）
-  userId         String   @map("user_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
   /// S3 对象键：`artifacts/{conversationId}/{uuid}/{安全化的文件名}`（uuid 是存储层随机段，
   /// 与 `document.service.ts` 的 `kb/...` 键同一条纪律：对象名不需要有序）
-  fileKey        String   @map("file_key") @db.VarChar(512)
+  fileKey        String    @map("file_key") @db.VarChar(512)
   /// 容器内相对 `/work` 的路径（子目录产物就是 `out/report.csv` 这种形态）
-  fileName       String   @map("file_name") @db.VarChar(512)
+  fileName       String    @map("file_name") @db.VarChar(512)
   /// 字节数（扫描时从 `find` 读到；上传用的 buffer 长度与之不一致时以实际读到的为准并 warn）
   size           Int
   /// ⚠️ 产物 `Content-Type` 的**唯一来源**（`子方案④` §四）：P0-3-7 扫描时按扩展名定一次，
   /// 下载/预览端点不再看对象元数据、前端不看文件名后缀
-  mime           String   @db.VarChar(255)
+  mime           String    @db.VarChar(255)
   /// 预览就绪标记（P0-3-10 才有消费者；P0-3-7 恒写 `false`，列先按 `02` §三 落上）
-  previewReady   Boolean  @default(false) @map("preview_ready")
+  previewReady   Boolean   @default(false) @map("preview_ready")
   /// ⚠️ 由**调用方显式传入**（`artifacts.ts` 写行时传 JS 侧 `new Date()`）：本机 PG 会话
   /// 时区非 UTC 时 `@default(now())` 与 JS 侧边界相差一个时区偏移，而保留期清理
   /// （`createdAt < now - N 天`）正是 JS 侧边界比较 —— 写偏了保留期就整体偏一个时区。
   /// 默认值只是兜底（同 `Sandbox.createdAt` 的口径）。
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   /// 过期时刻（2026-10-29 用户定案：产物可「延期几天 / 延期到某日 / 永久保存」）。
   /// **`NULL` = 永不过期**（永久保存；清理器只扫非空且 `<= now` 的行）。
   /// 建行时按 `ARTIFACT_RETENTION_DAYS` 写入（默认 7 天）；延期 = 把这一列往后推。
@@ -1893,13 +1919,13 @@ model Skill {
   updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt            DateTime?       @map("deleted_at") @db.Timestamptz(3)
 
-  creator User         @relation(fields: [createdBy], references: [id], onDelete: Restrict)
-  files   SkillFile[]
-  changes SkillChange[]
+  creator   User                        @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  files     SkillFile[]
+  changes   SkillChange[]
   /// 会话级 Skill 覆写（P1-24c-4b）：上游 Skill 删除 ⇒ 覆写随 FK 级联删除
   overrides ConversationSkillOverride[]
   /// 更新建议（P1-24c-6）：目标 Skill 删除 ⇒ 提案随 FK 级联删除
-  proposals SkillProposal[] @relation("SkillProposals")
+  proposals SkillProposal[]             @relation("SkillProposals")
 
   @@index([deletedAt, updatedAt(sort: Desc)])
   @@index([createdBy, name])
@@ -1961,25 +1987,25 @@ enum SkillChangeSource {
 /// 没有这张表就没有版本历史可读（`GET /api/skills/:id/changes`）。表跟功能走 —— 与
 /// `conversation_skill_overrides` 随 c-4b 落地同一条纪律。
 model SkillChange {
-  id          String            @id @default(uuid(7)) @db.Uuid
-  skillId     String            @map("skill_id") @db.Uuid
-  fromVersion Int               @map("from_version")
-  toVersion   Int               @map("to_version")
-  changeSummary String          @map("change_summary") @db.Text
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  skillId              String            @map("skill_id") @db.Uuid
+  fromVersion          Int               @map("from_version")
+  toVersion            Int               @map("to_version")
+  changeSummary        String            @map("change_summary") @db.Text
   /// 结构化摘要（本批不写：管理面只有"重新导入"，摘要由版本号与文件数表达）
-  diff        Json?             @db.JsonB
-  source      SkillChangeSource @default(MANUAL)
+  diff                 Json?             @db.JsonB
+  source               SkillChangeSource @default(MANUAL)
   /// 来源会话（**不建 FK**：会话删除后仍保留审计来源）
-  sourceConversationId String?  @map("source_conversation_id") @db.Uuid
-  sourceMessageIds     Json?    @map("source_message_ids") @db.JsonB
+  sourceConversationId String?           @map("source_conversation_id") @db.Uuid
+  sourceMessageIds     Json?             @map("source_message_ids") @db.JsonB
   /// PROPOSAL 时记录提案人；其余为空
-  proposedBy  String?           @map("proposed_by") @db.Uuid
-  createdBy   String            @map("created_by") @db.Uuid
-  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  proposedBy           String?           @map("proposed_by") @db.Uuid
+  createdBy            String            @map("created_by") @db.Uuid
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  skill   Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
   /// 写这次变更的人（管理面 = 所属人或 ADMIN）
-  creator User @relation("SkillChangeCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  creator User  @relation("SkillChangeCreator", fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@unique([skillId, toVersion])
   @@index([skillId, createdAt(sort: Desc)])
@@ -2009,24 +2035,24 @@ enum SkillProposalStatus {
 /// · **不存会话原文**：`source_conversation_id / source_message_ids` 只是审计标识；
 /// · 接受时按提案完整内容（或显式 `THREE_WAY` 的合并结果）写上游 `vN+1`，并记 `SkillChange(source=PROPOSAL)`。
 model SkillProposal {
-  id                   String               @id @default(uuid(7)) @db.Uuid
-  targetSkillId        String               @map("target_skill_id") @db.Uuid
-  baseVersion          Int                  @map("base_version")
-  proposedBy           String               @map("proposed_by") @db.Uuid
-  status               SkillProposalStatus  @default(PENDING)
-  changeSummary        String               @map("change_summary") @db.Text
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  targetSkillId        String              @map("target_skill_id") @db.Uuid
+  baseVersion          Int                 @map("base_version")
+  proposedBy           String              @map("proposed_by") @db.Uuid
+  status               SkillProposalStatus @default(PENDING)
+  changeSummary        String              @map("change_summary") @db.Text
   /// `skillDiffSchema`（只用于展示/审计）
-  diff                 Json?                @db.JsonB
+  diff                 Json?               @db.JsonB
   /// 已物化文件清单（path/mime/size/sha256）+ 提案元数据（name/description/runtime/requiresBins）
-  files                Json?                @db.JsonB
-  sourceConversationId String?              @map("source_conversation_id") @db.Uuid
-  sourceMessageIds     Json?                @map("source_message_ids") @db.JsonB
-  reviewedBy           String?              @map("reviewed_by") @db.Uuid
-  reviewedAt           DateTime?            @map("reviewed_at") @db.Timestamptz(3)
-  reviewNote           String?              @map("review_note") @db.Text
+  files                Json?               @db.JsonB
+  sourceConversationId String?             @map("source_conversation_id") @db.Uuid
+  sourceMessageIds     Json?               @map("source_message_ids") @db.JsonB
+  reviewedBy           String?             @map("reviewed_by") @db.Uuid
+  reviewedAt           DateTime?           @map("reviewed_at") @db.Timestamptz(3)
+  reviewNote           String?             @map("review_note") @db.Text
   /// 被接受时落成的上游版本（ACCEPTED 才有值；供「已合并到上游 vN」展示）
-  acceptedVersion      Int?                 @map("accepted_version")
-  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  acceptedVersion      Int?                @map("accepted_version")
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
 
   target   Skill @relation("SkillProposals", fields: [targetSkillId], references: [id], onDelete: Cascade)
   proposer User  @relation("SkillProposalProposer", fields: [proposedBy], references: [id], onDelete: Restrict)

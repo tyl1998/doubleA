@@ -57,14 +57,14 @@
  *   · 没有终帧（断线 / 停止超时）⇒ 按条数让位（那一条，是对齐动作的一部分）。
  */
 
-import { DownOutlined, SettingOutlined } from '@ant-design/icons'
+import { DownOutlined, FolderOpenOutlined, LayoutOutlined, SettingOutlined } from '@ant-design/icons'
 import { Button, Tag, Tooltip } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import { CHAT_ATTACHMENT_MAX_COUNT, HTTP_STATUS_BY_ERROR_CODE } from '@doubulea/shared'
-import type { AgentItem, ConversationRunOrigin, Locale, MessageKey, RecallConversationResult } from '@doubulea/shared'
+import type { AgentItem, ConversationRunOrigin, Locale, MessageKey, ReasoningChoice, RecallConversationResult } from '@doubulea/shared'
 import { translate } from '@doubulea/shared'
 
 import { useAgent } from '../../api/agents.js'
@@ -395,6 +395,11 @@ export function ChatPage({
    * `preserveSelectionRef`）—— 那时重置会把用户刚选的模型丢掉，而历史还没加载、回显也补不上。
    */
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(undefined)
+  /**
+   * P1-27：**本轮**思考档位（聊天框「思考档位」控件）。`undefined` = 走模型默认档位；
+   * `OFF` = 本轮关闭；其余 = 当前模型支持的档位。v1 不落库、不跨刷新记住（见子方案 §5.2）。
+   */
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningChoice | undefined>(undefined)
   /** 渲染窗口的"展开"（内存优化 P5a）：`true` = 用户点过"显示更早的消息"，本次会话内不再设上限 */
   const [historyExpanded, setHistoryExpanded] = useState(false)
 useEffect(() => {
@@ -403,6 +408,8 @@ useEffect(() => {
       return
     }
     setSelectedModelId(undefined)
+    // P1-27：思考档位是"这一轮/这一屏"的选择，切会话回到模型默认
+    setReasoningEffort(undefined)
     // 切换会话时清掉上一个会话选的附件（附件是"这一条消息"的，不该跨会话留着）
     setAttachments([])
     // 渲染窗口的"展开"（内存优化 P5a）同样是"这一屏的选择"：切会话要收回默认窗口，
@@ -711,6 +718,30 @@ useEffect(() => {
       ),
     [agent?.models, availableModelsQuery.data],
   )
+
+  /** P1-27：当前要用的模型（`selectedModelId` 或智能体默认）—— 思考控件与回落都以它为准 */
+  const activeModelOption = useMemo(() => {
+    const modelId = selectedModelId ?? agent?.modelId ?? ''
+    return agent?.models.find((model) => model.modelId === modelId)
+  }, [agent, selectedModelId])
+
+  /**
+   * P1-27：切换模型时，**不被新模型支持**的档位自动回落到模型默认（`undefined`）。
+   * 模型不支持思考时同样清掉，避免把上一轮的档位带给一个不认它的上游。
+   */
+  useEffect(() => {
+    if (reasoningEffort === undefined || activeModelOption === undefined) return
+    if (!activeModelOption.supportsReasoning) {
+      setReasoningEffort(undefined)
+      return
+    }
+    if (reasoningEffort !== 'OFF' && !activeModelOption.reasoningLevels.includes(reasoningEffort)) {
+      setReasoningEffort(undefined)
+    }
+  }, [activeModelOption, reasoningEffort])
+
+  /** 随请求发送的档位：模型不支持思考时**永远不带**（服务层也会按本轮模型再校验一次） */
+  const effectiveReasoningEffort = activeModelOption?.supportsReasoning === true ? reasoningEffort : undefined
 
   const allMessages = useMemo(() => {
     const all = [...history, ...streamViews]
@@ -1047,7 +1078,7 @@ useEffect(() => {
     const sentAttachments = attachments
     setDraft('')
     setAttachments([])
-    const outcome = await send(text, selectedModelId, sentAttachments)
+    const outcome = await send(text, selectedModelId, sentAttachments, effectiveReasoningEffort)
     if (!outcome.ok) {
       // 前置失败（401/400/404/409 只读/424 缺凭据）与**同标签页重复发送**（`BUSY`）：
       // 这一轮一个字都没落库 ⇒ 界面上不该留下它，正文与附件还给输入区，用户不必重来
@@ -1055,7 +1086,7 @@ useEffect(() => {
       setAttachments(sentAttachments)
       feedback.fail(outcome.error, t('chat.sendFailed'))
     }
-  }, [agentQuery.data, attachments, availableModelsQuery.data, conversationId, draft, feedback, readOnly, send, selectedModelId])
+  }, [agentQuery.data, attachments, availableModelsQuery.data, conversationId, draft, effectiveReasoningEffort, feedback, readOnly, send, selectedModelId])
 
   /**
    * 点「停止」（`03` §4.1 的时序在 `useChatStream` → `stopController`，这里只报告结果）。
@@ -1138,10 +1169,10 @@ useEffect(() => {
    */
   const handleRegenerate = useCallback((): void => {
     if (regenerable === null) return
-    void regenerate(regenerable.userText, selectedModelId).then((outcome) => {
+    void regenerate(regenerable.userText, selectedModelId, effectiveReasoningEffort).then((outcome) => {
       if (!outcome.ok) feedback.fail(outcome.error, t('chat.regenerateFailed'))
     })
-  }, [regenerable, regenerate, selectedModelId, feedback])
+  }, [regenerable, regenerate, selectedModelId, effectiveReasoningEffort, feedback])
 
   /**
    * 点黄条 = 对齐历史（`03` §4.1）。结果分三档，**提示的口径也跟着分**（`alignHistory.ts`）：
@@ -1492,6 +1523,32 @@ useEffect(() => {
                 ⚠️ Skill 生成/更新入口已改为 Agent 工具 + 提示卡（P1-24c-4c）——
                 这里不再有固定按钮。 */}
             <div className="chat__head-right">
+              {/* P1-27d：产物面板收起后，展开入口从控件条移到标题栏（面板开关在 `panel__head`）；
+                  专注对话收起工作区后同理 —— 否则收起的第三列没有任何还原入口。 */}
+              {showPanel && !codeMode && !panelOpen ? (
+                <Tooltip title={t('chat.showArtifactPanel')}>
+                  <button
+                    type="button"
+                    className="chat__settings"
+                    aria-label={t('chat.showArtifactPanel')}
+                    onClick={() => setPanelOpen(true)}
+                  >
+                    <FolderOpenOutlined />
+                  </button>
+                </Tooltip>
+              ) : null}
+              {codeMode && codeFocus === 'chat' ? (
+                <Tooltip title={t('chat.showWorkspace')}>
+                  <button
+                    type="button"
+                    className="chat__settings"
+                    aria-label={t('chat.showWorkspace')}
+                    onClick={() => setCodeFocus('none')}
+                  >
+                    <LayoutOutlined />
+                  </button>
+                </Tooltip>
+              ) : null}
               {agent === undefined ? null : (
                 <Tooltip title={t('chat.editAgent')}>
                   <Link to={agentEditPath(agent.id)} className="chat__settings" aria-label={t('chat.editAgent')}>
@@ -1704,6 +1761,8 @@ useEffect(() => {
                   selectedModelId={selectedModelId}
                   onSelectModel={handleSelectModel}
                   keyBlockedModelIds={keyBlockedModelIds}
+                  reasoningEffort={reasoningEffort}
+                  onChangeReasoningEffort={setReasoningEffort}
                   autoApprove={autoApprove}
                   autoApprovePending={autoApprovePending}
                   onToggleAutoApprove={handleToggleAutoApprove}
@@ -1714,10 +1773,6 @@ useEffect(() => {
                   codeModePending={codeModePending}
                   onToggleCodeMode={handleToggleCodeMode}
                   showPanel={showPanel}
-                  panelOpen={panelOpen}
-                  onTogglePanel={setPanelOpen}
-                  codeFocus={codeFocus}
-                  onChangeCodeFocus={setCodeFocus}
                   onReviewDraft={openReviewDraft}
                 />
               }
@@ -1750,6 +1805,8 @@ useEffect(() => {
                 <WorkspacePanel
                   conversationId={conversationId}
                   codeMode={codeMode}
+                  codeFocus={codeFocus}
+                  onChangeCodeFocus={setCodeFocus}
                   runtime={runtime}
                   runtimePending={runtimePending}
                   onSelectRuntime={handleSelectRuntime}
@@ -1763,6 +1820,8 @@ useEffect(() => {
               // 不回落到产物面板（否则"开了 Code 模式"看起来没生效，且首条消息后会突变一列）。
               <aside className="panel" aria-label={t('chat.workspacePanelAria')}>
                 <WorkspacePanelPlaceholder
+                  codeFocus={codeFocus}
+                  onChangeCodeFocus={setCodeFocus}
                   runtime={runtime}
                   runtimePending={runtimePending}
                   onSelectRuntime={handleSelectRuntime}
@@ -1781,6 +1840,7 @@ useEffect(() => {
                 void artifactsQuery.refetch()
               }}
               streaming={round?.status === 'streaming'}
+              onCollapse={() => setPanelOpen(false)}
             />
           )
         ) : null}

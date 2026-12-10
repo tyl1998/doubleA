@@ -132,7 +132,9 @@ export function sandboxCreateArgv(input: CreateArgvInput): string[] {
   // ── 工作目录 / env / cmd ────────────────────────────────────────────────────────────
   args.push('--workdir', SANDBOX_SPEC_WORK_DIR)
   for (const entry of sandboxSpecEnv(spec)) args.push('--env', entry)
-  // 引擎桥要往 stdin 写 JSONL（与 v1 同口径）：`-i` 保持打开、`StdinOnce=false`
+  // 引擎桥要往 stdin 写 JSONL（与 v1 同口径）：`-i` 保持打开。
+  // ⚠️ `-i` 只保证 OpenStdin=true；**StdinOnce=false 得靠 `docker run --detach`**（`docker create -i`
+  //    恒为 true，无开关可改 —— 2026-12-09 实测）。CLI 分派见 `client.ts#create`。
   args.push('--interactive')
 
   // ── 网络（专用 internal bridge；host 保证它存在 —— 见 `docker/network.ts`）─────────────

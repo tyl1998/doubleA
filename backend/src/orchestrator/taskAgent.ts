@@ -159,7 +159,11 @@ import { execInSandbox } from '../sandbox/docker.js'
 import { needsSkillsRefresh, skillsMountHealthy, skillsRefreshPromptLine, skillToolSetOf } from '../sandbox/skillContainer.js'
 import { binsProbeCommand, declaredBinsOf, formatSkillBinsWarningBlock, parseBinsProbe } from '../sandbox/skillScript.js'
 import { readConversationSkillManifest } from '../sandbox/skillSync.js'
-import { SANDBOX_SKILLS_DIR, sandboxMcpRefreshPromptLine } from '../sandbox/spec.js'
+import {
+  SANDBOX_SKILLS_DIR,
+  piEffectiveThinkingLevel,
+  sandboxMcpRefreshPromptLine,
+} from '../sandbox/spec.js'
 import {
   createEngineEventMapper,
   engineTurnBoundaryOf,
@@ -1013,6 +1017,23 @@ export const taskAgentProducer: ChatProducer = async (input) => {
             item.kind === 'IMAGE' && typeof item.dataBase64 === 'string' && item.dataBase64 !== '',
         )
         .map((item) => ({ type: 'image' as const, data: item.dataBase64, mimeType: item.mime }))
+      // ★ P1-27c：本轮思考档位（请求 ?? 模型默认 ?? MEDIUM；`OFF` / 不支持思考 ⇒ `off`）。
+      //   在派活**之前**发 pi `set_thinking_level`；pi 支持会话中途改档位 ⇒ 换档位不回收容器。
+      //   失败只 warn：档位是体验优化，不该把这一轮打成故障（引擎按默认档位继续）。
+      const thinkingLevel = piEffectiveThinkingLevel({
+        requested: input.reasoningEffort,
+        supportsReasoning: input.target.supportsReasoning,
+        modelDefault: input.target.reasoningEffort,
+      })
+      try {
+        await bridge.setThinkingLevel(thinkingLevel)
+        logger.info({ conversationId, agentId, thinkingLevel }, '本轮思考档位已下发（pi set_thinking_level）')
+      } catch (error) {
+        logger.warn(
+          { err: error, conversationId, agentId, thinkingLevel },
+          '设置引擎思考档位失败（本轮按引擎默认继续）',
+        )
+      }
       outcome = await bridge.runTurn(engineContent, {
         signal,
         ...(imageParts.length === 0 ? {} : { images: imageParts }),
@@ -1202,6 +1223,26 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     record.status === 'RUNNING' ? { ...record, status: 'ERROR' as const } : record,
   )
 
+  /**
+   * 是否**因输出 token 上限被截断**（2026-12-09）。
+   *
+   * 判据刻意保守（只认"单 turn、正文全空、确实产出了 thinking/输出 token"）：
+   *   · 多 turn 的 `tokensOut` 是**相加**的，跨 turn 超过上限是正常的工具循环，不能误判；
+   *   · 有正文时即使被截断也保留正文，不把这一轮标成失败（用户至少看到了已生成部分）；
+   *   · 被中断 / 引擎故障优先按 STOPPED / ERROR 收尾。
+   *   · 不依赖 `outputCap` 是否配置：历史容器/未配置的模型仍可能被引擎默认值（16384）截断，
+   *     "只思考、零正文"本身就是可观测的截断证据。
+   * 命中时：落库 `content.truncated=true`（刷新后仍能提示）+ `finishReason=TRUNCATED`。
+   */
+  const outputCap = input.target.maxOutputTokens
+  const truncated =
+    !interrupted &&
+    engineFailure === null &&
+    round.assistantText.trim() === '' &&
+    round.turns <= 1 &&
+    round.thinkingSegments.length > 0 &&
+    (roundUsage?.tokensOut ?? 0) > 0
+
   const messageId = await persistRoundQuietly({
     conversationId,
     content,
@@ -1212,6 +1253,8 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     // 本轮**真的投递过**的中途插话（2026-10-21）：落进助手消息的 `content.steers`，
     // 刷新后仍能看到"这一轮我中途补过什么"（撤回掉的已在取消钩子里摘除）
     steers: round.steers,
+    // 输出上限截断（2026-12-09）：让刷新后的历史也能显示"被截断"提示
+    truncated,
     // TaskAgent **不发引用卡**（那一族是 ChatBot 的 rendering）：知识库走**内置工具卡**
     // （`knowledge_search` / `list_knowledge` / `read_document` 经 `/api/sandbox/builtin/call`，见 `proxy.ts`），
     // 结果以 `tool_calls` 落库/展示 ⇒ `citations` 恒为空。这是刻意的口径，不是漏接。
@@ -1288,7 +1331,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
   if (frameFailure !== undefined) throw frameFailure
   if (fatalError !== null) throw fatalError
 
-  const finishReason = interrupted ? 'STOPPED' : 'COMPLETE'
+  const finishReason = interrupted ? 'STOPPED' : truncated ? 'TRUNCATED' : 'COMPLETE'
   if (interrupted) {
     logger.info(
       { conversationId, agentId, stopReason: stopReason ?? null, messageId },
@@ -1304,6 +1347,8 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       containerId: sandbox?.containerId ?? null,
       reused: sandbox?.reused ?? null,
       finishReason,
+      truncated,
+      outputCap,
       messageId,
       toolCalls: round.toolRecords.length,
       deltaCount: round.deltaCount,

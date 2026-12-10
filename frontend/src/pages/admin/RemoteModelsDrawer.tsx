@@ -148,10 +148,13 @@ export function RemoteModelsDrawer({ provider, onClose }: RemoteModelsDrawerProp
         type: rowType,
         // 向量模型无"上下文长度"概念（维度由保存时尽力探测 / 管理员手动填）
         maxContext: rowType === 'EMBEDDING' ? null : row.contextLength,
+        maxOutputTokens: null,
         embeddingDim: null,
         embeddingMultimodal: false,
         supportsVision: false,
         supportsReasoning: false,
+        reasoningLevels: [],
+        reasoningEffort: null,
         enabled: true,
       }
       try {

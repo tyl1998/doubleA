@@ -38,11 +38,58 @@
 import { z } from 'zod'
 
 import { offsetPageOf } from './envelope.js'
+import type { MessageKey } from './i18n/index.js'
 import { validationMessage } from './i18n/validation.js'
 // 取值域定义在 `modelProvider.ts`（`MODEL_TYPES` / `PROVIDER_CREDENTIAL_MODES`）——
 // `models.type` 用的就是那个 `enum ModelType`（`schema.prisma`）。刻意**不再 re-export**
 // （`index.ts` 用 `export *`，同一个名字从两个模块出来会让"是否算歧义"取决于运行时实现）。
 import { MODEL_TYPES, PROVIDER_CREDENTIAL_MODES } from './modelProvider.js'
+
+// ───────────────────────────── 思考档位（P1-27a） ─────────────────────────────
+
+/**
+ * 模型支持的**思考档位**（与 pi 的 `get_available_thinking_levels` / `--thinking` 对齐）。
+ *
+ * 为什么是"档位跟随模型能力"而不是平台固定三档：不同模型/协议能接受的力度不同
+ * （有的只支持开/关，有的支持 `minimal~max`），平台拍一个全局值只会在部分上游上 400。
+ * 每个模型用自己的 `reasoningLevels` 声明子集，**空数组 = 只支持开/关**
+ * （如 MiMo / OpenCSG `deepseek-v4*` 的私有 `thinking` 只有 `enabled/disabled`）。
+ *
+ * ⚠️ `OFF` **不在**这个集合里：它由 `supportsReasoning` 表达；请求层若要"本轮关闭"，
+ * 用 {@link REASONING_CHOICES}（`OFF` + 档位）。
+ */
+export const REASONING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH', 'MAX'] as const
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
+
+/** 档位 → i18n key（管理列表徽标与聊天框下拉共用同一份，避免两处文案漂移） */
+export const REASONING_LEVEL_KEY: Readonly<Record<ReasoningLevel, MessageKey>> = {
+  MINIMAL: 'label.reasoningLevel.MINIMAL',
+  LOW: 'label.reasoningLevel.LOW',
+  MEDIUM: 'label.reasoningLevel.MEDIUM',
+  HIGH: 'label.reasoningLevel.HIGH',
+  XHIGH: 'label.reasoningLevel.XHIGH',
+  MAX: 'label.reasoningLevel.MAX',
+}
+
+/**
+ * 聊天框每轮可选的思考档位：`OFF` + 模型支持的档位。
+ *
+ * 与 {@link REASONING_LEVELS} 分开的理由：DB 的 `reasoning_levels` 只存模型**支持的档位**，
+ * `OFF` 不是能力而是**本轮选择**（关闭思考）；两者混进一个枚举会让"模型支持关闭"这种
+ * 不存在的语义混进能力声明。请求层（`chatRequestBodySchema` / `regenerateConversationBodySchema`）
+ * 用这个集合，缺省 = 走模型默认档位。
+ */
+export const REASONING_CHOICES = ['OFF', ...REASONING_LEVELS] as const
+export type ReasoningChoice = (typeof REASONING_CHOICES)[number]
+
+/** 档位字段的 zod 校验（`allowed` 文案与枚举值同源，避免两处手写漂移） */
+const reasoningLevelSchema = z.enum(REASONING_LEVELS, {
+  errorMap: () => ({
+    message: validationMessage('validation.model.reasoningLevelAllowed', {
+      allowed: REASONING_LEVELS.join('/'),
+    }),
+  }),
+})
 
 // ───────────────────────────── 输出形态（两套投影） ─────────────────────────────
 
@@ -81,6 +128,11 @@ export const modelItemSchema = z.object({
   type: z.enum(MODEL_TYPES),
   /** 上下文长度（token）；未填为 `null`。**对话模型专属**（向量模型为 `null`） */
   maxContext: z.number().int().nullable(),
+  /**
+   * 最大输出 token 数（含 reasoning/thinking）；未填为 `null`。
+   * **对话模型专属**（向量模型为 `null`）。运行时注入沙箱 `models.json` 的 `maxTokens`。
+   */
+  maxOutputTokens: z.number().int().nullable(),
   /** **向量模型专属**：embedding 输出维度；对话模型为 `null` */
   embeddingDim: z.number().int().nullable(),
   /** **向量模型专属**：是否走多模态 embedding 端点；对话模型恒 `false` */
@@ -88,6 +140,13 @@ export const modelItemSchema = z.object({
   supportsVision: z.boolean(),
   /** 是否支持"深度思考"（reasoning / thinking）。见 `createModelBodySchema` 的字段注释 */
   supportsReasoning: z.boolean(),
+  /**
+   * 该模型支持的思考档位子集（P1-27）。空数组 = 只支持开/关（如 MiMo / DeepSeek 私有
+   * `thinking`）；仅 `supportsReasoning=true` 时生效。
+   */
+  reasoningLevels: z.array(reasoningLevelSchema),
+  /** 默认思考档位（必须属于 {@link reasoningLevels}）；`null` = 未指定，按平台既有默认归一 */
+  reasoningEffort: reasoningLevelSchema.nullable(),
   enabled: z.boolean(),
   /**
    * 有多少个 Agent 绑了这个模型（**默认模型 ∪ 模型池成员**，同一 Agent 只算一次）。
@@ -163,6 +222,10 @@ export const modelOptionSchema = z.object({
   supportsVision: z.boolean(),
   /** 是否支持"深度思考"（reasoning / thinking）：选模型时也要看得见这个能力 */
   supportsReasoning: z.boolean(),
+  /** P1-27：该模型支持的思考档位子集（空 = 只支持开/关） */
+  reasoningLevels: z.array(reasoningLevelSchema),
+  /** P1-27：默认思考档位；`null` = 未指定（按平台既有默认归一） */
+  reasoningEffort: reasoningLevelSchema.nullable(),
   /**
    * P1-18：该模型所属 Provider 的**凭据模式**（共享 Key / 各自 Key）。
    *
@@ -281,6 +344,17 @@ const maxContextSchema = z
   .min(1, validationMessage('validation.model.maxContextMin', { min: 1 }))
   .max(10_000_000, validationMessage('validation.model.maxContextMax', { max: 10_000_000 }))
 
+/**
+ * 最大输出 token 数（含 reasoning/thinking）。允许 `null`（= 未填写，交给引擎默认）。
+ *
+ * 上限取 100 万：与上下文同量级的上限只用于挡"量级填错"，不替上游判真实能力。
+ */
+const maxOutputTokensSchema = z
+  .number({ invalid_type_error: validationMessage('validation.model.maxOutputTokensNotNumber') })
+  .int(validationMessage('validation.model.maxOutputTokensNotInteger'))
+  .min(1, validationMessage('validation.model.maxOutputTokensMin', { min: 1 }))
+  .max(1_000_000, validationMessage('validation.model.maxOutputTokensMax', { max: 1_000_000 }))
+
 // ───────────────────────────── 建 ─────────────────────────────
 
 /** `POST /api/models` 请求体 */
@@ -301,6 +375,8 @@ export const createModelBodySchema = z.object({
   }),
   /** 可缺省：`null` 与缺省同义（未填写） */
   maxContext: maxContextSchema.nullish(),
+  /** 可缺省：最大输出 token 数（含 reasoning/thinking）；`null` 与缺省同义（交给引擎默认） */
+  maxOutputTokens: maxOutputTokensSchema.nullish(),
   /**
    * **向量模型专属**：embedding 输出维度。
    *
@@ -332,6 +408,20 @@ export const createModelBodySchema = z.object({
    * 勾上 ⇒ `thinking: {type:'enabled'}`，思考过程仍照常解析显示。
    */
   supportsReasoning: z.boolean().optional(),
+  /**
+   * P1-27：该模型支持的**思考档位子集**（与 `supportsReasoning` 配合）。
+   *
+   * 可缺省（缺省 = `[]`，即只支持开/关）。空数组不是"没配置"，而是明确的
+   * 「该模型没有力度维度」—— MiMo / OpenCSG `deepseek-v4*` 的私有 `thinking`
+   * 只有 `enabled/disabled`，配了档位也只会在上游变成无效参数。
+   */
+  reasoningLevels: z.array(reasoningLevelSchema).optional(),
+  /**
+   * P1-27：**默认思考档位**。可缺省 / 可 `null`（= 未指定）。
+   *
+   * 服务层校验「必须属于 `reasoningLevels`」；`reasoningLevels=[]` 时必须为 `null`。
+   */
+  reasoningEffort: reasoningLevelSchema.nullable().optional(),
   enabled: z.boolean().optional(),
 })
 export type CreateModelBody = z.infer<typeof createModelBodySchema>
@@ -369,6 +459,8 @@ export const updateModelBodySchema = z
       .optional(),
     /** ⚠️ 必须是 `.nullable().optional()`（**不要**加 `.default()`）：要区分"不动"与"清空" */
     maxContext: maxContextSchema.nullable().optional(),
+    /** 最大输出 token 数（含 reasoning/thinking）。三态同 `maxContext` */
+    maxOutputTokens: maxOutputTokensSchema.nullable().optional(),
     /** **向量模型专属**：手动指定/覆盖输出维度（缺省时后端尽力探测；对话模型忽略） */
     embeddingDim: z
       .number({ invalid_type_error: validationMessage('validation.model.embeddingDimNotNumber') })
@@ -380,6 +472,10 @@ export const updateModelBodySchema = z
     embeddingMultimodal: z.boolean().optional(),
     supportsVision: z.boolean().optional(),
     supportsReasoning: z.boolean().optional(),
+    /** P1-27：支持档位（三态同 `maxContext`：不带 = 不动；`[]` = 清成仅开/关；数组 = 设置） */
+    reasoningLevels: z.array(reasoningLevelSchema).optional(),
+    /** P1-27：默认档位。三态同 `maxContext`（不带 = 不动；`null` = 清空；值 = 设置） */
+    reasoningEffort: reasoningLevelSchema.nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .refine(
@@ -390,10 +486,13 @@ export const updateModelBodySchema = z
       body.type !== undefined ||
       // `maxContext: null`（清空）也算"给了字段"：`null !== undefined`，正是想要的效果
       body.maxContext !== undefined ||
+      body.maxOutputTokens !== undefined ||
       body.embeddingDim !== undefined ||
       body.embeddingMultimodal !== undefined ||
       body.supportsVision !== undefined ||
       body.supportsReasoning !== undefined ||
+      body.reasoningLevels !== undefined ||
+      body.reasoningEffort !== undefined ||
       body.enabled !== undefined,
     { message: validationMessage('validation.common.atLeastOneField') },
   )

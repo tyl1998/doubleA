@@ -26,7 +26,8 @@
  * 后者会让用户以为"产物都没了"，而他刚刚明明看见它们出现。
  */
 
-import { Alert, Button } from 'antd'
+import { Alert, Button, Tooltip } from 'antd'
+import { RightOutlined } from '@ant-design/icons'
 
 import { useT } from '../../app/i18n.js'
 import {
@@ -51,6 +52,8 @@ export interface ArtifactPanelProps {
   onRetry: () => void
   /** 本轮是否正在产出（点亮头部那盏灯；与对话页的"生成中"同源判据） */
   streaming: boolean
+  /** P1-27d：收起产物面板（开关从控件条移到这里；展开入口在 `ChatPage` 头部） */
+  onCollapse: () => void
 }
 
 /** 头部那盏灯：在产出 = 脉冲；有产物但此刻没在跑 = 绿；空 = 灰 */
@@ -59,7 +62,7 @@ function headLedClass(streaming: boolean, count: number): string {
   return count > 0 ? 'led led--ok' : 'led led--idle'
 }
 
-export function ArtifactPanel({ items, total, listFailed, onRetry, streaming }: ArtifactPanelProps) {
+export function ArtifactPanel({ items, total, listFailed, onRetry, streaming, onCollapse }: ArtifactPanelProps) {
   // 相对时间读数（"3 分钟前"）不会自己走 —— 与侧栏共用同一个节拍器（`useMinuteTick` 文件头）
   const now = useMinuteTick()
   const { t, locale } = useT()
@@ -72,7 +75,20 @@ export function ArtifactPanel({ items, total, listFailed, onRetry, streaming }: 
           <p className="kicker">
             {t(ARTIFACT_PANEL_TITLE)} · {items.length}
           </p>
-          <span className={`${headLedClass(streaming, items.length)} u-right`} aria-hidden="true" />
+          <span className="u-right row" style={{ gap: 'var(--sp-1)', alignItems: 'center' }}>
+            <span className={headLedClass(streaming, items.length)} aria-hidden="true" />
+            {/* P1-27d：收起/展开从控件条移到面板头部（展开入口在 ChatPage 头部） */}
+            <Tooltip title={t('artifact.panelCollapse')}>
+              <Button
+                type="text"
+                size="small"
+                shape="circle"
+                aria-label={t('artifact.panelCollapse')}
+                icon={<RightOutlined />}
+                onClick={onCollapse}
+              />
+            </Tooltip>
+          </span>
         </div>
         {/* 副标题只说一件**能证实**的事：排序口径（服务端列表是 `created_at desc`，
             本轮的流式那一段被 `mergeArtifactPanelItems` 倒序对齐到同一口径） */}

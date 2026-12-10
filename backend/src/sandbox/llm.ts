@@ -28,6 +28,7 @@
  * 需要"这个容器是哪一轮用哪个模型起的"时看**标签** `doubulea.model`（`spec.ts`），它只存 id。
  */
 
+import type { ReasoningLevel } from '@doubulea/shared'
 import { getLogger } from '../infra/logger.js'
 import { resolveChatTarget } from '../services/model.service.js'
 import { sandboxLlmEnv } from './spec.js'
@@ -48,6 +49,18 @@ export type SandboxLlmResult =
        * 约定同一个字符串键"，而这里要的是"给我模型名"，直接给。
        */
       modelName: string
+      /**
+       * 该模型是否声明支持思考（P1-27c）。`manager.ts` 用它决定启动兜底：
+       * `false` ⇒ `--thinking off`，`true` ⇒ 模型默认档位（可能缺省而交给引擎默认）。
+       */
+      supportsReasoning: boolean
+      /**
+       * 该模型**声明支持**的思考档位子集（P1-27c；空数组 = 只支持开/关）。
+       * 运行时真正下发的是 {@link reasoningEffort} / 每轮的 `set_thinking_level`。
+       */
+      reasoningLevels: ReasoningLevel[]
+      /** 模型的**默认思考档位**（P1-27c；`null` = 未指定，按平台默认归一） */
+      reasoningEffort: ReasoningLevel | null
       /** 含明文 Key；**只许进容器 Env**（见文件头） */
       env: Record<string, string>
     }
@@ -82,12 +95,20 @@ export async function resolveSandboxLlm(
       modelId: target.modelId,
       // 上游模型名（`pi --model` 要的就是它；P0-3-5 起由 `piRpcArgv` 消费）
       modelName: target.modelName,
+      // P1-27c：思考能力随模型一起带出来（启动兜底用；每轮档位在 `taskAgent` 里解析）
+      supportsReasoning: target.supportsReasoning,
+      reasoningLevels: target.reasoningLevels,
+      reasoningEffort: target.reasoningEffort,
       env: sandboxLlmEnv({
         modelName: target.modelName,
         label: target.label,
         protocol: target.protocol,
         baseUrl: target.baseUrl,
         apiKey: target.apiKey,
+        maxOutputTokens: target.maxOutputTokens,
+        contextWindow: target.maxContext,
+        supportsReasoning: target.supportsReasoning,
+        supportsVision: target.supportsVision,
       }),
     }
   } catch (error) {

@@ -27,9 +27,12 @@ import {
   DEFAULT_UPSTREAM_PROTOCOL,
   MODEL_TYPES,
   MODEL_TYPE_KEY,
+  REASONING_LEVELS,
+  REASONING_LEVEL_KEY,
   type ModelItem,
   type ModelProviderItem,
   type ModelType,
+  type ReasoningLevel,
 } from '@doubulea/shared'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -48,6 +51,8 @@ import {
   EMPTY_MODEL_FORM_VALUES,
   MAX_CONTEXT_MAX,
   MAX_CONTEXT_MIN,
+  MAX_OUTPUT_TOKENS_MAX,
+  MAX_OUTPUT_TOKENS_MIN,
   MODEL_TYPE_HINT_KEY,
   MODEL_TYPE_LOCKED_REASON_KEY,
   buildCreateModelBody,
@@ -58,6 +63,7 @@ import {
   modelTypeChangeBlocked,
   remoteModelRows,
   validateMaxContext,
+  validateMaxOutputTokens,
 } from './adminModel.js'
 
 export interface ModelFormModalProps {
@@ -87,10 +93,13 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
   const [label, setLabel] = useState('')
   const [type, setType] = useState<ModelType>(EMPTY_MODEL_FORM_VALUES.type)
   const [maxContext, setMaxContext] = useState<number | null>(null)
+  const [maxOutputTokens, setMaxOutputTokens] = useState<number | null>(null)
   const [embeddingDim, setEmbeddingDim] = useState<number | null>(null)
   const [embeddingMultimodal, setEmbeddingMultimodal] = useState(false)
   const [supportsVision, setSupportsVision] = useState(false)
   const [supportsReasoning, setSupportsReasoning] = useState(false)
+  const [reasoningLevels, setReasoningLevels] = useState<ReasoningLevel[]>([])
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningLevel | null>(null)
   const [enabled, setEnabled] = useState(true)
   const [errorText, setErrorText] = useState<string | null>(null)
 
@@ -153,10 +162,13 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
       // 2026-10-22：类型初值固定 CHAT（Provider 已无类型列），用户可在下拉里改成向量
       setType(EMPTY_MODEL_FORM_VALUES.type)
       setMaxContext(null)
+      setMaxOutputTokens(null)
       setEmbeddingDim(null)
       setEmbeddingMultimodal(false)
       setSupportsVision(false)
       setSupportsReasoning(false)
+      setReasoningLevels([])
+      setReasoningEffort(null)
       setEnabled(true)
     } else {
       const values = modelEditValuesOf(model)
@@ -165,10 +177,13 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
       setLabel(values.label)
       setType(values.type)
       setMaxContext(values.maxContext)
+      setMaxOutputTokens(values.maxOutputTokens)
       setEmbeddingDim(values.embeddingDim)
       setEmbeddingMultimodal(values.embeddingMultimodal)
       setSupportsVision(values.supportsVision)
       setSupportsReasoning(values.supportsReasoning)
+      setReasoningLevels(values.reasoningLevels)
+      setReasoningEffort(values.reasoningEffort)
       setEnabled(values.enabled)
     }
     setErrorText(null)
@@ -179,6 +194,7 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
 
   const submitting = create.isPending || update.isPending
   const contextError = validateMaxContext(maxContext, locale)
+  const outputTokensError = validateMaxOutputTokens(maxOutputTokens, locale)
   /**
    * 想建/改成向量模型，但所属 Provider 用的不是 OpenAI 兼容协议 ⇒ 这次必然被后端 400
    * （embedding 只有 `/embeddings` 一条路，判据 = `shared#embeddingModelAllowedOnProtocol`）。
@@ -229,12 +245,12 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
 
   const submit = (): void => {
     setErrorText(null)
-    if (contextError !== null) {
-      setErrorText(contextError)
+    if (contextError !== null || outputTokensError !== null) {
+      setErrorText(contextError ?? outputTokensError)
       return
     }
 
-    const values = { providerId, modelName, label, type, maxContext, embeddingDim, embeddingMultimodal, supportsVision, supportsReasoning, enabled }
+    const values = { providerId, modelName, label, type, maxContext, maxOutputTokens, embeddingDim, embeddingMultimodal, supportsVision, supportsReasoning, reasoningLevels, reasoningEffort, enabled }
 
     if (model === null) {
       create.mutate(buildCreateModelBody(values), {
@@ -506,6 +522,22 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
               </p>
             </div>
 
+            <div>
+              <p className="block-label">{t('models.maxOutputTokensLabel')}</p>
+              <InputNumber
+                value={maxOutputTokens}
+                min={MAX_OUTPUT_TOKENS_MIN}
+                max={MAX_OUTPUT_TOKENS_MAX}
+                style={{ width: '100%' }}
+                aria-label={t('models.maxOutputTokensAria')}
+                placeholder={t('models.maxOutputTokensPlaceholder')}
+                onChange={(value) => setMaxOutputTokens(value === null ? null : Number(value))}
+              />
+              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
+                {t('models.maxOutputTokensNote')}
+              </p>
+            </div>
+
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <span>{t('models.supportsVision')}</span>
               <Switch checked={supportsVision} aria-label={t('models.supportsVisionAria')} onChange={setSupportsVision} />
@@ -517,7 +549,14 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                 <Switch
                   checked={supportsReasoning}
                   aria-label={t('models.supportsReasoningAria')}
-                  onChange={setSupportsReasoning}
+                  onChange={(checked) => {
+                    setSupportsReasoning(checked)
+                    // 关掉思考 ⇒ 档位能力一并清空：避免留下"已声明却永远不生效"的脏配置
+                    if (!checked) {
+                      setReasoningLevels([])
+                      setReasoningEffort(null)
+                    }
+                  }}
                 />
               </div>
               <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
@@ -531,6 +570,44 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                 <strong>{t('models.reasoningNoteStrong')}</strong>
                 {t('models.reasoningNoteTail')}
               </p>
+
+              {supportsReasoning ? (
+                <div style={{ marginTop: 'var(--sp-3)' }}>
+                  <p className="block-label">{t('models.reasoningLevelsLabel')}</p>
+                  <Select<ReasoningLevel[]>
+                    mode="multiple"
+                    allowClear
+                    value={reasoningLevels}
+                    placeholder={t('models.reasoningLevelsPlaceholder')}
+                    aria-label={t('models.reasoningLevelsAria')}
+                    style={{ width: '100%' }}
+                    options={REASONING_LEVELS.map((level) => ({ value: level, label: t(REASONING_LEVEL_KEY[level]) }))}
+                    onChange={(next) => {
+                      setReasoningLevels(next)
+                      // 默认档位必须属于支持档位：被移出集合时收回「未指定」
+                      setReasoningEffort((current) => (current !== null && next.includes(current) ? current : null))
+                    }}
+                  />
+                  <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
+                    {reasoningLevels.length === 0 ? t('models.reasoningLevelsOnlyOnOff') : t('models.reasoningLevelsNote')}
+                  </p>
+
+                  <p className="block-label" style={{ marginTop: 'var(--sp-3)' }}>
+                    {t('models.reasoningEffortLabel')}
+                  </p>
+                  <Select<ReasoningLevel | ''>
+                    value={reasoningEffort ?? ''}
+                    aria-label={t('models.reasoningEffortAria')}
+                    style={{ width: '100%' }}
+                    disabled={reasoningLevels.length === 0}
+                    options={[
+                      { value: '', label: t('models.reasoningEffortUnset') },
+                      ...reasoningLevels.map((level) => ({ value: level, label: t(REASONING_LEVEL_KEY[level]) })),
+                    ]}
+                    onChange={(next) => setReasoningEffort(next === '' ? null : next)}
+                  />
+                </div>
+              ) : null}
             </div>
 
             <div>

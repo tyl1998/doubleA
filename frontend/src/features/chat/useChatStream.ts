@@ -68,6 +68,7 @@ import type {
   ConversationRunOrigin,
   Locale,
   MessagePageResult,
+  ReasoningChoice,
 } from '@doubulea/shared'
 import { translate } from '@doubulea/shared'
 
@@ -164,8 +165,14 @@ export interface UseChatStreamResult {
   /**
    * 发一条消息；返回 `ok:false` 时正文应当还给输入框。`modelId` 省略走智能体默认模型。
    * `attachments` 是**已经上传好的**附件（P1-4）：正文展开成多模态 part / 文本注入由后端做。
+   * `reasoningEffort` 是**本轮**思考档位（P1-27）：省略 = 走模型默认，`OFF` = 本轮关闭。
    */
-  send: (text: string, modelId?: string, attachments?: readonly AttachmentView[]) => Promise<SendOutcome>
+  send: (
+    text: string,
+    modelId?: string,
+    attachments?: readonly AttachmentView[],
+    reasoningEffort?: ReasoningChoice,
+  ) => Promise<SendOutcome>
   /**
    * 重新生成最新一轮（P1-3；`POST /:id/regenerate`）。
    *
@@ -173,7 +180,7 @@ export interface UseChatStreamResult {
    * —— 后端会自己从库里读同一段正文，不接收请求体）。返回 `ok:false` 时页面应给出提示、
    * 并**保留**界面上原有的一轮（后端那一步大概率也没发生）。
    */
-  regenerate: (userText: string, modelId?: string) => Promise<SendOutcome>
+  regenerate: (userText: string, modelId?: string, reasoningEffort?: ReasoningChoice) => Promise<SendOutcome>
   /** 点「停止」（时序见 `stopController.ts`）；返回值供页面决定说什么 */
   stop: () => Promise<StopOutcome>
   /**
@@ -452,7 +459,12 @@ export function useChatStream(
   )
 
   const send = useCallback(
-    async (text: string, modelId?: string, attachments: readonly AttachmentView[] = []): Promise<SendOutcome> => {
+    async (
+      text: string,
+      modelId?: string,
+      attachments: readonly AttachmentView[] = [],
+      reasoningEffort?: ReasoningChoice,
+    ): Promise<SendOutcome> => {
       const content = text.trim()
       // 空正文：与后端 `.min(1)` 同口径，不发请求（把"必填"的失败留给界面自己判，见 `ChatPage`）
       if (content === '') return { ok: true }
@@ -528,6 +540,7 @@ export function useChatStream(
               signal,
               modelId,
               attachments.map((item) => item.fileId),
+              reasoningEffort,
             ),
           attachments,
         )
@@ -551,7 +564,7 @@ export function useChatStream(
    * 其余（同步闸门 / 三类失败 / 三处失效）全部复用 {@link performStream}。
    */
   const regenerate = useCallback(
-    async (userText: string, modelId?: string): Promise<SendOutcome> => {
+    async (userText: string, modelId?: string, reasoningEffort?: ReasoningChoice): Promise<SendOutcome> => {
       const content = userText.trim()
       const targetId = conversationIdRef.current
       if (targetId === undefined) {
@@ -574,6 +587,7 @@ export function useChatStream(
             },
             signal,
             modelId,
+            reasoningEffort,
           ),
         )
       } finally {

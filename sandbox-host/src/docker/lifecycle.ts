@@ -325,13 +325,23 @@ export class DockerLifecycle {
   /** 拿到会话锁之后的真正逻辑（判据顺序见文件头） */
   private async createUnlocked(spec: SandboxSpec): Promise<LifecycleResult<HostCreateResult>> {
     // 2. 容器 label（第一判据）：四维全匹配 ⇒ 复用
-    const claimed = this.registry.claim(spec)
+    let claimed = this.registry.claim(spec)
+    let stdinHeal = false
     if (claimed.outcome === 'reuse') {
-      // 已存在的容器如果停着，**start 一次**（复用 = 让它可用；幂等）
-      if (claimed.container.state !== 'running') await this.docker.start(claimed.container.containerId)
-      this.touch(claimed.container.containerId)
-      if (this.registry.forId(claimed.container.containerId) !== undefined) this.registry.setState(claimed.container.containerId, 'running')
-      return { ok: true, value: { outcome: 'reused', containerId: claimed.container.containerId, capacityAcquired: false } }
+      // ★ 复用前自愈：旧版 `docker create -i` 建出的容器 `StdinOnce=true` —— 我们这条 attach 一断开，
+      //   容器 stdin 就被关，引擎读到 EOF 直接退（"停止即杀容器"的根因）。这里如实 inspect 一次判掉：
+      //   命中就当成 stale 走"先删后建"（名额全程保留，不额外占用），把老容器换成 `StdinOnce=false` 的新容器。
+      const probed = await this.docker.inspect(claimed.container.containerId)
+      if (probed.ok && probed.value.stdinOnce) {
+        stdinHeal = true
+        claimed = { outcome: 'stale', container: claimed.container }
+      } else {
+        // 已存在的容器如果停着，**start 一次**（复用 = 让它可用；幂等）
+        if (claimed.container.state !== 'running') await this.docker.start(claimed.container.containerId)
+        this.touch(claimed.container.containerId)
+        if (this.registry.forId(claimed.container.containerId) !== undefined) this.registry.setState(claimed.container.containerId, 'running')
+        return { ok: true, value: { outcome: 'reused', containerId: claimed.container.containerId, capacityAcquired: false } }
+      }
     }
 
     // 3. 名额（原子）：满了 ⇒ 排队，不建容器
@@ -357,7 +367,7 @@ export class DockerLifecycle {
 
     // 四维不匹配的旧容器：**先删**（回收），再建
     if (claimed.outcome === 'stale') {
-      this.options.onEvent?.({ type: 'replaced', detail: { conversationId: spec.conversationId, containerId: claimed.container.containerId, mismatch: reuseMismatch(claimed.container, spec) } })
+      this.options.onEvent?.({ type: 'replaced', detail: { conversationId: spec.conversationId, containerId: claimed.container.containerId, mismatch: stdinHeal ? ['stdin-once'] : reuseMismatch(claimed.container, spec) } })
       const removed = await this.docker.remove(claimed.container.containerId, { force: true })
       if (!removed.ok) {
         // ⚠️ 旧容器删不掉 ⇒ 连**名额**一起放掉（它的名额本来就是旧容器占的，我们不能既不删它又占着名额）
@@ -436,14 +446,7 @@ export class DockerLifecycle {
       }
     }
     const containerId = created.value.id
-    const started = await this.docker.start(containerId)
-    if (!started.ok) {
-      // 回滚：删半成品 + 放名额 + 释放抢注
-      await this.docker.remove(containerId, { force: true })
-      await this.releaseOwnerIfHeld(spec.conversationId)
-      this.releaseSlot(spec.conversationId)
-      return { ok: false, error: dockerFailure(started, 'docker start 失败（已回滚，容器已删）') }
-    }
+    // `create()` 走的是 `docker run --detach`：建 + 起是原子的，失败已在 create 内回滚，这里不再单独 start。
     const inspected = await this.docker.inspect(containerId)
     const registered: RegisteredContainer = registeredFrom({
       containerId,
@@ -464,6 +467,9 @@ export class DockerLifecycle {
     const inspected = await this.docker.inspect(name)
     if (!inspected.ok) return undefined
     if (!sandboxSpecReusable(inspected.value.labels, spec)) return undefined
+    // 旧版 `docker create -i` 建出的容器 `StdinOnce=true`：绝不按名复用（否则又把"停止即杀容器"的坑复活）。
+    // 这条通道只在"容器在 docker 里、却不在登记册"（比如另一进程留下的）时才会走到；常规路径由 claim 自愈。
+    if (inspected.value.stdinOnce) return undefined
     const registered = registeredFrom({
       containerId: inspected.value.id,
       state: mapContainerState({ running: inspected.value.running, status: inspected.value.status, exitCode: inspected.value.exitCode }),

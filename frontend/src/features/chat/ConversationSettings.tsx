@@ -1,18 +1,28 @@
 /**
- * 会话控件（**输入框下方**的一排控件：模型选择器 + 图标按钮）
+ * 会话控件（**输入框下方**的一排控件：模型选择器 + 思考档位 + 自动审批 + 更多）
  *
- * 依据：`子方案/聊天主页与信息架构改造.md` §六 + **R4/R5 修订（2026-10-13）**。
+ * 依据：`子方案/聊天主页与信息架构改造.md` §六 + **R4/R5 修订（2026-10-13）**
+ *      + `子方案/模型思考力度与输出预算.md` §5.2 / §5.3（P1-27d 控件条收敛）。
  *
  * ─────────────────────────────────────────────────────────────────────
  * 承载演化：标题栏一行 → 齿轮 Popover → 标题栏内联 → 输入框下方控件条（R4）→ 模型回到**文字选择器**（R5）
+ *          → **收敛到 4 个**（P1-27d：模型 / 思考 / 自动审批 / 更多）
  * ─────────────────────────────────────────────────────────────────────
  * 用户反馈（R4）：这些是**高频操作**，且放在标题栏会和智能体 chip / 消息区抢横向空间（窄屏、
  * 尤其 Code 模式「专注工作区」把对话列压到 360~420px 时，标题栏会挤成一团）。故移到输入框下方。
  * 用户反馈（R5）：**模型不能只给一个图标** —— 用户要一眼知道"现在用的是哪个模型"。
  * 故：模型仍是**文字选择器**（`Select`，显示当前模型名）；其余开关才用图标 + `Tooltip`。
  *
+ * P1-27d 的收敛（2026-12-10）：控件条最多 9 个，窄屏挤成一团 ⇒ 默认只露 4 个：
+ *   · **模型**（文字选择器）
+ *   · **思考档位**（仅当前模型支持思考时出现：有档位用短下拉，仅开/关用灯泡开关）
+ *   · **自动审批**（高频且涉及危险操作确认，不能藏）
+ *   · **更多**（Popover：记入记忆 / Code 模式 / Skill 覆写）
+ * 产物面板的收起/展开移到 `ArtifactPanel` 的 `panel__head`；Code 专注三选一移到
+ * `WorkspacePanel` 的 `ws__head`（收起后由 `ChatPage` 头部的还原按钮接回）。
+ *
  * ⚠️ **只换承载容器，不换开关的落点与顺序**：各开关的真值 / pending / 落库时机仍由 `ChatPage` 持有
- * （`onConversationCreated` 开流前落地）；本组件**无状态**（除动效用的一次性 `is-pop`）。
+ * （`onConversationCreated` 开流前落地）；本组件**无状态**（除动效用的一次性 `is-pop` 与「更多」开合）。
  *   · `Code 模式` 的判据与第三列**同源**（`showPanel`：只有 TaskAgent 有沙箱、有第三列）。
  */
 
@@ -20,15 +30,17 @@ import {
   BulbOutlined,
   CodeOutlined,
   ExperimentOutlined,
-  FolderOpenOutlined,
-  LayoutOutlined,
-  MessageOutlined,
-  MinusOutlined,
+  MoreOutlined,
+  RightOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons'
-import { Select, Tag, Tooltip } from 'antd'
+import { Popover, Select, Switch, Tag, Tooltip } from 'antd'
 import { useState, type ReactNode } from 'react'
-import type { AgentItem } from '@doubulea/shared'
+import {
+  REASONING_LEVEL_KEY,
+  type AgentItem,
+  type ReasoningChoice,
+} from '@doubulea/shared'
 
 import { useT } from '../../app/i18n.js'
 import { SkillOverridePanel } from './SkillOverridePanel.js'
@@ -45,6 +57,12 @@ export interface ConversationSettingsProps {
    * （点了会就地弹"去配置"，比一个点不动的灰项有用）。
    */
   keyBlockedModelIds?: ReadonlySet<string>
+  /**
+   * P1-27：本轮思考档位。`undefined` = 走模型默认档位；`OFF` = 本轮关闭；
+   * 其余值 = 模型支持的档位（由 `ChatPage` 在切换模型时回落）。
+   */
+  reasoningEffort: ReasoningChoice | undefined
+  onChangeReasoningEffort: (value: ReasoningChoice | undefined) => void
   autoApprove: boolean
   autoApprovePending: boolean
   onToggleAutoApprove: (enabled: boolean) => void
@@ -56,13 +74,6 @@ export interface ConversationSettingsProps {
   onToggleCodeMode: (enabled: boolean) => void
   /** 第三列 / 工作区是否存在（TaskAgent 判据，与 ChatPage 的 `showPanel` 同源） */
   showPanel: boolean
-  /** 第三列（非 Code 的产物面板）当前是否展开 */
-  panelOpen: boolean
-  /** 收起 / 展开第三列（产物面板） */
-  onTogglePanel: (open: boolean) => void
-  /** Code 模式的专注态（§七 3）：`none` / 专注工作区 / 专注对话 */
-  codeFocus: CodeFocus
-  onChangeCodeFocus: (focus: CodeFocus) => void
   /** P1-24c-4b：会话设置里的「本会话的 Skill 覆写」；重建出的草稿交给父组件打开审核弹层 */
   onReviewDraft: (draftId: string) => void
 }
@@ -114,12 +125,22 @@ export function ConversationSettings(props: ConversationSettingsProps) {
   const { t } = useT()
   const { agent } = props
   const [overridesOpen, setOverridesOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   // 池里有 2 个及以上模型才给选择器（否则只有默认模型、没有可选项；与改造前同判据）
   const modelPool = agent !== undefined && agent.modelId !== null && agent.models.length >= 2
   const currentModelId = props.selectedModelId ?? agent?.modelId ?? ''
-  const currentModelLabel =
-    agent?.models.find((m) => m.modelId === currentModelId)?.modelLabel ?? agent?.modelId ?? t('conversationSettings.defaultModel')
+  const currentModel = agent?.models.find((model) => model.modelId === currentModelId)
+  const currentModelLabel = currentModel?.modelLabel ?? agent?.modelId ?? t('conversationSettings.defaultModel')
+
+  // P1-27：只有当前模型声明支持思考时才画控件；档位集合为空 = 只给「开 / 关」开关
+  const reasoningModel = currentModel?.supportsReasoning === true ? currentModel : undefined
+  const reasoningDefaultLabel =
+    reasoningModel?.reasoningEffort === null || reasoningModel?.reasoningEffort === undefined
+      ? t('conversationSettings.reasoningDefault')
+      : t('conversationSettings.reasoningDefaultNamed', {
+          level: t(REASONING_LEVEL_KEY[reasoningModel.reasoningEffort]),
+        })
 
   return (
     <div className="composer-controls" data-testid="conversation-settings">
@@ -158,6 +179,37 @@ export function ConversationSettings(props: ConversationSettingsProps) {
 
       {/* 出网范围（P1-16a）**不在会话里配**（2026-10-14 用户定案）：统一在平台「出网策略」页配置。 */}
 
+      {/* P1-27：思考档位。有档位 = 短下拉（默认 / 关闭 / 支持的档位）；空档位 = 仅开/关开关。 */}
+      {reasoningModel === undefined ? null : reasoningModel.reasoningLevels.length === 0 ? (
+        <ControlButton
+          icon={<BulbOutlined />}
+          active={props.reasoningEffort !== 'OFF'}
+          label={
+            props.reasoningEffort === 'OFF'
+              ? t('conversationSettings.reasoningOffTip')
+              : t('conversationSettings.reasoningOnTip')
+          }
+          onClick={() => props.onChangeReasoningEffort(props.reasoningEffort === 'OFF' ? undefined : 'OFF')}
+        />
+      ) : (
+        <Select<ReasoningChoice | ''>
+          size="small"
+          className="composer-reasoning"
+          value={props.reasoningEffort ?? ''}
+          title={t('conversationSettings.reasoningSelectTip')}
+          aria-label={t('conversationSettings.reasoning')}
+          options={[
+            { value: '', label: reasoningDefaultLabel },
+            { value: 'OFF', label: t('conversationSettings.reasoningOff') },
+            ...reasoningModel.reasoningLevels.map((level) => ({
+              value: level,
+              label: t(REASONING_LEVEL_KEY[level]),
+            })),
+          ]}
+          onChange={(next) => props.onChangeReasoningEffort(next === '' ? undefined : next)}
+        />
+      )}
+
       <ControlButton
         icon={<SafetyCertificateOutlined />}
         active={props.autoApprove}
@@ -171,50 +223,67 @@ export function ConversationSettings(props: ConversationSettingsProps) {
         onClick={() => props.onToggleAutoApprove(!props.autoApprove)}
       />
 
-      {props.conversationId === undefined ? null : (
-        <ControlButton
-          icon={<ExperimentOutlined />}
-          active={overridesOpen}
-          label={t('skillOverride.entry')}
-          onClick={() => setOverridesOpen(true)}
-        />
-      )}
-
-      <ControlButton
-        icon={<BulbOutlined />}
-        active={!props.memoryExcluded}
-        busy={props.memoryExcludedPending}
-        disabled={props.memoryExcludedPending}
-        label={
-          props.memoryExcluded
-            ? t('conversationSettings.memoryOnTip')
-            : props.conversationId === undefined
-              ? t('conversationSettings.memoryOffTipNew')
-              : t('conversationSettings.memoryOffTipExisting')
+      {/* 低频项收进「更多」：记入记忆 / Code 模式 / Skill 覆写（P1-27d） */}
+      <Popover
+        trigger="click"
+        placement="topLeft"
+        open={moreOpen}
+        onOpenChange={setMoreOpen}
+        content={
+          <div className="composer-more">
+            <div className="composer-more__row">
+              <span>
+                <BulbOutlined /> {t('conversationSettings.moreMemory')}
+              </span>
+              <Switch
+                size="small"
+                checked={!props.memoryExcluded}
+                loading={props.memoryExcludedPending}
+                disabled={props.memoryExcludedPending}
+                onChange={(checked) => props.onToggleMemoryExcluded(!checked)}
+              />
+            </div>
+            {props.showPanel ? (
+              <div className="composer-more__row">
+                <span>
+                  <CodeOutlined /> {t('conversationSettings.moreCodeMode')}
+                </span>
+                <Switch
+                  size="small"
+                  checked={props.codeMode}
+                  loading={props.codeModePending}
+                  disabled={props.codeModePending}
+                  onChange={(checked) => props.onToggleCodeMode(checked)}
+                />
+              </div>
+            ) : null}
+            {props.conversationId === undefined ? null : (
+              <button
+                type="button"
+                className="composer-more__row composer-more__action"
+                onClick={() => {
+                  setMoreOpen(false)
+                  setOverridesOpen(true)
+                }}
+              >
+                <span>
+                  <ExperimentOutlined /> {t('skillOverride.entry')}
+                </span>
+                <RightOutlined className="composer-more__chevron" />
+              </button>
+            )}
+          </div>
         }
-        onClick={() => props.onToggleMemoryExcluded(!props.memoryExcluded)}
-      />
-
-      {props.showPanel ? (
-        <ControlButton
-          icon={<CodeOutlined />}
-          active={props.codeMode}
-          busy={props.codeModePending}
-          disabled={props.codeModePending}
-          label={props.codeMode ? t('conversationSettings.codeModeOn') : t('conversationSettings.codeModeOff')}
-          onClick={() => props.onToggleCodeMode(!props.codeMode)}
-        />
-      ) : null}
-
-      {/* 第三列收起 / 展开（非 Code 的产物面板）。Code 模式已有「专注对话」收起工作区 ⇒ 这里不重复。 */}
-      {props.showPanel && !props.codeMode ? (
-        <ControlButton
-          icon={<FolderOpenOutlined />}
-          active={props.panelOpen}
-          label={props.panelOpen ? t('conversationSettings.panelOpen') : t('conversationSettings.panelClosed')}
-          onClick={() => props.onTogglePanel(!props.panelOpen)}
-        />
-      ) : null}
+      >
+        <button
+          type="button"
+          className="composer-control"
+          aria-label={t('conversationSettings.more')}
+          title={t('conversationSettings.more')}
+        >
+          <MoreOutlined />
+        </button>
+      </Popover>
 
       <SkillOverridePanel
         conversationId={props.conversationId}
@@ -222,29 +291,6 @@ export function ConversationSettings(props: ConversationSettingsProps) {
         onClose={() => setOverridesOpen(false)}
         onReviewDraft={props.onReviewDraft}
       />
-
-      {props.codeMode ? (
-        <>
-          <ControlButton
-            icon={<MinusOutlined />}
-            active={props.codeFocus === 'none'}
-            label={t('conversationSettings.focusNone')}
-            onClick={() => props.onChangeCodeFocus('none')}
-          />
-          <ControlButton
-            icon={<LayoutOutlined />}
-            active={props.codeFocus === 'workspace'}
-            label={t('conversationSettings.focusWorkspace')}
-            onClick={() => props.onChangeCodeFocus('workspace')}
-          />
-          <ControlButton
-            icon={<MessageOutlined />}
-            active={props.codeFocus === 'chat'}
-            label={t('conversationSettings.focusChat')}
-            onClick={() => props.onChangeCodeFocus('chat')}
-          />
-        </>
-      ) : null}
     </div>
   )
 }

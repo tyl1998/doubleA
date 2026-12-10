@@ -24,6 +24,7 @@ import { resolveSandboxLlm } from './llm.js'
 import {
   buildSandboxHostSpec,
   piRpcArgv,
+  piThinkingLevelOf,
   sandboxEgressEnv,
   sandboxProxyEnv,
   sandboxSkillsEnv,
@@ -269,7 +270,12 @@ export async function ensureSandbox(
     startedAt,
     modelId: llm.modelId,
     limits: { ...config.sandbox.limits },
-    cmd: piRpcArgv(llm.modelName),
+    // P1-27c：`--thinking` 只是新建容器的启动兜底（每轮派活前都会发 `set_thinking_level`）。
+    // 不支持思考的模型显式给 `off`；支持但没有默认档位 = 不追加（交给引擎默认，存量行为不变）。
+    cmd: piRpcArgv(
+      llm.modelName,
+      llm.supportsReasoning ? piThinkingLevelOf(llm.reasoningEffort) : 'off',
+    ),
     env: {
       ...sandboxEgressEnv({ proxyUrl, backendUrl: config.sandbox.backendUrl }),
       ...llm.env,

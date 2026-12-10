@@ -1013,6 +1013,32 @@
    窄列（专注工作区）里可收缩，免得把控件条撑出横向滚动。 */
 .composer-model { max-width: min(200px, 100%); }
 .composer-model .ant-select-selection-item { overflow: hidden; text-overflow: ellipsis; }
+/* P1-27d：思考档位是短下拉（默认 / 关闭 / 支持的档位），窄屏里也不能把「更多」挤掉 */
+.composer-reasoning { max-width: min(140px, 100%); }
+.composer-reasoning .ant-select-selection-item { overflow: hidden; text-overflow: ellipsis; }
+/* P1-27d：「更多」Popover 的低频开关行（记忆 / Code 模式）与 Skill 覆写入口 */
+.composer-more { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 180px; }
+.composer-more__row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); min-height: 24px; }
+.composer-more__row > span { display: inline-flex; align-items: center; gap: var(--sp-2); }
+/* 第三行是可点动作（Skill 覆写），与上面两行同排版：左图标+文字、右箭头 */
+.composer-more__action {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.composer-more__action:hover { color: var(--ink); }
+.composer-more__chevron {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  transition: color var(--dur-micro) ease-out, transform var(--dur-micro) ease-out;
+}
+.composer-more__action:hover .composer-more__chevron { color: var(--ink); transform: translateX(2px); }
 /* 池里只有 1 个模型时的只读文字读数（与 Select 高度观感一致） */
 .composer-model-chip {
   display: inline-flex;

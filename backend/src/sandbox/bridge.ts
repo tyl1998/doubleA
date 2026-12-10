@@ -61,6 +61,7 @@ import { getLogger } from '../infra/logger.js'
 import { redactSecret } from '../llm/upstream.js'
 import { attachSandboxStdio, readSandboxLlmApiKey, type SandboxStdio } from './docker.js'
 import { JsonlRecordTooLargeError, PI_RPC_STDIO_MAX_BYTES, createJsonlDecoder, type JsonlDecoder } from './jsonl.js'
+import type { PiThinkingLevel } from './spec.js'
 import { touchSandbox } from './manager.js'
 
 // ───────────────────── 代码常量（`子方案③` §二 表尾那几条）─────────────────────
@@ -194,6 +195,14 @@ export interface SandboxRpc {
   onProtocolError(listener: () => void): () => void
   /** 派活并等**这一轮真的收尾**（= 发 prompt + 等 `agent_settled`，见文件头坑 2） */
   runTurn(message: string, options?: RunTurnOptions): Promise<TurnOutcome>
+  /**
+   * 设置引擎的思考档位（**P1-27c**）：每轮派活前发 pi `set_thinking_level`。
+   *
+   * `off` = 本轮关闭思考；其余为 `minimal~max`（见 `spec.ts#PI_THINKING_LEVELS`）。
+   * ⚠️ **会话中途改档位无需回收容器** —— pi 文档明确支持该命令；`--thinking` 只在
+   * 新建容器时作启动兜底（`spec.ts#piRpcArgv`）。
+   */
+  setThinkingLevel(level: PiThinkingLevel): Promise<void>
   /** 中断当前运行（P0-3-8 的停止路径）。⚠️ 只发中断，**不杀容器** */
   abort(): Promise<void>
   /**
@@ -412,6 +421,11 @@ class SandboxRpcSession implements SandboxRpc {
       return outcomeFromError(error)
     }
     return outcome
+  }
+
+  async setThinkingLevel(level: PiThinkingLevel): Promise<void> {
+    if (!this.#alive) return
+    await this.send({ type: 'set_thinking_level', level })
   }
 
   async abort(): Promise<void> {

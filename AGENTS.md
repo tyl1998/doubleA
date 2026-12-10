@@ -56,6 +56,26 @@ When `base` / `toolbox` / `agent` / a `runtime` / `sandbox-host` / `sandbox-buil
 `infra/sandbox/versions.mjs` now only supplies build inputs (base/toolbox/agent versions, runtime
 matrix, sidecar refs). Changing it still requires a `release:build`; there is no `.env` tag to sync.
 
+## Local dev: what to restart after a change
+
+- **Frontend only**: no restart. Vite HMR; just refresh the page.
+- **Backend / Prisma / shared contract**: add + apply a migration
+  (`pnpm --filter @doubulea/backend db:deploy`) and **restart the backend once**. `tsx watch`
+  does not reliably reload `generated/prisma` or a changed migration set:
+  `bash infra/scripts/dev-stop.sh && bash infra/scripts/dev-run.sh`.
+  If the stack was started by an Agent Manager setup script, keep that parent shell alive
+  (or start the same command as a persistent background process); a bare `dev-run.sh` whose
+  parent shell exits can take the background services with it.
+- **Sandbox artifacts** (`infra/sandbox/agent/tools/gen-models.mjs`, `base` / `toolbox` / `agent` /
+  `runtime` / `sandbox-host` / `sandbox-builder`): **a backend restart is not enough**. Re-run
+  `pnpm release:build` and swap `release.json`; `sandbox-host` materializes the new artifact
+  digests at startup and recycles existing containers when their `doubulea.agent` / `doubulea.base`
+  labels no longer match. Existing containers keep the old baked files until that recycle.
+- **Model limits belong to the model pool, not migrations**: `models.max_output_tokens` /
+  `max_context` / capability flags are admin configuration. Migrations only add columns; never
+  backfill a specific model's numeric limit (that turns a one-off rescue into every environment's
+  default). Set it through the model form / `PATCH /api/models/:id`.
+
 ## i18n — every new string is a key, never a literal (P1-23)
 
 The platform ships zh + en. **Any user-visible text added or changed by a batch must go through i18n in the same batch** — it is not a "later cleanup" step.

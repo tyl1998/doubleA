@@ -12,11 +12,14 @@
  *     `SANDBOX_HOST_NETWORK` 沙箱腿），策略文件走 `egressPolicy.ts` 的原子落盘，代理 5s 热重载。
  *     启动前**先删同名旧容器**（v1 `egress-up.sh` 同一语义：改 digest / 改端口都要重建），
  *     但**只在 digest 不一致时**才重建 —— 版本没变就不动它（重启 host 不该掐断正在跑的回合）。
- *   · **relay 与 `docker-cli`**：v1 的 relay 由部署模板（`infra/scripts/relay-up.sh`）起，需要"接入沙箱网 +
- *     固定对外端口 + 与 `SANDBOX_CALLBACK_PORT` 对齐"，`docker-cli` 是**挂进 host 容器**的二进制而不是
- *     侧车容器。⇒ 本文件对这两个**只做就绪探测**（`inspectSidecarImages` / URL 探活），把"在不在"
- *     如实写进 `sidecarsRunning`。**不编一个假的 `docker run`**：那会让"看起来拉起了"与"其实没有"
- *     无法区分（同 v1 纪律：`ready=false` 必须带 `detail`）。
+ *   · **relay 与 `docker-cli`**：由部署模板起（relay 需要"接入沙箱网 + 固定对外端口"，docker-cli 是挂进
+ *     host 的二进制容器）。⇒ 本文件对这两个**只做运行态探测**（`docker inspect .State.Running` + 镜像存在性），
+ *     把"容器是否**真的在跑**"如实写进 `probeUnmanaged` / `running`。**不编一个假的 `docker run`**。
+ *
+ *   ★ 2026-12-09 事故：旧实现把「egress 的 label 里有 digest」当「在跑」、把「relay/docker-cli 的镜像在磁盘上」
+ *     当「在跑」，于是三项**都 Exited 7 天**、管理页仍全绿。现口径统一为**容器运行态**（`State.Running`）：
+ *     · egress digest 一致但 `!Running` ⇒ `stopped`，`ensureEgress` 会 `docker start` 把它拉起来（不再"复用"死容器）；
+ *     · relay / docker-cli 容器 `!Running` ⇒ `stopped`，`running()` 判 `sidecarsRunning=false`（带具体 detail）。
  *
  * ★ 与 `bootstrap.ts` 的分工：`bootstrap` 负责**拉镜像**（pull → 验 digest），本文件负责**起容器**。
  *   顺序仍是"先拉后起"（§3.3）：拉不成 ⇒ `sidecarReadiness` 已经给 `ready=false + egress-image-missing`。
@@ -30,11 +33,22 @@ import { HOST_DETAIL_EGRESS_PLACEHOLDER, inspectSidecarImages, type SidecarArtif
 /** egress 代理是**两条腿**的：默认 bridge（公网）+ 沙箱网（内部）。只有一条腿在 internal 网上等于没有 */
 export const EGRESS_PUBLIC_NETWORK = 'bridge'
 
+/**
+ * 侧车的**真实运行态**（不是"镜像在不在"）：
+ *   · `running` — 容器存在且 `State.Running=true`；
+ *   · `stopped` — 容器存在但已退出 / 未启动（`Exited` / `Created` / `Dead`）；
+ *   · `missing` — 容器不存在（或 docker 读不到）。
+ * ★ 「镜像在磁盘上」≠「容器在跑」：三项侧车都出现过 `Exited` 却仍显示就绪的事故（2026-12-09 实测）。
+ */
+export type SidecarRunState = 'running' | 'stopped' | 'missing'
+
 /** 侧车操作的结果（给日志与管理页；`detail` 给人看） */
 export interface SidecarAction {
   artifact: SidecarArtifact
-  action: 'created' | 'reused' | 'recreated' | 'failed' | 'not-managed' | 'skipped'
+  action: 'created' | 'reused' | 'recreated' | 'restarted' | 'failed' | 'not-managed' | 'skipped'
   detail: string
+  /** 操作后（或探测到）的**真实运行态**；管理页据此显示"在跑 / 已停 / 缺失" */
+  state?: SidecarRunState
 }
 
 export interface SidecarManagerOptions {
@@ -67,6 +81,14 @@ export interface SidecarManagerOptions {
   }
   /** relay 的期望地址（空 = 不起、也不探测） */
   relayUrl: string | undefined
+  /**
+   * 部署模板起的两个侧车容器名（`docker inspect` 判 `.State.Running`）。
+   * 缺省对齐 `deploy/scripts/_lib.sh` 的固定名；回归用注入的 runner 覆写。
+   */
+  containerNames?: {
+    relay?: string
+    dockerCli?: string
+  }
   /** relay 探活（注入点：`main.ts` 传 `fetch`；回归脚本传桩）*/
   probeRelay?: (url: string) => Promise<boolean>
   /** 命令执行器（回归注入内存实现） */
@@ -78,6 +100,10 @@ export interface SidecarManagerOptions {
 
 /** egress 容器的**身份判据**：label 里的 digest 与期望不一致 ⇒ 重建（"按 digest 起停"的落点） */
 export const EGRESS_DIGEST_LABEL = 'doubulea.role.egressDigest'
+
+/** 部署模板起的侧车容器名（`deploy/scripts/_lib.sh` 的固定名；可在 options 里覆写） */
+export const DEFAULT_RELAY_CONTAINER = 'doubulea-sandbox-relay'
+export const DEFAULT_DOCKER_CLI_CONTAINER = 'doubulea-docker-cli'
 
 /** `probeUnmanaged` 的结果：逐项动作 + 三项镜像是否全在（health 用后者） */
 export interface SidecarProbe {
@@ -93,13 +119,19 @@ export interface SidecarManager {
    */
   ensureEgress(input?: { force?: boolean }): Promise<SidecarAction>
   /**
-   * relay / docker-cli 等的就绪（如实上报，不假装拉起）。
+   * relay / docker-cli 的**运行态**（如实上报，不假装拉起）。
    *
    * 同时返回**三项镜像**是否齐（`imagesPresent`）：health 的 `ready` 需要它，且必须与
    * {@link sidecars.ts#inspectSidecarImages} 用**同一套** `repos`（`{repo}@{digest}`）。
+   * 每项的 `state` 是容器真实状态（`docker inspect .State.Running`），不是"镜像在不在"。
    */
   probeUnmanaged(): Promise<SidecarProbe>
-  /** 侧车是否**真的在跑**（进注册值的 `sidecarsRunning`；egress 由 label 判、relay 由 URL 判） */
+  /**
+   * egress 单项的真实状态（管理页逐行用；**不受 relay / docker-cli 影响**，与 {@link running} 区分）：
+   * `running` = digest 一致且在跑；`stale` = 旧 digest；`missing` = 容器不存在；`stopped` = 在但已退出。
+   */
+  egressStatus(): Promise<{ status: 'running' | 'stopped' | 'stale' | 'missing'; detail: string | undefined }>
+  /** 侧车是否**真的在跑**（进注册值的 `sidecarsRunning`；三项都要在跑，egress 由 label 判、relay/CLI 由容器态判） */
   running(): Promise<{ sidecarsRunning: boolean; detail: string | undefined }>
 }
 
@@ -157,16 +189,29 @@ export function egressCreateArgv(input: {
 }
 
 /**
- * 从 `docker inspect` 的输出里读**当前容器的 egress digest**（label 缺失 ⇒ `undefined`）。
+ * 从 `docker inspect` 的输出里读**当前容器的 egress digest + 是否在跑**。
  *
- * 用 `{{index .Config.Labels "<key>"}}` 取值：容器不存在时该表达式输出 `<no value>`，
- * 交给调用方当作"没有"处理（**不**用退出码判存在性 —— 那会把"docker 不熟"与"容器不存在"混在一起）。
+ * ⚠️ 必须同时读 `{{.State.Running}}`：容器已退出但 label 里的 digest 还在（label 不随退出消失），
+ *   只看 label 会把 **Exited** 的容器判成"在跑"（2026-12-09 实测：egress Exited 7 天，页面仍绿）。
+ *   容器不存在时两张量都输出 `<no value>`，交给调用方当作"没有"处理
+ *   （**不**用退出码判存在性 —— 那会把"docker 不熟"与"容器不存在"混在一起）。
  */
-export function egressDigestInspectFormat(): string {
-  return `{{index .Config.Labels "${EGRESS_DIGEST_LABEL}"}}`
+export function egressInspectFormat(): string {
+  return `{{index .Config.Labels "${EGRESS_DIGEST_LABEL}"}}|{{.State.Running}}`
 }
 
-/** 解析上面那个格式的输出（`<no value>` / 空 ⇒ `undefined`） */
+/** 解析 {@link egressInspectFormat} 的输出：`<digest>|<true|false>`（容器不存在 ⇒ 两者皆 `undefined`） */
+export function parseEgressInspect(raw: string): { digest: string | undefined; running: boolean } {
+  const newline = raw.indexOf('\n')
+  const line = (newline < 0 ? raw : raw.slice(0, newline)).trim()
+  const pipe = line.lastIndexOf('|')
+  if (pipe < 0) return { digest: parseEgressDigestLabel(line), running: false }
+  const digest = parseEgressDigestLabel(line.slice(0, pipe))
+  const running = line.slice(pipe + 1).trim() === 'true'
+  return { digest, running }
+}
+
+/** 解析上面那个 digest 文本（`<no value>` / 空 ⇒ `undefined`） */
 export function parseEgressDigestLabel(raw: string): string | undefined {
   const text = raw.trim()
   if (text === '' || text === '<no value>') return undefined
@@ -180,10 +225,17 @@ export function createSidecarManager(options: SidecarManagerOptions): SidecarMan
   const probeRelay = options.probeRelay ?? defaultRelayProbe
   const docker = options.dockerBin ?? 'docker'
 
-  async function currentEgressDigest(): Promise<string | undefined> {
-    const result = await run(docker, ['inspect', '--format', egressDigestInspectFormat(), options.egress.containerName])
-    if (result.spawnError !== undefined || result.code !== 0) return undefined
-    return parseEgressDigestLabel(result.stdout)
+  async function currentEgress(): Promise<{ digest: string | undefined; running: boolean }> {
+    const result = await run(docker, ['inspect', '--format', egressInspectFormat(), options.egress.containerName])
+    if (result.spawnError !== undefined || result.code !== 0) return { digest: undefined, running: false }
+    return parseEgressInspect(result.stdout)
+  }
+
+  /** 任意容器是否**真的在跑**（`docker inspect .State.Running`；不存在 / 读不到 ⇒ `missing`） */
+  async function probeContainerState(name: string): Promise<SidecarRunState> {
+    const result = await run(docker, ['inspect', '--format', '{{.State.Running}}', name])
+    if (result.spawnError !== undefined || result.code !== 0) return 'missing'
+    return result.stdout.trim() === 'true' ? 'running' : 'stopped'
   }
 
   /** egress 容器在不在（`inspect` 的退出码）。**只在"label 读不到"时用于区分"容器在但 label 丢了"** */
@@ -215,16 +267,28 @@ export function createSidecarManager(options: SidecarManagerOptions): SidecarMan
       return { artifact: 'egress', action: 'failed', detail: 'manifest.build.repos["infra.egress"] 缺失（docker create 需要 repo@digest）' }
     }
     const image = `${egressRepo}@${digest}`
-    const existing = await currentEgressDigest()
-    if (input?.force !== true && existing === digest) {
-      // 幂等：digest 一致 ⇒ **不动容器**（重启 host 不该掐断正在跑的回合）。沙箱腿在不在由下面的 connect 兜底。
-      const connected = await ensureSandboxLeg()
-      return { artifact: 'egress', action: connected ? 'reused' : 'failed', detail: connected ? `digest 一致（${digest.slice(0, 19)}…）` : '沙箱腿接不上' }
+    const current = await currentEgress()
+    if (input?.force !== true && current.digest === digest) {
+      // digest 一致：**在跑**才复用（重启 host 不该掐断正在跑的回合）；
+      // 已退出（label 仍在）⇒ 必须 `docker start` 把它拉起来，否则"复用"一个 Exited 容器 = 永远不 ready。
+      if (current.running) {
+        const connected = await ensureSandboxLeg()
+        return { artifact: 'egress', action: connected ? 'reused' : 'failed', detail: connected ? `digest 一致（${digest.slice(0, 19)}…）` : '沙箱腿接不上', state: connected ? 'running' : 'stopped' }
+      }
+      const start = await run(docker, ['start', options.egress.containerName])
+      if (start.spawnError !== undefined || start.code !== 0) {
+        return { artifact: 'egress', action: 'failed', detail: `docker start 失败：${start.spawnError ?? lastLine(start.stderr)}`, state: 'stopped' }
+      }
+      if (!(await ensureSandboxLeg())) {
+        return { artifact: 'egress', action: 'failed', detail: `沙箱腿接不上（${options.network}）`, state: 'stopped' }
+      }
+      options.log?.('info', { event: 'sidecar-egress', digest, restarted: true }, 'egress 侧车已退出 ⇒ 按同 digest 重新启动')
+      return { artifact: 'egress', action: 'restarted', detail: `digest 一致，已重新启动（${digest.slice(0, 19)}…）`, state: 'running' }
     }
-    // `existing === undefined` 有两种：容器不存在 / 容器在但**没有 digest label**（v1 手工起的同名容器、
+    // `current.digest === undefined` 有两种：容器不存在 / 容器在但**没有 digest label**（v1 手工起的同名容器、
     // 上次 create 失败留下的残骸）。后者直接 create 会撞 `Conflict. The container name ... already in use`，
     // 所以先探存在性，存在就按"先删后建"处理（P1-25b-5 遗留缺陷）。
-    const hadContainer = existing !== undefined || (await egressContainerExists())
+    const hadContainer = current.digest !== undefined || (await egressContainerExists())
     if (hadContainer) {
       const removed = await removeEgressContainer()
       if (!removed.ok) return { artifact: 'egress', action: 'failed', detail: removed.detail }
@@ -253,7 +317,7 @@ export function createSidecarManager(options: SidecarManagerOptions): SidecarMan
       return { artifact: 'egress', action: 'failed', detail: `起不来沙箱腿（${options.network}）` }
     }
     options.log?.('info', { event: 'sidecar-egress', digest, recreated: hadContainer }, hadContainer ? 'egress 侧车已按新 digest 重建' : 'egress 侧车已创建')
-    return { artifact: 'egress', action: hadContainer ? 'recreated' : 'created', detail: `digest=${digest}` }
+    return { artifact: 'egress', action: hadContainer ? 'recreated' : 'created', detail: `digest=${digest}`, state: 'running' }
   }
 
   /**
@@ -276,14 +340,19 @@ export function createSidecarManager(options: SidecarManagerOptions): SidecarMan
 
     async probeUnmanaged() {
       const statuses = await inspectImages({ infra: options.infra, repos: options.repos ?? {}, dockerBin: docker, ...(options.runner === undefined ? {} : { runner: options.runner }) })
+      const relayContainer = options.containerNames?.relay ?? DEFAULT_RELAY_CONTAINER
+      const dockerCliContainer = options.containerNames?.dockerCli ?? DEFAULT_DOCKER_CLI_CONTAINER
       const actions: SidecarAction[] = []
       for (const item of statuses) {
         if (item.artifact === 'egress') continue
-        // 只认**镜像在不在**：容器由部署模板起，host 不假装自己起了它（见文件头）
+        // 「镜像在磁盘上」≠「容器在跑」：容器由部署模板起，host 不假装自己起了它，但**必须**如实报它的运行态。
+        const container = item.artifact === 'relay' ? relayContainer : dockerCliContainer
+        const state = await probeContainerState(container)
         actions.push({
           artifact: item.artifact,
           action: 'not-managed',
-          detail: item.present ? '镜像就绪（容器由部署模板起）' : `镜像缺失（${item.error ?? 'not present'}）`,
+          detail: sidecarDetail(state, item.present, item.error),
+          state,
         })
       }
       return { actions, imagesPresent: statuses.every((item) => item.present) }
@@ -293,20 +362,43 @@ export function createSidecarManager(options: SidecarManagerOptions): SidecarMan
       if (options.hostDigest !== undefined && options.infra.egress === options.hostDigest) {
         return { sidecarsRunning: false, detail: HOST_DETAIL_EGRESS_PLACEHOLDER }
       }
-      const egress = await currentEgressDigest()
-      if (egress === undefined) {
-        // 容器在但 label 读不到 ⇒ 不是本进程起的（v1 手工起的同名容器 / label 被抹）
-        const exists = await egressContainerExists()
-        return { sidecarsRunning: false, detail: exists ? 'egress-sidecar-unlabeled' : 'egress-sidecar-not-running' }
+      const egress = await this.egressStatus()
+      if (egress.status !== 'running') return { sidecarsRunning: false, detail: egress.detail }
+      // relay / docker-cli 由部署模板起：容器在跑才算（只有镜像在磁盘上不算 —— 同 egress 的口径）
+      const relayContainer = options.containerNames?.relay ?? DEFAULT_RELAY_CONTAINER
+      const dockerCliContainer = options.containerNames?.dockerCli ?? DEFAULT_DOCKER_CLI_CONTAINER
+      if ((await probeContainerState(relayContainer)) !== 'running') {
+        return { sidecarsRunning: false, detail: 'relay-sidecar-stopped' }
       }
-      if (egress !== options.infra.egress) {
-        // 侧车跑的是**旧 digest**：不假装就绪（调度会把新会话派过来、然后拉一个不存在的代理）
-        return { sidecarsRunning: false, detail: 'egress-sidecar-stale' }
+      if ((await probeContainerState(dockerCliContainer)) !== 'running') {
+        return { sidecarsRunning: false, detail: 'docker-cli-sidecar-stopped' }
       }
+      // relay 配了 URL 再额外做一次端点探活（容器在跑但应用没起来也能被发现）
       if (options.relayUrl !== undefined && !(await probeRelay(options.relayUrl))) {
         return { sidecarsRunning: false, detail: 'relay-unreachable' }
       }
       return { sidecarsRunning: true, detail: undefined }
+    },
+
+    async egressStatus() {
+      if (options.hostDigest !== undefined && options.infra.egress === options.hostDigest) {
+        return { status: 'missing', detail: HOST_DETAIL_EGRESS_PLACEHOLDER }
+      }
+      const egress = await currentEgress()
+      if (egress.digest === undefined) {
+        // 容器在但 label 读不到 ⇒ 不是本进程起的（v1 手工起的同名容器 / label 被抹）
+        const exists = await egressContainerExists()
+        return { status: 'missing', detail: exists ? 'egress-sidecar-unlabeled' : 'egress-sidecar-not-running' }
+      }
+      if (egress.digest !== options.infra.egress) {
+        // 侧车跑的是**旧 digest**：不假装就绪（调度会把新会话派过来、然后拉一个不存在的代理）
+        return { status: 'stale', detail: 'egress-sidecar-stale' }
+      }
+      if (!egress.running) {
+        // digest 一致但容器**已退出**（label 不会随退出消失）⇒ 绝不能报"在跑"（2026-12-09 实测故障）
+        return { status: 'stopped', detail: 'egress-sidecar-stopped' }
+      }
+      return { status: 'running', detail: undefined }
     },
   }
 
@@ -337,6 +429,14 @@ export async function defaultRelayProbe(url: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** 管理页 / 日志用的 sidecar detail（区分"镜像缺失"与"容器未在跑"两种降级） */
+function sidecarDetail(state: SidecarRunState, imagePresent: boolean, imageError: string | undefined): string {
+  if (!imagePresent) return `镜像缺失（${imageError ?? 'not present'}）`
+  if (state === 'running') return '容器在跑（部署模板起）'
+  if (state === 'stopped') return '镜像就绪，容器未在跑（部署模板应起它）'
+  return '镜像就绪，容器不存在（部署模板应起它）'
 }
 
 function isNoSuchContainer(stderr: string): boolean {

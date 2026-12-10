@@ -50,9 +50,25 @@ export interface ContainerInspect {
   labels: Record<string, string>
   /** `RepoDigests`（`docker inspect` 的顶层字段；读不到就是空数组） */
   repoDigests: string[]
+  /**
+   * `Config.StdinOnce`：`true` ⇒ 本容器的 attach 一断开就关容器 stdin（引擎读到 EOF 就退）。
+   * 旧版本 `docker create -i` 建出的容器是 `true`（坑），新 `docker run -d` 建的是 `false`。
+   * 复用前据此自愈（见 `lifecycle#createUnlocked`）。
+   */
+  stdinOnce: boolean
 }
 
-/** `create` 的输出（`--cidfile` 之外的第二条路：`docker create` 把 id 打在 stdout） */
+/**
+ * `run` 的输出（`docker run -d` 把 container id 打在 stdout）。
+ *
+ * ★ 为什么是 `docker run -d` 而不是 `docker create` + `docker start`：
+ *   `docker create -i` **无法**产出 `StdinOnce=false`（CLI 没有对应开关，daemon 直接默认 `true`；
+ *   2026-12-09 实测）。而 `StdinOnce=true` 意味着**我们这条 attach 一断开，容器 stdin 就被关掉** ⇒
+ *   引擎（pi，容器主进程）读到 EOF 就 `exit 0` —— 这正是"停止会话即杀容器、下一条消息必 engine-exited"
+ *   的根因。只有 `docker run -d`（`--detach`）会让 docker CLI 显式把 `StdinOnce` 置 `false`
+ *   （实测：`docker create -i` ⇒ true，`docker run -d -i` ⇒ false）。设计稿一直是 `StdinOnce:false`
+ *   （"断开不关容器 stdin，pi 原地等下一次 attach"是复用容器的前提），CLI 化的 v2 在这里踩了坑。
+ */
 export interface CreatedContainer {
   id: string
   /** docker 在名字冲突时回 `Conflict. The container name …`；调用方据此改走"复用" */
@@ -155,7 +171,7 @@ export function parseInspect(raw: string): ContainerInspect | undefined {
     Name?: unknown
     Created?: unknown
     State?: { Running?: unknown; Status?: unknown; ExitCode?: unknown; Paused?: unknown }
-    Config?: { Labels?: unknown; Image?: unknown }
+    Config?: { Labels?: unknown; Image?: unknown; StdinOnce?: unknown }
     RepoDigests?: unknown
   }
   const id = typeof data.Id === 'string' ? data.Id : ''
@@ -176,6 +192,7 @@ export function parseInspect(raw: string): ContainerInspect | undefined {
     createdAt: typeof data.Created === 'string' ? data.Created : null,
     labels,
     repoDigests,
+    stdinOnce: data.Config?.StdinOnce === true,
   }
 }
 
@@ -203,16 +220,30 @@ export class DockerClient {
     this.dockerBin = options.dockerBin ?? 'docker'
   }
 
-  /** `docker create` —— `args` 由 `spec.ts` 拼（本类不碰 `SandboxSpec`） */
+  /**
+   * 建并启动沙箱容器：`docker run --detach`（`args` 由 `spec.ts` 拼，本类不碰 `SandboxSpec`）。
+   *
+   * ★ **必须是 `run -d` 而不是 `create` + `start`**：只有 `--detach` 能让 docker CLI 把
+   *   `StdinOnce` 置 `false`（`docker create -i` 恒为 `true`，无开关可改 —— 见 {@link CreatedContainer}）。
+   *   `StdinOnce=false` 是"attach 断开不关容器 stdin、引擎原地等下一轮"的前提。
+   *
+   * 原子性/幂等：
+   *   · 进程启动失败（`run -d` 非 0）⇒ docker 可能留下一个 `created` 容器 ⇒ **按名字兜底删掉**再报失败
+   *     （与旧 `create`→`start` 失败回滚同一条纪律：不留半成品）。
+   *   · 名字冲突 ⇒ 不删（那不是我们的容器），交调用方走"按名复用"。
+   */
   async create(args: readonly string[]): Promise<DockerOutcome<CreatedContainer>> {
-    const result = await this.runner(this.dockerBin, ['create', ...args])
+    const result = await this.runner(this.dockerBin, ['run', '--detach', ...args])
     if (result.spawnError !== undefined) return failure('docker-unavailable', result.spawnError, result.stderr)
     const id = firstLine(result.stdout) ?? ''
     if (result.code !== 0) {
       if (isNameConflict(result.stderr)) return { ok: true, value: { id, nameConflict: true } }
+      // `run -d` 起不来时 daemon 通常**已经建出容器**（`created` 状态）⇒ 按名字兜底删掉，避免留下占名/占盘的半成品
+      const name = nameFlagOf(args)
+      if (name !== undefined) await this.runner(this.dockerBin, ['rm', '--force', name]).catch(() => undefined)
       return failure('command-failed', firstLine(result.stderr) ?? `exit ${String(result.code)}`, result.stderr)
     }
-    if (id === '') return failure('unexpected-output', 'docker create 没有输出容器 id', result.stderr)
+    if (id === '') return failure('unexpected-output', 'docker run -d 没有输出容器 id', result.stderr)
     return { ok: true, value: { id, nameConflict: false } }
   }
 
@@ -364,4 +395,12 @@ function firstLine(text: string): string | undefined {
     .map((item) => item.trim())
     .find((item) => item !== '')
   return line === '' ? undefined : line
+}
+
+/** 从 create 的 argv 里取 `--name`（`run -d` 失败后按名字兜底删除半成品用） */
+function nameFlagOf(args: readonly string[]): string | undefined {
+  const index = args.indexOf('--name')
+  if (index < 0) return undefined
+  const value = args[index + 1]
+  return value === undefined || value === '' ? undefined : value
 }

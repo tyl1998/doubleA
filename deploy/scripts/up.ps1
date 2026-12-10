@@ -92,6 +92,7 @@ $RedisPort     = Cfg 'REDIS_PORT' '16379'
 $MinioApiPort  = Cfg 'MINIO_API_PORT' '19000'
 $MinioConPort  = Cfg 'MINIO_CONSOLE_PORT' '19001'
 $CallbackPort  = Cfg 'SANDBOX_CALLBACK_PORT' '13001'
+$HostPort      = Cfg 'SANDBOX_HOST_PORT' '7300'
 
 $prefix = ''
 if ($ImageSource -eq 'registry' -and $ImageRegistry -ne '') { $prefix = $ImageRegistry.TrimEnd('/') + '/' }
@@ -424,7 +425,8 @@ if ($NodeRole -eq 'taskAgent') {
             Ensure-Image $relayRef
             & docker run -d --name doubulea-sandbox-relay --restart unless-stopped `
                 --network bridge --add-host host.docker.internal:host-gateway `
-                -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$CallbackPort" `
+                -e "RELAY_LISTEN_PORT=$CallbackPort" `
+                -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$HostPort" `
                 $relayRef *> $null
             if ($LASTEXITCODE -ne 0) { Fail 'relay failed to start' }
             & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null
@@ -436,7 +438,8 @@ if ($NodeRole -eq 'taskAgent') {
         & docker run -d --name doubulea-sandbox-relay --restart unless-stopped `
             --network bridge --add-host host.docker.internal:host-gateway `
             -v "${DockerDir}\sandbox-relay.mjs:/app/sandbox-relay.mjs:ro" `
-            -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$CallbackPort" `
+            -e "RELAY_LISTEN_PORT=$CallbackPort" `
+            -e 'RELAY_TARGET_HOST=host.docker.internal' -e "RELAY_TARGET_PORT=$HostPort" `
             --entrypoint node node:22-bookworm-slim /app/sandbox-relay.mjs *> $null
         if ($LASTEXITCODE -ne 0) { Fail 'relay failed to start' }
         & docker network connect doubulea-sandbox doubulea-sandbox-relay *> $null

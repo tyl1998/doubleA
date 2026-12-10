@@ -1154,6 +1154,8 @@ export interface AssistantContentInput {
    * 只放真的投递过、且没被撤回的（判据在编排层）；不传 / 空数组 ⇒ 省键即"本轮没有插话"。
    */
   steers?: readonly SteerRecord[]
+  /** 本轮因输出 token 上限被截断（正文为空、thinking 吃光预算） */
+  truncated?: boolean
 }
 
 /**
@@ -1190,5 +1192,6 @@ export function buildAssistantContent(input: AssistantContentInput): MessageCont
   if (input.steers !== undefined && input.steers.length > 0) {
     content.steers = [...input.steers]
   }
+  if (input.truncated === true) content.truncated = true
   return content
 }

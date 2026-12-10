@@ -65,7 +65,13 @@
  *    漏掉任何一处都表现为"这个协议下模型不会用工具"，而**日志里什么都不会说**。
  */
 
-import { appMsg, AppError, DEFAULT_UPSTREAM_PROTOCOL, type UpstreamProtocol } from '@doubulea/shared'
+import {
+  appMsg,
+  AppError,
+  DEFAULT_UPSTREAM_PROTOCOL,
+  type ReasoningLevel,
+  type UpstreamProtocol,
+} from '@doubulea/shared'
 
 import { describeForMessage, redactSecret, snippet, upstreamHeaders, type UpstreamEndpoint } from './upstream.js'
 
@@ -208,11 +214,20 @@ export interface ProtocolChatRequest {
   /** 下发给模型的工具（OpenAI 形态；形状投影由各协议自己做，见文件头 ③）。缺省 = 不带 `tools` */
   tools?: readonly ProtocolToolDefinition[]
   /**
-   * 是否请求"深度思考"（reasoning / thinking）。来自模型的 `supportsReasoning`。
-   * `true` 时各协议在 `buildBody` 里落各自的思考参数（兼容：`reasoning_effort`；
-   * Responses：`reasoning.effort`；Anthropic：`thinking`）。缺省/`false` = 不发任何思考参数。
+   * 本轮**有效**思考档位（已由 `client.ts` 按 `请求 ?? 模型默认 ?? MEDIUM` 归一）。
+   *
+   * `null` / 缺省 = 不请求思考（本轮 `OFF`、`supportsReasoning=false`，或命中厂商私有
+   * `thinking` 开关）；非空时各协议落各自的字段（兼容：`reasoning_effort`；
+   * Responses：`reasoning.effort`；Anthropic：`thinking.budget_tokens`）。
    */
-  requestReasoning?: boolean
+  reasoningLevel?: ReasoningLevel | null
+  /**
+   * 该档位来自**平台归一默认**（请求没给、模型也没配默认）。
+   *
+   * 只影响 Anthropic 的预算映射：存量模型（`reasoning_levels=[]` / `reasoning_effort=null`）
+   * 必须与 P1-27 之前逐字一致（`budget_tokens=2048`）；管理员显式配了默认档位时按档位表映射。
+   */
+  reasoningLegacyDefault?: boolean
   /** 原样并入请求体的逃生口（`top_p` 之类），协议特有字段最后仍可覆盖 */
   extraBody?: Record<string, unknown>
 }
@@ -755,9 +770,11 @@ const openAiCompat: ChatProtocol = {
     if (request.temperature !== undefined) body.temperature = request.temperature
     // 本协议的 `tools` 就是 OpenAI 形态 ⇒ 原样（另两家的投影在各自己的分支里）
     if (request.tools !== undefined) body.tools = request.tools
-    // 深度思考：OpenAI（及多数兼容网关）用 `reasoning_effort`。管理员在模型上显式勾了
-    // supportsReasoning 才发 —— 若上游不认这个字段会 400，届时把开关关掉即可（配置期可回退）。
-    if (request.requestReasoning === true) body.reasoning_effort = REASONING_EFFORT_DEFAULT
+    // 深度思考：OpenAI（及多数兼容网关）用 `reasoning_effort`。档位已由 client 归一；
+    // `null` = 本轮关闭思考 / 模型不支持，不发任何思考参数。
+    if (request.reasoningLevel !== undefined && request.reasoningLevel !== null) {
+      body.reasoning_effort = REASONING_WIRE_VALUES[request.reasoningLevel]
+    }
     Object.assign(body, request.extraBody ?? {})
     // 刻意不写 `stream_options`（见 `02` §6.1 差异收敛清单 1）：它是 400 的常见来源
     return body
@@ -925,8 +942,10 @@ const openAiResponses: ChatProtocol = {
     if (request.maxTokens !== undefined) body.max_output_tokens = request.maxTokens
     if (request.temperature !== undefined) body.temperature = request.temperature
     if (request.tools !== undefined) body.tools = toResponsesTools(request.tools)
-    // 深度思考：Responses 用 `reasoning.effort`（推理模型才认；勾了 supportsReasoning 才发）
-    if (request.requestReasoning === true) body.reasoning = { effort: REASONING_EFFORT_DEFAULT }
+    // 深度思考：Responses 用 `reasoning.effort`（推理模型才认；档位已由 client 归一）
+    if (request.reasoningLevel !== undefined && request.reasoningLevel !== null) {
+      body.reasoning = { effort: REASONING_WIRE_VALUES[request.reasoningLevel] }
+    }
     Object.assign(body, request.extraBody ?? {})
     return body
   },
@@ -1086,21 +1105,44 @@ export const ANTHROPIC_API_VERSION = '2023-06-01'
 export const ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
 
 /**
- * 深度思考的默认力度（三协议共用的默认口径，模型池优化）。
+ * 平台归一默认档位（请求没给、模型也没配默认时用它）。
  *
- * `supportsReasoning` 只是一个"是否请求思考"的布尔开关，本平台不暴露"力度"这一维度，
- * 所以统一取 `medium`（各家的中庸档）。需要其它力度时走 `extraBody`（它在 buildBody 末尾
- * 覆盖，见各协议实现）。
+ * 与 P1-27 之前的行为一致：OpenAI 兼容 / Responses 一直发 `medium`。
  */
-export const REASONING_EFFORT_DEFAULT = 'medium'
+export const DEFAULT_REASONING_LEVEL: ReasoningLevel = 'MEDIUM'
+
+/** 档位 → OpenAI 系线上取值（小写原样） */
+export const REASONING_WIRE_VALUES: Readonly<Record<ReasoningLevel, string>> = {
+  MINIMAL: 'minimal',
+  LOW: 'low',
+  MEDIUM: 'medium',
+  HIGH: 'high',
+  XHIGH: 'xhigh',
+  MAX: 'max',
+}
 
 /**
- * Anthropic 扩展思考的预算 token（`thinking.budget_tokens`）。
+ * Anthropic 扩展思考的预算映射（`thinking.budget_tokens`，最低 1024）。
  *
  * ⚠️ 两条硬约束（Anthropic API）：`max_tokens` 必须 **大于** `budget_tokens`；开启思考时
  * **不能带 `temperature`**（只允许 1 或不带）。两者都在 Anthropic 的 `buildBody` 里兜。
  */
-export const ANTHROPIC_THINKING_BUDGET_TOKENS = 2048
+export const ANTHROPIC_THINKING_BUDGETS: Readonly<Record<ReasoningLevel, number>> = {
+  MINIMAL: 1024,
+  LOW: 2048,
+  MEDIUM: 4096,
+  HIGH: 8192,
+  XHIGH: 16384,
+  MAX: 32768,
+}
+
+/**
+ * 存量默认的 Anthropic 预算（P1-27 之前固定 2048）。
+ *
+ * 只在"请求没给档位、模型也没配默认档位"时使用（{@link ProtocolChatRequest.reasoningLegacyDefault}），
+ * 以保证未配置档位的存量模型行为逐字不变。
+ */
+export const ANTHROPIC_THINKING_BUDGET_TOKENS = ANTHROPIC_THINKING_BUDGETS.LOW
 
 /** Anthropic 的 `stop_reason` → OpenAI 词表（见文件头口径 ①）；未知取值原样透出 */
 const ANTHROPIC_FINISH_REASONS: Readonly<Record<string, string>> = {
@@ -1237,24 +1279,32 @@ const anthropicMessages: ChatProtocol = {
       .join('\n\n')
     const messages = toAnthropicMessages(request.messages)
 
-    // 深度思考（扩展思考）：勾了 supportsReasoning 才开。两条硬约束在这里兜（见常量注释）：
+    // 深度思考（扩展思考）：档位由 client 归一（请求 ?? 模型默认 ?? MEDIUM）；`null` = 本轮关闭。
+    // 两条硬约束在这里兜（见常量注释）：
     //  · `max_tokens` 必须 > `budget_tokens` ⇒ 思考开时给 max_tokens 兜一个下限；
     //  · 开思考时不能带 `temperature`（只允许 1 或不带）⇒ 思考开时不透传 temperature。
-    const thinking = request.requestReasoning === true
+    const level = request.reasoningLevel ?? null
+    const thinking = level !== null
+    const budgetTokens =
+      level === null
+        ? null
+        : request.reasoningLegacyDefault === true
+          ? ANTHROPIC_THINKING_BUDGET_TOKENS
+          : ANTHROPIC_THINKING_BUDGETS[level]
     const maxTokens = request.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS
 
     const body: Record<string, unknown> = {
       model: request.model,
       messages,
       max_tokens: thinking
-        ? Math.max(maxTokens, ANTHROPIC_THINKING_BUDGET_TOKENS + ANTHROPIC_DEFAULT_MAX_TOKENS)
+        ? Math.max(maxTokens, budgetTokens! + ANTHROPIC_DEFAULT_MAX_TOKENS)
         : maxTokens,
       stream: request.stream,
     }
     if (system !== '') body.system = system
     if (!thinking && request.temperature !== undefined) body.temperature = request.temperature
     if (request.tools !== undefined) body.tools = toAnthropicTools(request.tools)
-    if (thinking) body.thinking = { type: 'enabled', budget_tokens: ANTHROPIC_THINKING_BUDGET_TOKENS }
+    if (thinking) body.thinking = { type: 'enabled', budget_tokens: budgetTokens }
     Object.assign(body, request.extraBody ?? {})
     return body
   },

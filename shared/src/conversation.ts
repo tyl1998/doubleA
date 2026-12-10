@@ -1209,6 +1209,11 @@ export const messageContentSchema = z.object({
   steers: z.array(steerRecordSchema).optional(),
   /** 本轮实际使用的模型（产品优化 2026-09-29；ChatBot 写入，见 {@link messageModelSegmentSchema}） */
   model: messageModelSegmentSchema.optional(),
+  /**
+   * 本轮**因输出 token 上限被截断**（2026-12-09）：正文为空、thinking 吃光预算时置 `true`。
+   * 落库让刷新后仍能提示，而不是只留一条"只有思考、没有正文"的空消息。
+   */
+  truncated: z.boolean().optional(),
 })
 export type MessageContent = z.infer<typeof messageContentSchema>
 
