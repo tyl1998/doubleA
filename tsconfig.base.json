@@ -19,6 +19,13 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
+
+    // ⚠️ 各包都设了 `tsBuildInfoFile`（backend/shared/sandbox-* 落 dist、frontend 落
+    // node_modules/.cache），但 TS 的规则是「指定 tsBuildInfoFile 必须同时开
+    // incremental 或 composite」（TS5069）。放在这里统一开启：`composite` 会要求把
+    // paths 指向的 shared/src 也列进每个包的 include，不适用；`incremental` 才会真正
+    // 使用那些 tsBuildInfoFile（否则被静默忽略，构建缓存也失效）。
+    "incremental": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
