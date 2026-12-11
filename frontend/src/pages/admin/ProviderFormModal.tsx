@@ -225,9 +225,6 @@ export function ProviderFormModal({ provider, open, onClose }: ProviderFormModal
               if (canSubmit) submit()
             }}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('providerForm.nameNote')}
-          </p>
         </div>
 
         <div>
@@ -240,25 +237,13 @@ export function ProviderFormModal({ provider, open, onClose }: ProviderFormModal
             onChange={(event) => setBaseUrl(event.target.value)}
           />
           <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('providerForm.baseUrlRequired')}
-            <br />
             {customUrl ? t('providerForm.customUrlNote') : protocolBaseUrlHint(protocol, locale)}
           </p>
         </div>
 
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)' }}>
-            <Switch checked={customUrl} onChange={setCustomUrl} aria-label={t('providerForm.customUrlAria')} />
-            <p className="block-label" style={{ margin: 0 }}>{t('providerForm.customUrl')}</p>
-          </div>
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('providerForm.customUrlNotePrefix')}<code>{'{host}/v1'}</code>{t('providerForm.customUrlNoteMid')}
-            <strong>{t('providerForm.customUrlNoteStrong1')}</strong>{t('providerForm.customUrlNoteMid2')}
-            <strong>{t('providerForm.customUrlNoteStrong2')}</strong>
-            <code>/chat/completions</code>{t('providerForm.customUrlNoteMid3')}
-            <br />
-            {t('providerForm.customUrlWarn')}<code>GET /models</code>{t('providerForm.customUrlWarnMid')}
-          </p>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <p className="block-label" style={{ margin: 0 }}>{t('providerForm.customUrl')}</p>
+          <Switch checked={customUrl} onChange={setCustomUrl} aria-label={t('providerForm.customUrlAria')} />
         </div>
 
         <div>
@@ -271,22 +256,18 @@ export function ProviderFormModal({ provider, open, onClose }: ProviderFormModal
             aria-label={t('providerForm.protocolAria')}
             onChange={setProtocol}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {protocolLocked ? protocolLockedReason(locale) : t('providerForm.protocolNote')}
-          </p>
+          {protocolLocked && (
+            <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
+              {protocolLockedReason(locale)}
+            </p>
+          )}
         </div>
 
-        <div>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <p className="block-label" style={{ marginBottom: 0 }}>
-              {t('providerForm.enable')}
-            </p>
-            <Switch checked={enabled} aria-label={t('providerForm.enableAria')} onChange={setEnabled} />
-          </div>
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('providerForm.enableNotePrefix')}<strong>{t('providerForm.enableNoteStrong')}</strong>
-            {t('providerForm.enableNoteTail')}
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <p className="block-label" style={{ marginBottom: 0 }}>
+            {t('providerForm.enable')}
           </p>
+          <Switch checked={enabled} aria-label={t('providerForm.enableAria')} onChange={setEnabled} />
         </div>
 
         <div>
@@ -301,17 +282,6 @@ export function ProviderFormModal({ provider, open, onClose }: ProviderFormModal
             aria-label={t('providerForm.credentialModeAria')}
             onChange={setCredentialMode}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {credentialMode === 'PER_USER' ? t('providerForm.perUserDesc') : t('providerForm.sharedDesc')}
-          </p>
-        </div>
-
-        <div>
-          <p className="ratio">
-            {t('providerForm.ownerNotePrefix')}<strong>{t('providerForm.ownerNoteStrong1')}</strong>
-            {t('providerForm.ownerNoteMid')}<strong>{t('providerForm.ownerNoteStrong2')}</strong>
-            {t('providerForm.ownerNoteTail')}
-          </p>
         </div>
 
         <div>
@@ -369,20 +339,6 @@ export function ProviderFormModal({ provider, open, onClose }: ProviderFormModal
                 />
               </div>
             )}
-
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {credentialMode === 'PER_USER' ? (
-              <>
-                {t('providerForm.perUserKeyNotePrefix')}<strong>{t('providerForm.perUserKeyNoteStrong1')}</strong>
-                {t('providerForm.perUserKeyNoteTail')}
-              </>
-            ) : (
-              <>
-                {t('providerForm.sharedKeyNotePrefix')}<strong>{t('providerForm.sharedKeyNoteStrong1')}</strong>
-                {t('providerForm.sharedKeyNoteTail')}
-              </>
-            )}
-          </p>
         </div>
 
         {clearRequested && (

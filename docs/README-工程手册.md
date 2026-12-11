@@ -132,10 +132,10 @@ docker compose -f infra/router/docker-compose.router.yml --env-file infra/router
 > （判据见 `backend/src/sandbox/roleOverride.ts`；v2 只按显式 `DOUBULEA_SANDBOX_ROLE` 判角色，
 > 执行面固定是 `sandbox-host`）。
 > **上游表** = 静态 `ROUTER_UPSTREAMS` ∪ 自动发现（`ROUTER_DISCOVERY_SEC`，默认 10s 扫 `cp:instance:*`）；
-> 网关 `/health` 的 `discovery` 段能直接看出"看见了哪几台、哪台被判过期"。
+> 网关 `/router/health` 的 `discovery` 段能直接看出"看见了哪几台、哪台被判过期"。
 > **负载感知（R3/R4）**：实例心跳把 `slotsUsed/slotsTotal/queueDepth/chatbotInFlight` 写进注册值；网关对**新落点**
 > 按 P2C 挑较空的实例（`ROUTER_LOAD_AWARE`，默认开；`false` = 纯轮询），粘性命中的会话永远回原机；
-> `/health` 的 `load` 段给出每台上游的占用 / 队深 / 负载年龄 `ageMs` / 是否 `stale`（阈值 `ROUTER_LOAD_STALE_MS`，缺省 2× 心跳）。
+> `/router/health` 的 `load` 段给出每台上游的占用 / 队深 / 负载年龄 `ageMs` / 是否 `stale`（阈值 `ROUTER_LOAD_STALE_MS`，缺省 2× 心跳）。
 > **运行时与实例（P1-17a × P1-14，2026-10-19）**：实例心跳带上 `runtimes`（本机已就绪的变体 id）与
 > `canBuild`；`GET /api/sandbox/runtimes` 的 `instances[]` 给出**每台**的能力（`known=false` = 该实例没上报，显示"未知"）。
 > Code 会话在工作区头部**一个按钮**打开「运行位置与环境」弹窗（按实例列卡片、显示繁忙度与环境并集）。
@@ -184,8 +184,8 @@ docker compose -f infra/router/docker-compose.host.yml --env-file infra/router/.
 bash infra/scripts/egress-up.sh --allow-all
 
 # —— A 上验证 ——
-curl -s http://127.0.0.1:13100/health      # 网关 /health：discovery.discovered 应出现 10.73.100.195:13000
-curl -s http://127.0.0.1:8080/health | node -e '…'  # load 段应同时有 A、B 两台
+curl -s http://127.0.0.1:13100/router/health      # 网关 /router/health：discovery.discovered 应出现 10.73.100.195:13000
+curl -s http://127.0.0.1:13100/router/health | node -e '…'  # load 段应同时有 A、B 两台
 ```
 
 踩过的坑（两台都会遇到，已修进 compose / 脚本）：
@@ -447,7 +447,7 @@ docker exec sandbox-sec-probe node -e "console.log(process.getuid())"           
 docker exec sandbox-sec-probe sh -c "grep CapEff /proc/self/status"                  # 0000000000000000（无能力）
 docker exec sandbox-sec-probe node -e "fetch('https://www.baidu.com/').then(r=>console.log('通了',r.status)).catch(e=>console.log('不可达',e.cause&&e.cause.code))"
                                                                                      # 不可达 EAI_AGAIN（公网只在代理背后）
-docker exec sandbox-sec-probe sh -c "curl -s --noproxy '*' http://GW:13000/health"   # ⚠️ 本机必失败（见上面那堵墙）
+docker exec sandbox-sec-probe sh -c "curl -s --noproxy '*' http://GW:13000/router/health"   # ⚠️ 本机必失败（见上面那堵墙）
 # ④ 清场
 docker rm -f sandbox-sec-probe && docker volume rm doubulea-work-00000000-0000-7000-8000-000000000002
 ```

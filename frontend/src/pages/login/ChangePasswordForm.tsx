@@ -60,9 +60,20 @@ export interface ChangePasswordFormProps {
   submitLabel: string
   /** 提交成功后的去处（导航由调用方决定：首登去首页，设置页停留） */
   onSuccess: (user: AuthUser) => void
+  /** 登录页左侧角色小队联动（设置页复用时不传） */
+  onFocusFieldChange?: (field: 'none' | 'password') => void
+  onPasswordVisibleChange?: (visible: boolean) => void
+  onAuthError?: () => void
 }
 
-export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }: ChangePasswordFormProps) {
+export function ChangePasswordForm({
+  knownOldPassword,
+  submitLabel,
+  onSuccess,
+  onFocusFieldChange,
+  onPasswordVisibleChange,
+  onAuthError,
+}: ChangePasswordFormProps) {
   const [form] = Form.useForm<FormValues>()
   const feedback = useFeedback()
   const { t } = useT()
@@ -72,6 +83,15 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
   const [formError, setFormError] = useState<string | null>(null)
   /** 已知密码被服务端否掉（改密后又改过 / 记忆的不是当前那个）⇒ 退回"要求输入当前密码" */
   const [knownPasswordRejected, setKnownPasswordRejected] = useState(false)
+  const [visibleMap, setVisibleMap] = useState({ old: false, next: false, confirm: false })
+
+  const updateVisible = (slot: 'old' | 'next' | 'confirm', visible: boolean) => {
+    setVisibleMap((prev) => {
+      const updated = { ...prev, [slot]: visible }
+      onPasswordVisibleChange?.(updated.old || updated.next || updated.confirm)
+      return updated
+    })
+  }
 
   const needOldPasswordInput = knownOldPassword === undefined || knownOldPassword === null || knownPasswordRejected
 
@@ -85,6 +105,7 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
       newPassword: values.newPassword,
     })
     if (!parsed.success) {
+      onAuthError?.()
       const unnamed: string[] = []
       const fields: { name: FieldName; errors: string[] }[] = []
       for (const issue of parsed.error.issues) {
@@ -103,6 +124,7 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
         onSuccess(user)
       },
       onError: (error) => {
+        onAuthError?.()
         if (error instanceof ApiError) {
           // 字段级文案在 `data.fields[{path,message}]`，服务端给的是 `body.oldPassword` 这种路径
           // （`backend/src/services/auth.service.ts` 的 changePassword）。见 api/client.ts 规则 2。
@@ -121,7 +143,13 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
   }
 
   return (
-    <Form form={form} layout="vertical" onFinish={handleSubmit} disabled={changePassword.isPending}>
+    <Form
+      form={form}
+      layout="vertical"
+      onFinish={handleSubmit}
+      onFinishFailed={() => onAuthError?.()}
+      disabled={changePassword.isPending}
+    >
       {needOldPasswordInput && (
         <Form.Item
           name="oldPassword"
@@ -131,6 +159,12 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
           <Input.Password
             autoComplete="current-password"
             placeholder={t('login.currentPasswordPlaceholder')}
+            onFocus={() => onFocusFieldChange?.('password')}
+            onBlur={() => onFocusFieldChange?.('none')}
+            visibilityToggle={{
+              visible: visibleMap.old,
+              onVisibleChange: (visible) => updateVisible('old', visible),
+            }}
           />
         </Form.Item>
       )}
@@ -145,7 +179,16 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
         })}
         rules={[{ required: true, message: t('login.newPasswordRequired') }]}
       >
-        <Input.Password autoComplete="new-password" placeholder={t('login.newPasswordPlaceholder')} />
+        <Input.Password
+          autoComplete="new-password"
+          placeholder={t('login.newPasswordPlaceholder')}
+          onFocus={() => onFocusFieldChange?.('password')}
+          onBlur={() => onFocusFieldChange?.('none')}
+          visibilityToggle={{
+            visible: visibleMap.next,
+            onVisibleChange: (visible) => updateVisible('next', visible),
+          }}
+        />
       </Form.Item>
 
       <Form.Item
@@ -164,7 +207,16 @@ export function ChangePasswordForm({ knownOldPassword, submitLabel, onSuccess }:
           }),
         ]}
       >
-        <Input.Password autoComplete="new-password" placeholder={t('login.confirmPasswordPlaceholder')} />
+        <Input.Password
+          autoComplete="new-password"
+          placeholder={t('login.confirmPasswordPlaceholder')}
+          onFocus={() => onFocusFieldChange?.('password')}
+          onBlur={() => onFocusFieldChange?.('none')}
+          visibilityToggle={{
+            visible: visibleMap.confirm,
+            onVisibleChange: (visible) => updateVisible('confirm', visible),
+          }}
+        />
       </Form.Item>
 
       {formError !== null && (

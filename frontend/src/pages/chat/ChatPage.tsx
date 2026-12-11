@@ -129,6 +129,7 @@ import {
 } from '../../features/chat/modelKeyGuard.js'
 import { MissingModelKeyModal } from '../../features/chat/MissingModelKeyModal.js'
 import { roundToViews } from '../../features/chat/roundReducer.js'
+import { readReasoningEffort, writeReasoningEffort } from '../../features/chat/reasoningMemory.js'
 import { chatErrorTitle, shouldToastChatError } from '../../features/chat/streamErrors.js'
 import { useChatStream } from '../../features/chat/useChatStream.js'
 import { useConversationWatch } from '../../features/chat/useConversationWatch.js'
@@ -396,20 +397,41 @@ export function ChatPage({
    */
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(undefined)
   /**
-   * P1-27：**本轮**思考档位（聊天框「思考档位」控件）。`undefined` = 走模型默认档位；
-   * `OFF` = 本轮关闭；其余 = 当前模型支持的档位。v1 不落库、不跨刷新记住（见子方案 §5.2）。
+   * P1-27：**本会话**的思考档位。`undefined` = 走模型默认档位；`OFF` = 关闭；
+   * 其余 = 当前模型支持的档位。2026-12-10 起按会话记忆（localStorage，见 `reasoningMemory.ts`）：
+   * 重进 / 刷新会恢复该会话上一次的选择，而不再一律回到模型默认。
    */
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningChoice | undefined>(undefined)
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningChoice | undefined>(() =>
+    readReasoningEffort(conversationId),
+  )
+  /**
+   * 与 state 同步的 ref。会话切换的 effect 里要读**最新**值（新建会话时把档位搬进新会话键），
+   * 但 effect 只该在 `conversationId` 变化时跑，不能把 `reasoningEffort` 放进依赖。
+   */
+  const reasoningEffortRef = useRef<ReasoningChoice | undefined>(reasoningEffort)
+  reasoningEffortRef.current = reasoningEffort
+  /** 用户改档位：更新本屏状态 + 记住到当前会话 */
+  const changeReasoningEffort = useCallback(
+    (value: ReasoningChoice | undefined): void => {
+      setReasoningEffort(value)
+      writeReasoningEffort(conversationId, value)
+    },
+    [conversationId],
+  )
   /** 渲染窗口的"展开"（内存优化 P5a）：`true` = 用户点过"显示更早的消息"，本次会话内不再设上限 */
   const [historyExpanded, setHistoryExpanded] = useState(false)
 useEffect(() => {
     if (preserveSelectionRef.current) {
       preserveSelectionRef.current = false
+      // 新建会话：把新会话态下选的档位搬到新会话的键下（否则首条消息发完再切走就丢了），
+      // 并清掉草稿键 —— 下一条新会话不该继承上一条的档位。
+      writeReasoningEffort(conversationId, reasoningEffortRef.current)
+      writeReasoningEffort(undefined, undefined)
       return
     }
     setSelectedModelId(undefined)
-    // P1-27：思考档位是"这一轮/这一屏"的选择，切会话回到模型默认
-    setReasoningEffort(undefined)
+    // 换会话：读回该会话上一次的思考档位（没有 = 模型默认）。读不是用户操作，**不写回**。
+    setReasoningEffort(readReasoningEffort(conversationId))
     // 切换会话时清掉上一个会话选的附件（附件是"这一条消息"的，不该跨会话留着）
     setAttachments([])
     // 渲染窗口的"展开"（内存优化 P5a）同样是"这一屏的选择"：切会话要收回默认窗口，
@@ -726,22 +748,18 @@ useEffect(() => {
   }, [agent, selectedModelId])
 
   /**
-   * P1-27：切换模型时，**不被新模型支持**的档位自动回落到模型默认（`undefined`）。
-   * 模型不支持思考时同样清掉，避免把上一轮的档位带给一个不认它的上游。
+   * P1-27：实际生效的思考档位 —— 当前模型不支持思考、或不支持这个档位时**回落成模型默认**
+   * （`undefined`，请求体不带 `reasoningEffort`）。
+   *
+   * ⚠️ 这里只做"算出实际值"，**不把 state 清掉**：会话记忆里的档位可能与"此刻临时选中的模型"
+   * 不匹配（例如重进会话时模型还在从历史回显）。保留原值 ⇒ 切回支持它的模型时能恢复；
+   * 真正发请求 / 画控件都用这个 sanitize 后的值。
    */
-  useEffect(() => {
-    if (reasoningEffort === undefined || activeModelOption === undefined) return
-    if (!activeModelOption.supportsReasoning) {
-      setReasoningEffort(undefined)
-      return
-    }
-    if (reasoningEffort !== 'OFF' && !activeModelOption.reasoningLevels.includes(reasoningEffort)) {
-      setReasoningEffort(undefined)
-    }
+  const effectiveReasoningEffort = useMemo<ReasoningChoice | undefined>(() => {
+    if (activeModelOption?.supportsReasoning !== true || reasoningEffort === undefined) return undefined
+    if (reasoningEffort === 'OFF') return 'OFF'
+    return activeModelOption.reasoningLevels.includes(reasoningEffort) ? reasoningEffort : undefined
   }, [activeModelOption, reasoningEffort])
-
-  /** 随请求发送的档位：模型不支持思考时**永远不带**（服务层也会按本轮模型再校验一次） */
-  const effectiveReasoningEffort = activeModelOption?.supportsReasoning === true ? reasoningEffort : undefined
 
   const allMessages = useMemo(() => {
     const all = [...history, ...streamViews]
@@ -1761,8 +1779,8 @@ useEffect(() => {
                   selectedModelId={selectedModelId}
                   onSelectModel={handleSelectModel}
                   keyBlockedModelIds={keyBlockedModelIds}
-                  reasoningEffort={reasoningEffort}
-                  onChangeReasoningEffort={setReasoningEffort}
+                  reasoningEffort={effectiveReasoningEffort}
+                  onChangeReasoningEffort={changeReasoningEffort}
                   autoApprove={autoApprove}
                   autoApprovePending={autoApprovePending}
                   onToggleAutoApprove={handleToggleAutoApprove}

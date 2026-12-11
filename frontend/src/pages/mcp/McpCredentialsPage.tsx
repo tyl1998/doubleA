@@ -56,7 +56,6 @@ import { Link, useSearchParams } from 'react-router-dom'
 
 import { useMyCredentials, usePutMyCredential, useRemoveMyCredential } from '../../api/mcp.js'
 import {
-  INJECT_HINT_KEY,
   buildCredentialSubmitValues,
   credentialDraftsFromFields,
   credentialGroupAnchorId,
@@ -81,7 +80,6 @@ import {
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { localeTag } from '../../app/locale.js'
-import { translate } from '@doubulea/shared'
 
 /** `?section=` → 分区键（非法值 / 缺省 ⇒ 默认 `mcp`，不报错也不造一个不存在的分区） */
 function resolveSection(raw: string | null): CredentialsSection {
@@ -154,23 +152,6 @@ export function McpCredentialsPage() {
     <div className="page__head">
       <div>
         <h1>{t('mcpCred.title')}</h1>
-        <p className="page__lead">
-          {t('mcpCred.leadPrefix')}
-          <strong>{t('mcpCred.leadStrong1')}</strong>
-          {t('mcpCred.leadMid1')}
-          <strong>{t('mcpCred.leadStrong2')}</strong>
-          {t('mcpCred.leadMid2')}
-          <strong>{t('mcpCred.leadStrong3')}</strong>
-          {t('mcpCred.leadMid3')}
-          <strong>{t('mcpCred.leadStrong4')}</strong>
-          {t('mcpCred.leadMid4')}
-          <code>git clone</code>
-          {t('mcpCred.leadMid5')}
-          <strong>{t('mcpCred.leadStrong5')}</strong>
-          {t('mcpCred.leadMid6')}
-          <strong>{t('mcpCred.leadStrong6')}</strong>
-          {t('mcpCred.leadSuffix')}
-        </p>
       </div>
     </div>
   )
@@ -289,11 +270,6 @@ export function McpCredentialsPage() {
                             }))
                           }
                         />
-                        <p className="ratio" style={{ marginTop: 'var(--sp-1)' }}>
-                          {t('mcpCred.injectMeta', { inject: translate(locale, INJECT_HINT_KEY[row.inject]) })}
-                          <code>{row.key}</code>
-                          {row.hasValue ? t('mcpCred.hasValue') : ''}
-                        </p>
                       </div>
                     ))
                   )}
@@ -349,8 +325,6 @@ export function McpCredentialsPage() {
                           </Button>
                         </Popconfirm>
                       ) : null}
-
-                      <span className="ratio u-right">{t('mcpCred.mergeNote')}</span>
                     </div>
                   )}
                 </div>
@@ -378,12 +352,6 @@ export function McpCredentialsPage() {
                 : t('mcpCred.sectionMcp'),
             children: (
               <section id={credentialsSectionAnchorId('mcp')} className="stack">
-                <Alert
-                  type="info"
-                  showIcon
-                  message={t('mcpCred.mcpInfoTitle')}
-                  description={t('mcpCred.mcpInfoDesc')}
-                />
                 {mcpBody}
               </section>
             ),

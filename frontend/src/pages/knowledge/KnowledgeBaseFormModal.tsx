@@ -266,11 +266,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
               if (canSubmit) submit()
             }}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('kbForm.nameHelpPrefix')}
-            <strong>{t('kbForm.nameHelpStrong')}</strong>
-            {t('kbForm.nameHelpSuffix')}
-          </p>
         </div>
 
         <div>
@@ -294,9 +289,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
               </Radio>
             ))}
           </Radio.Group>
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('kbForm.visibilityHelp')}
-          </p>
           {visibility === 'SHARED' && (
             <div style={{ marginTop: 'var(--sp-3)' }}>
               <p className="block-label">{t('kbForm.audience')}</p>
@@ -306,9 +298,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
                 knownUsers={kb?.audience?.users}
                 onChange={setAudience}
               />
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('kbForm.audienceHelp')}
-              </p>
             </div>
           )}
         </div>
@@ -324,25 +313,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
             aria-label={t('kbForm.embeddingAria')}
             onChange={setEmbeddingModelId}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {editing ? (
-              <>
-                {t('kbForm.embeddingHelpEditPrefix')}
-                <strong>{t('kbForm.embeddingHelpEditStrong1')}</strong>
-                {t('kbForm.embeddingHelpEditMid')}
-                <strong>{t('kbForm.embeddingHelpEditStrong2')}</strong>
-                {t('kbForm.embeddingHelpEditSuffix')}
-              </>
-            ) : (
-              <>
-                {t('kbForm.embeddingHelpCreatePrefix')}
-                <strong>{t('kbForm.embeddingHelpCreateStrong1')}</strong>
-                {t('kbForm.embeddingHelpCreateMid')}
-                <strong>{t('kbForm.embeddingHelpCreateStrong2')}</strong>
-                {t('kbForm.embeddingHelpCreateSuffix')}
-              </>
-            )}
-          </p>
           {editing && needsRebuild && (
             <Alert
               type="warning"
@@ -365,9 +335,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
             aria-label={t('kbForm.captionAria')}
             onChange={(value) => setCaptionModelId(value ?? '')}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('kbForm.captionHelp')}
-          </p>
         </div>
 
         <div className="row" style={{ gap: 'var(--sp-4)', alignItems: 'flex-start' }}>
@@ -396,26 +363,6 @@ export function KnowledgeBaseFormModal({ kb, open, onClose, onCreated }: Knowled
             />
           </div>
         </div>
-
-        {/* ⚠️ 别把这两个参数的默认值写死在提示里：它们来自 `infra/.env` 的
-            `CHUNK_SIZE_DEFAULT` / `CHUNK_OVERLAP_DEFAULT`，前端**读不到**。
-            写一个具体数字会变成一份会与部署配置分叉的说明。（JSX 也不认 Markdown，
-            要加粗得用 `<strong>`，见 P0-1-31 的落地要点 4。） */}
-        <p className="ratio">
-          {editing ? (
-            <>
-              {t('kbForm.chunkHelpEditPrefix')}
-              <strong>{t('kbForm.chunkHelpEditStrong')}</strong>
-              {t('kbForm.chunkHelpEditSuffix')}
-            </>
-          ) : (
-            <>
-              {t('kbForm.chunkHelpCreatePrefix')}
-              <strong>{t('kbForm.chunkHelpCreateStrong')}</strong>
-              {t('kbForm.chunkHelpCreateSuffix')}
-            </>
-          )}
-        </p>
 
         {chunkingError !== null && <Alert type="warning" showIcon message={chunkingError} />}
         {errorText !== null && (

@@ -244,13 +244,7 @@ export function McpServerFormModal({ server, open, onClose }: McpServerFormModal
               setNameError(null)
             }}
           />
-          {nameError === null ? (
-            <p className="ratio">
-              {t('mcpForm.nameHelpPrefix')}
-              <code>mcp_&lt;slug&gt;_&lt;tool&gt;</code>
-              {t('mcpForm.nameHelpSuffix')}
-            </p>
-          ) : (
+          {nameError !== null && (
             <p className="ratio" style={{ color: 'var(--danger)' }}>
               {nameError}
             </p>
@@ -269,9 +263,7 @@ export function McpServerFormModal({ server, open, onClose }: McpServerFormModal
               setUrlError(null)
             }}
           />
-          {urlError === null ? (
-            <p className="ratio">{t('mcpForm.endpointHelp')}</p>
-          ) : (
+          {urlError === null ? null : (
             <p className="ratio" style={{ color: 'var(--danger)' }}>
               {urlError}
             </p>
@@ -287,16 +279,10 @@ export function McpServerFormModal({ server, open, onClose }: McpServerFormModal
               </Radio>
             ))}
           </Radio.Group>
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('mcpForm.visibilityHelp')}
-          </p>
         </div>
 
         <div>
           <p className="block-label">{t('mcpForm.template')}</p>
-          <p className="ratio" style={{ marginBottom: 'var(--sp-3)' }}>
-            {t('mcpForm.templateHelp')}
-          </p>
 
           <div className="stack stack--tight">
             {draft.credentialSchema.length === 0 ? (
@@ -376,11 +362,6 @@ export function McpServerFormModal({ server, open, onClose }: McpServerFormModal
         {server === null && credentialValueRows.length > 0 && (
           <div>
             <p className="block-label">{t('mcpForm.yourCredential')}</p>
-            <p className="ratio" style={{ marginBottom: 'var(--sp-3)' }}>
-              {t('mcpForm.yourCredentialHelpPrefix')}
-              <strong>{t('mcpForm.yourCredentialHelpStrong')}</strong>
-              {t('mcpForm.yourCredentialHelpSuffix')}
-            </p>
             <div className="stack stack--tight">
               {credentialValueRows.map((row) => (
                 <div key={row.rowId}>
@@ -410,22 +391,6 @@ export function McpServerFormModal({ server, open, onClose }: McpServerFormModal
         )}
 
         {formError === null ? null : <Alert type="error" showIcon message={formError} />}
-
-        {server === null ? (
-          <Alert
-            type="info"
-            showIcon
-            message={t('mcpForm.handshakeNoteTitle')}
-            description={t('mcpForm.handshakeNoteDesc')}
-          />
-        ) : (
-          <Alert
-            type="warning"
-            showIcon
-            message={t('mcpForm.impactTitle')}
-            description={t('mcpForm.impactDesc')}
-          />
-        )}
       </div>
     </Modal>
   )

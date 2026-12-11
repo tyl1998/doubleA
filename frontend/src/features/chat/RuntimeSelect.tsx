@@ -19,7 +19,7 @@
  * ⚠️ 选中运行时 = **建容器时用哪份镜像**，下次派活生效；依赖在运行期装（P1-17b）。
  */
 
-import { CloudServerOutlined, PlusOutlined } from '@ant-design/icons'
+import { CloudServerOutlined, DownOutlined, PlusOutlined } from '@ant-design/icons'
 import { App, AutoComplete, Button, Checkbox, Modal, Progress, Radio, Tag, Tooltip, Typography } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -383,8 +383,18 @@ export function RuntimeSelect({
   return (
     <>
       <Tooltip title={hostMode ? t('runtime.selectTooltipHost') : t('runtime.selectTooltip')}>
-        <Button size="small" icon={<CloudServerOutlined />} loading={pending} onClick={() => setOpen(true)}>
-          {summary} · {envLabel}
+        <Button
+          size="small"
+          className={`ws-env-trigger${runtime !== '' ? ' is-configured' : ''}`}
+          icon={pending ? undefined : <CloudServerOutlined className="ws-env-trigger__icon" />}
+          loading={pending}
+          onClick={() => setOpen(true)}
+        >
+          <span className={`ws-env-trigger__dot${missingInstance ? ' is-warn' : ''}`} aria-hidden="true" />
+          <span className="ws-env-trigger__host">{summary}</span>
+          <span className="ws-env-trigger__sep" aria-hidden="true" />
+          <span className="ws-env-trigger__runtime">{envLabel}</span>
+          <DownOutlined className="ws-env-trigger__caret" aria-hidden="true" />
         </Button>
       </Tooltip>
 

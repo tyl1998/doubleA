@@ -244,13 +244,6 @@ export function RemoteModelsDrawer({ provider, onClose }: RemoteModelsDrawerProp
             </p>
           </div>
 
-          <Alert
-            type="info"
-            showIcon
-            message={t('models.remoteInfoTitle')}
-            description={t('models.remoteInfoDesc')}
-          />
-
           {probe.isPending && <p className="ratio">{t('models.remoteProbing')}</p>}
 
           {probe.isError && (

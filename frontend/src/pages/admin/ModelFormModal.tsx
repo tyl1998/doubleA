@@ -53,7 +53,6 @@ import {
   MAX_CONTEXT_MIN,
   MAX_OUTPUT_TOKENS_MAX,
   MAX_OUTPUT_TOKENS_MIN,
-  MODEL_TYPE_HINT_KEY,
   MODEL_TYPE_LOCKED_REASON_KEY,
   buildCreateModelBody,
   buildModelUpdateBody,
@@ -115,7 +114,6 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
    * 后端 409）—— 那与"跟随 Provider"是两件不同的事。
    */
   const typeLocked = editing && modelTypeChangeBlocked(model)
-  const typeLockedReason = editing ? t(MODEL_TYPE_LOCKED_REASON_KEY) : t(MODEL_TYPE_HINT_KEY)
   /** 向量模型：界面只显示"维度"，隐藏上下文/图片/思考等对话侧字段 */
   const isEmbedding = type === 'EMBEDDING'
   const typeOptions = MODEL_TYPES.map((option) => ({ value: option, label: t(MODEL_TYPE_KEY[option]) }))
@@ -348,12 +346,7 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
         <div>
           <p className="block-label">Provider</p>
           {editing ? (
-            <>
-              <p>{model.providerName}</p>
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.providerImmutableNote')}
-              </p>
-            </>
+            <p>{model.providerName}</p>
           ) : (
             <Select
               value={providerId === '' ? undefined : providerId}
@@ -396,22 +389,13 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
               }}
             />
           </AutoComplete>
-          {!editing && providerId !== '' && (
+          {!editing && providerId !== '' && (probe.isPending || remoteOptions.length > 0) && (
             <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
               {probe.isPending
                 ? t('models.remoteLoading')
-                : probe.isError
-                  ? t('models.remoteFailed')
-                  : remoteOptions.length > 0
-                    ? t('models.remoteListed', { count: remoteOptions.length })
-                    : t('models.remoteEmpty')}
+                : t('models.remoteListed', { count: remoteOptions.length })}
             </p>
           )}
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('models.modelNameNotePrefix')}
-            <strong>{t('models.modelNameNoteStrong')}</strong>
-            {t('models.modelNameNoteTail')}
-          </p>
         </div>
 
         <div>
@@ -438,9 +422,11 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
             aria-label={t('models.typeAria')}
             onChange={setType}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {typeLockedReason}
-          </p>
+          {typeLocked && (
+            <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
+              {t(MODEL_TYPE_LOCKED_REASON_KEY)}
+            </p>
+          )}
           {embeddingProtocolBlocked && (
             <Alert
               type="warning"
@@ -469,39 +455,15 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                   {t('models.probe')}
                 </Button>
               </div>
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.probeNotePrefix')}
-                <strong>{t('models.probeNoteStrong1')}</strong>
-                {t('models.probeNoteMid')}
-                <strong>{t('models.probeNoteStrong2')}</strong>
-                {t('models.probeNoteMid2')}
-                <strong>{t('models.probeNoteStrong3')}</strong>
-                {t('models.probeNoteTail')}
-              </p>
             </div>
 
-            <div>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>{t('models.multimodal')}</span>
-                <Switch
-                  checked={embeddingMultimodal}
-                  aria-label={t('models.multimodalAria')}
-                  onChange={setEmbeddingMultimodal}
-                />
-              </div>
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.multimodalNotePrefix')}
-                <code>doubao-embedding-vision</code>
-                {t('models.multimodalNoteMid1')}
-                <code>POST /embeddings/multimodal</code>
-                {t('models.multimodalNoteMid2')}
-                <code>input</code>
-                {t('models.multimodalNoteMid3')}
-                <code>{'[{type:"text",text}]'}</code>
-                {t('models.multimodalNoteMid4')}
-                <strong>{t('models.multimodalNoteStrong')}</strong>
-                {t('models.multimodalNoteTail')}
-              </p>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>{t('models.multimodal')}</span>
+              <Switch
+                checked={embeddingMultimodal}
+                aria-label={t('models.multimodalAria')}
+                onChange={setEmbeddingMultimodal}
+              />
             </div>
           </>
         ) : (
@@ -517,9 +479,6 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                 placeholder={t('models.maxContextPlaceholder')}
                 onChange={(value) => setMaxContext(value === null ? null : Number(value))}
               />
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.maxContextNote')}
-              </p>
             </div>
 
             <div>
@@ -533,9 +492,6 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                 placeholder={t('models.maxOutputTokensPlaceholder')}
                 onChange={(value) => setMaxOutputTokens(value === null ? null : Number(value))}
               />
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.maxOutputTokensNote')}
-              </p>
             </div>
 
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -559,17 +515,6 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                   }}
                 />
               </div>
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.reasoningNotePrefix')}
-                <code>reasoning_effort</code>
-                {t('models.reasoningNoteMid1')}
-                <code>reasoning</code>
-                {t('models.reasoningNoteMid2')}
-                <code>thinking</code>
-                {t('models.reasoningNoteMid3')}
-                <strong>{t('models.reasoningNoteStrong')}</strong>
-                {t('models.reasoningNoteTail')}
-              </p>
 
               {supportsReasoning ? (
                 <div style={{ marginTop: 'var(--sp-3)' }}>
@@ -588,9 +533,6 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
                       setReasoningEffort((current) => (current !== null && next.includes(current) ? current : null))
                     }}
                   />
-                  <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                    {reasoningLevels.length === 0 ? t('models.reasoningLevelsOnlyOnOff') : t('models.reasoningLevelsNote')}
-                  </p>
 
                   <p className="block-label" style={{ marginTop: 'var(--sp-3)' }}>
                     {t('models.reasoningEffortLabel')}
@@ -610,38 +552,20 @@ export function ModelFormModal({ model, open, providers, defaultProviderId, onCl
               ) : null}
             </div>
 
-            <div>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>{t('models.connectTest')}</span>
-                <Button onClick={runChatProbe} loading={probeChat.isPending} disabled={!canProbe}>
-                  {t('models.test')}
-                </Button>
-              </div>
-              <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                {t('models.testNotePrefix')}
-                <strong>{t('models.testNoteStrong1')}</strong>
-                {t('models.testNoteMid1')}
-                <code>max_tokens:1</code>
-                {t('models.testNoteMid2')}
-                <code>baseUrl</code>
-                {t('models.testNoteMid3')}
-                <strong>{t('models.testNoteStrong2')}</strong>
-                {t('models.testNoteTail')}
-              </p>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>{t('models.connectTest')}</span>
+              <Button onClick={runChatProbe} loading={probeChat.isPending} disabled={!canProbe}>
+                {t('models.test')}
+              </Button>
             </div>
           </>
         )}
 
-        <div>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <p className="block-label" style={{ marginBottom: 0 }}>
-              {t('models.enableLabel')}
-            </p>
-            <Switch checked={enabled} aria-label={t('models.enableAria')} onChange={setEnabled} />
-          </div>
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {t('models.enableNote')}
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <p className="block-label" style={{ marginBottom: 0 }}>
+            {t('models.enableLabel')}
           </p>
+          <Switch checked={enabled} aria-label={t('models.enableAria')} onChange={setEnabled} />
         </div>
 
         {contextError !== null && <Alert type="warning" showIcon message={contextError} />}

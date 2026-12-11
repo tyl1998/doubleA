@@ -114,7 +114,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [copying, setCopying] = useState(false)
 
   const empty = isAssistantEmpty(view)
-  const footer = footerText(view, locale)
+  // 插话切口之前的非末段：已经定型，尾部状态 / 收尾行 / 引用 / 产物都只属于末段
+  const partial = view.partial === true
+  const footer = partial ? null : footerText(view, locale)
 
   const copyAll = async (): Promise<void> => {
     if (view.text === '') return
@@ -138,18 +140,20 @@ export const AssistantMessage = memo(function AssistantMessage({
       </p>
 
       {empty ? (
-        <p className="ratio" data-testid="assistant-placeholder">
-          {view.status === 'streaming' ? (
-            // 流式但**一个字都还没到**：**只留打字光标**。生命周期文案（`status` 事件）已由本轮末尾的
-            // `StreamingStatusLine`（"模型正在思考… · 已用时 Ns"）呈现 —— 这里再写一句"正在等待上游响应…"
-            // 就是**两条提示叠一起**，用户看起来像两件事（产品反馈题 3：只保留那一条）。
-            <span className="caret" aria-hidden="true" />
-          ) : view.status === 'stopped' ? (
-            t('assistant.emptyStopped')
-          ) : (
-            t('assistant.emptyPlain')
-          )}
-        </p>
+        partial ? null : (
+          <p className="ratio" data-testid="assistant-placeholder">
+            {view.status === 'streaming' ? (
+              // 流式但**一个字都还没到**：**只留打字光标**。生命周期文案（`status` 事件）已由本轮末尾的
+              // `StreamingStatusLine`（"模型正在思考… · 已用时 Ns"）呈现 —— 这里再写一句"正在等待上游响应…"
+              // 就是**两条提示叠一起**，用户看起来像两件事（产品反馈题 3：只保留那一条）。
+              <span className="caret" aria-hidden="true" />
+            ) : view.status === 'stopped' ? (
+              t('assistant.emptyStopped')
+            ) : (
+              t('assistant.emptyPlain')
+            )}
+          </p>
+        )
       ) : (
         <>
           {view.text !== '' || view.tools.length > 0 || view.thinkingSegments.length > 0 ? (
@@ -167,7 +171,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 : {})}
             />
           ) : null}
-          {view.status === 'streaming' ? (
+          {view.status === 'streaming' && !partial ? (
             // 流式光标：`design/styles/components.css` 的 `.caret`（块状、闪烁，暗示"打字机"）
             <span className="caret" aria-hidden="true" />
           ) : null}
@@ -186,7 +190,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           ⚠️ 位置在**本轮的末尾**（正文 / 工具卡 / 引用 / 产物之后，用户反馈 2026-10-21）：
               放在开头时，回答一长就把这一行顶出视口，"正在生成 / 已用时 50s"用户看不到；
               贴底则始终可见（流式期间视口也是贴底跟随的，见 `ChatPage` 的 `pinnedRef`）。 */}
-      {view.status === 'streaming' ? (
+      {view.status === 'streaming' && !partial ? (
         <StreamingStatusLine statusText={view.statusText} startedAt={view.startedAt} />
       ) : null}
 

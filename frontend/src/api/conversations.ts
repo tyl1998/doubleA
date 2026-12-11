@@ -411,9 +411,10 @@ export interface StreamChatHandlers {
  * 返回 `terminated: false` 表示这一轮**没有正常收口**（没收到 `done`/`error` 就断了），
  * 调用方必须让用户看到（P0-1-33 的断线黄条）—— 静默把半条回答当完整回答是最坏的一种"看起来正常"。
  *
- * ⚠️ `signal` 必须传下去：它同时管着 fetch 与读流。本批在**页面卸载**时中断
- * （否则组件没了、流还在跑，store 里的帧越积越多且没人清）；P0-1-33 的"停止"走
- * `POST /stop` 而不是 abort（`03` §4.1：直接 abort 会丢掉最后一段 delta）。
+ * ⚠️ `signal` 必须传下去：它同时管着 fetch 与读流。**离开聊天视图（切到功能页）不再中断**
+ * 在飞流（2026-12-10：后台轮次继续跑，侧栏指示灯才不灭）；只有显式"停止"的本地兜底
+ * （`POST /stop` 后 5s 未收口）才会 abort —— 直接 abort 会丢掉最后一段 delta。
+ * 真正的断线（关标签页 / 刷新）由浏览器断开连接，服务端自己收尾。
  */
 export async function streamChat(
   conversationId: string,

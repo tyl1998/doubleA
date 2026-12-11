@@ -66,7 +66,9 @@ server {
   }
 
   # `/health` **不带 `/api` 前缀**（`docs/02` §四）：漏了它会打到 SPA 兜底、返回 200 的 index.html，
-  # 登录页识别板永远显示"服务信息未取到"（vite.config.ts 那条注释踩过同一个坑）
+  # 登录页识别板永远显示"服务信息未取到"（vite.config.ts 那条注释踩过同一个坑）。
+  # ⚠️ 反代到网关后由网关**再转发给业务后端**（网关自己不再应答 `/health`，否则前端拿到的
+  #    不是 `{code,msg,data}` 信封、版本读数永远为空）；网关自身探活在 `/router/health`。
   location = /health {
     proxy_pass http://doubulea_router;
     proxy_http_version 1.1;

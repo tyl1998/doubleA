@@ -17,6 +17,7 @@
   --surface: #faf9f5;        /* 卡片/面板：暖近白 */
   --surface-2: #f2f0ea;      /* 次级面：思考块、代码块、输入框 */
   --surface-3: #eae7de;      /* 三级面：hover 行、禁用底 */
+  --table-row-hover: #f3f1eb;/* 表格悬停行（必须为不透明实色，防固定列 sticky 透底） */
 
   /* --- 墨：文字与线 ---------------------------------------------------------------- */
   --ink: #17181c;            /* 正文/标题：暖调近黑，不用纯 #000 */
@@ -111,6 +112,68 @@
   --sidebar-w: 268px;   /* 单智能体侧栏（对话视图内部；P1-15 后仅历史遗留，见 app.css） */
   --panel-w: 312px;
   --focus-ring: 2px solid var(--accent);
+
+  /* --- 侧栏语义层（默认回落至常规表面令牌；分层主题可独立设定侧栏底色与高亮态） ----- */
+  --rail-bg: var(--surface);
+  --rail-hover-bg: var(--surface-2);
+  --rail-rule: var(--rule-strong);
+  --rail-active-bg: var(--accent-wash);
+  --rail-active-border: var(--accent-rule);
+  --rail-active-ink: var(--accent-ink);
+  --rail-active-shadow: none;
+  --rail-new-bg: var(--accent-wash);
+  --rail-new-border: var(--accent-rule);
+  --rail-new-ink: var(--accent-ink);
+  --rail-new-hover-bg: var(--accent);
+}
+
+/* 浅雾松绿：浅雾松绿侧栏 + 纯白悬浮卡片 + 极净浅网格画布 + 森林绿强调色（全浅色分层护眼工作台） */
+[data-theme="mint"] {
+  --paper: #f6f9f7;
+  --paper-deep: #ebf1ee;
+  --surface: #ffffff;
+  --surface-2: #f1f5f3;
+  --surface-3: #e5ece8;
+  --table-row-hover: #f2f8f5;
+  --ink: #172420;
+  --ink-2: #3b4d46;
+  --muted: #697a73;
+  --muted-2: #8d9e97;
+  --rule: #e3eae6;
+  --rule-strong: #cbd6d0;
+  --rule-control: #b4c4bc;
+  --grid-line: rgba(0, 104, 69, 0.036);
+  --grid-line-major: rgba(0, 104, 69, 0.036);
+  --accent: #006845;
+  --accent-ink: #005236;
+  --accent-wash: #e8f5ef;
+  --accent-rule: rgba(0, 104, 69, 0.26);
+  --ok: #0f764a;
+  --ok-wash: #e7f6ef;
+  --warn: #b4690e;
+  --warn-wash: #fef6eb;
+  --danger: #cf2e2e;
+  --danger-wash: #fef1f1;
+  --r-xs: 5px;
+  --r-sm: 7px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --sh-1: 0 2px 12px rgba(16, 36, 28, 0.04), 0 1px 2px rgba(16, 36, 28, 0.025);
+  --sh-2: 0 8px 28px rgba(16, 36, 28, 0.07);
+  --sh-3: 0 24px 64px rgba(16, 36, 28, 0.13);
+
+  /* 左栏独立浅雾松绿底，与右侧纯白顶栏/卡片拉开清爽明度层次 */
+  --rail-bg: #ebf1ee;
+  --rail-hover-bg: rgba(0, 104, 69, 0.06);
+  --rail-rule: rgba(22, 38, 32, 0.09);
+  --rail-active-bg: #ffffff;
+  --rail-active-border: rgba(0, 104, 69, 0.26);
+  --rail-active-ink: #006241;
+  --rail-active-shadow: 0 2px 6px rgba(16, 36, 28, 0.06);
+  --rail-new-bg: #006845;
+  --rail-new-border: #006845;
+  --rail-new-ink: #ffffff;
+  --rail-new-hover-bg: #005236;
 }
 
 /* 暗色为可选覆盖：组件代码不动，仅切换语义令牌（默认交付为浅色"图纸"） */
@@ -120,6 +183,7 @@
   --surface: #1a1c21;
   --surface-2: #16181d;
   --surface-3: #21242b;
+  --table-row-hover: #20232a;
   --ink: #ecebe6;
   --ink-2: #c3c3bd;
   --muted: #9a9c9f;
@@ -131,11 +195,14 @@
   --grid-line-major: rgba(120, 150, 255, 0.1);
   --accent: #7d9bff;
   --accent-ink: #a3b8ff;
-  --accent-wash: rgba(125, 155, 255, 0.12);
+  --accent-wash: rgba(125, 155, 255, 0.14);
   --accent-rule: rgba(125, 155, 255, 0.38);
   --ok: #5cc08c;
+  --ok-wash: rgba(92, 192, 140, 0.14);
   --warn: #d9a441;
+  --warn-wash: rgba(217, 164, 65, 0.14);
   --danger: #ef6b60;
+  --danger-wash: rgba(239, 107, 96, 0.14);
   --sh-1: 0 2px 8px rgba(0, 0, 0, 0.4);
   --sh-2: 0 8px 28px rgba(0, 0, 0, 0.5);
   --sh-3: 0 24px 64px rgba(0, 0, 0, 0.6);

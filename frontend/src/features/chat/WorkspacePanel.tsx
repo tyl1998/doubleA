@@ -247,7 +247,7 @@ export interface WorkspaceFocusControls {
 function WorkspaceFocusSwitch({ codeFocus, onChangeCodeFocus }: WorkspaceFocusControls) {
   const { t } = useT()
   return (
-    <>
+    <div className="ws-focus-group" role="group">
       <Tooltip title={t('conversationSettings.focusNone')}>
         <button
           type="button"
@@ -278,7 +278,7 @@ function WorkspaceFocusSwitch({ codeFocus, onChangeCodeFocus }: WorkspaceFocusCo
           <MessageOutlined />
         </button>
       </Tooltip>
-    </>
+    </div>
   )
 }
 
@@ -1170,6 +1170,7 @@ export function WorkspacePanel({
           */}
           <Button
             size="small"
+            className="ws-revert-btn"
             icon={<UndoOutlined />}
             loading={reverting}
             data-testid="workspace-revert"

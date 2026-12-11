@@ -23,7 +23,7 @@
  *     都会**保留**那条确定性标题 —— 这里的配置永远不会让会话标题"变成新会话"。
  */
 
-import { Alert, Button, Select, Spin, Switch, Tag } from 'antd'
+import { Button, Select, Spin, Switch, Tag } from 'antd'
 import { useEffect, useState } from 'react'
 
 import { useAvailableChatModels } from '../../api/models.js'
@@ -88,39 +88,6 @@ export function SystemModelSection() {
         </div>
 
         <div className="card__body stack">
-          <Alert
-            type="info"
-            showIcon
-            message={t('systemModel.genTitle')}
-            description={
-              <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-                <li>
-                  {t('systemModel.genNotePrefix')}
-                  <strong>{t('systemModel.genNoteStrong1')}</strong>
-                  {t('systemModel.genNoteMid')}
-                  <strong>{t('systemModel.genNoteStrong2')}</strong>
-                  {t('systemModel.genNoteTail')}
-                </li>
-                <li>
-                  <strong>{t('systemModel.fallbackStrong')}</strong>
-                  {t('systemModel.fallbackTail')}
-                  <strong>{t('systemModel.fallbackStrong2')}</strong>
-                  {t('systemModel.fallbackEnd')}
-                </li>
-                <li>
-                  {t('systemModel.asyncPrefix')}
-                  <strong>{t('systemModel.asyncStrong')}</strong>
-                  {t('systemModel.asyncMid')}
-                  <strong>{t('systemModel.asyncStrong2')}</strong>
-                  {t('systemModel.asyncTail')}
-                  <strong>{t('systemModel.asyncStrong3')}</strong>
-                  {t('systemModel.asyncEnd')}
-                </li>
-                <li>{t('systemModel.reqNote')}</li>
-              </ul>
-            }
-          />
-
           {query.isLoading || form === null ? (
             <Spin />
           ) : (
@@ -131,7 +98,6 @@ export function SystemModelSection() {
                   <span className="block-label" style={{ marginBottom: 0 }}>
                     {t('systemModel.enableLabel')}
                   </span>
-                  <span className="ratio">{t('systemModel.enableOff')}</span>
                 </div>
 
                 <label className="block-label" htmlFor="system-title-model">
@@ -240,8 +206,6 @@ export function SkillExtractModelSection() {
         </div>
 
         <div className="card__body stack">
-          <p className="ratio">{t('skillExtractModel.note')}</p>
-
           {query.isLoading || form === null ? (
             <Spin />
           ) : (
@@ -252,7 +216,6 @@ export function SkillExtractModelSection() {
                   <span className="block-label" style={{ marginBottom: 0 }}>
                     {t('skillExtractModel.enableLabel')}
                   </span>
-                  <span className="ratio">{t('skillExtractModel.enableOff')}</span>
                 </div>
 
                 <label className="block-label" htmlFor="skill-extract-model">

@@ -357,7 +357,7 @@ if [ "$MODE" = 'all' ]; then
   role_docker_args gateway "$IMG_GATEWAY"
   up_if_needed "$C_GATEWAY" "${ROLE_ARGS[@]}"
   wait_up "$C_GATEWAY" 120
-  ok "网关 http://127.0.0.1:${GATEWAY_PORT}/health"
+  ok "网关 http://127.0.0.1:${GATEWAY_PORT}/router/health"
 
   step '前端'
   role_docker_args frontend "$IMG_FRONTEND"
@@ -372,7 +372,7 @@ if [ "$MODE" = 'all' ]; then
 fi
 printf '  后端健康    http://127.0.0.1:%s/health\n' "$BACKEND_PORT"
 if [ "$MODE" = 'all' ]; then
-  printf '  网关健康    http://127.0.0.1:%s/health\n' "$GATEWAY_PORT"
+  printf '  网关健康    http://127.0.0.1:%s/router/health\n' "$GATEWAY_PORT"
   printf '  控制台      http://%s:%s（MinIO）\n' "$INSTANCE_IP" "$MINIO_CONSOLE_PORT"
   printf '  账号        %s / %s（初始密码见 .generated/seed.log）\n' "${SEED_ADMIN_USERNAME:-admin}" "${SEED_MEMBER_USERNAME:-member}"
 fi

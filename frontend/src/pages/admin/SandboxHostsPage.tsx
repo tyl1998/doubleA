@@ -53,6 +53,7 @@ import {
   useSetSandboxHostDrained,
 } from '../../api/sandboxHosts.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { useT, type Translate } from '../../app/i18n.js'
 import { localeTag } from '../../app/locale.js'
 import {
@@ -117,6 +118,7 @@ function artifactCellTooltip(view: SandboxHostArtifactView, t: Translate): strin
 }
 
 function columnsFor(args: {
+  hosts: readonly SandboxHostItem[]
   now: number
   offlineAfterSec: number
   catalog: SandboxHostCatalogView | undefined
@@ -206,9 +208,16 @@ function columnsFor(args: {
     {
       title: t('sandboxHost.colManage'),
       key: 'manage',
-      width: 170,
+      width: measureActionColumnWidth(
+        t('sandboxHost.colManage'),
+        args.hosts,
+        (item) => [drainActionView(item, args.locale).actionLabel],
+        { kind: 'button' },
+      ),
+      align: 'center',
+      fixed: 'right',
       render: (_, item) => (
-        <Space size={4} wrap>
+        <Space size={4} wrap style={{ justifyContent: 'center' }}>
           <DrainButton item={item} />
         </Space>
       ),
@@ -240,15 +249,6 @@ export function SandboxHostsPage() {
       <div className="page__head">
         <div>
           <h1>{t('sandboxHost.title')}</h1>
-          <p className="page__lead">
-            {t('sandboxHost.leadPrefix')}
-            <code>sandbox:host:*</code>
-            {t('sandboxHost.leadMid')}
-            <code>sandbox:host-drain:*</code>
-            {t('sandboxHost.leadMid2')}
-            <code>release.json</code>
-            {t('sandboxHost.leadTail')}
-          </p>
         </div>
         <Button onClick={refresh} loading={query.isFetching}>
           {t('sandboxHost.refresh')}
@@ -266,30 +266,6 @@ export function SandboxHostsPage() {
       )}
 
       <ObservabilityPanel now={now} />
-
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('sandboxHost.aboutTitle')}
-        description={
-          <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-            <li>{t('sandboxHost.aboutHeartbeat')}</li>
-            <li>
-              <strong>{t('sandboxHost.aboutDrainStrong')}</strong>
-              {t('sandboxHost.aboutDrain')}
-            </li>
-            <li>
-              <strong>{t('sandboxHost.aboutBootstrapStrong')}</strong>
-              {t('sandboxHost.aboutBootstrap')}
-            </li>
-            <li>
-              <strong>{t('sandboxHost.aboutCatalogStrong')}</strong>
-              {t('sandboxHost.aboutCatalog')}
-            </li>
-          </ul>
-        }
-      />
 
       {data !== undefined && data.catalog.available === false && (
         <Alert
@@ -324,6 +300,7 @@ export function SandboxHostsPage() {
             rowKey="hostId"
             size="middle"
             columns={columnsFor({
+              hosts: data?.hosts ?? [],
               now,
               offlineAfterSec: data?.offlineAfterSec ?? 60,
               catalog: data?.catalog,
@@ -916,7 +893,7 @@ function DrainButton({ item }: { item: SandboxHostItem }) {
   const confirm = (): void => {
     Modal.confirm({
       title: view.confirmTitle,
-      content: view.confirmBody,
+      content: `${view.confirmBody}${view.drained ? '' : `\n${t('sandboxHost.aboutDrain')}`}`,
       okText: view.drained ? t('sandboxHost.action.resumeLabel') : t('sandboxHost.action.drainLabel'),
       okButtonProps: view.drained ? {} : { danger: true },
       cancelText: t('common.cancel'),
@@ -962,7 +939,7 @@ function HostDetail({ host, catalog }: { host: SandboxHostItem; catalog: Sandbox
   const runBootstrap = (): void => {
     Modal.confirm({
       title: t('sandboxHost.action.bootstrapTitle', { id: host.hostId }),
-      content: t('sandboxHost.action.bootstrapDesc'),
+      content: `${t('sandboxHost.action.bootstrapDesc')}\n${t('sandboxHost.aboutBootstrap')}`,
       okText: t('sandboxHost.action.bootstrapLabel'),
       cancelText: t('common.cancel'),
       onOk: () =>

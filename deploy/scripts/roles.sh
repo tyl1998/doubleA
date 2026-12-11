@@ -243,7 +243,7 @@ role_gateway_args() {
     -e SANDBOX_INSTANCE_HEARTBEAT_SEC=30 -e SANDBOX_OWNER_KEY_PREFIX=sandbox:owner
     -e BACKEND_PORT="$BACKEND_PORT" -e REDIS_URL="$REDIS_URL"
     -p "${GATEWAY_PORT}:${GATEWAY_PORT}"
-    --health-cmd "node -e \"fetch('http://127.0.0.1:${GATEWAY_PORT}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+    --health-cmd "node -e \"fetch('http://127.0.0.1:${GATEWAY_PORT}/router/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
     --health-interval 15s --health-timeout 5s --health-retries 10 --health-start-period 20s
     --add-host host.docker.internal:host-gateway
     --entrypoint node "$image" /app/backend/dist/backend/src/router/main.js

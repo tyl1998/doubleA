@@ -278,6 +278,14 @@ export interface ChatMessageView {
    * `delivered` = 已被读走。历史消息没有这个字段（那一轮已经结束，状态没有意义）。
    */
   steerState?: 'queued' | 'delivered'
+  /**
+   * `true` = 这条助手气泡是同一轮被插话切开后的**非末段**（2026-12-10）。
+   *
+   * 非末段的正文已经定型（切口是投递时刻的 `textOffset`，不会再增长），所以它不再画
+   * 流式光标 / 正在生成 / 已用时，也不重复挂引用卡、产物卡与收尾行 —— 那些只属于末段。
+   * 这一位存在之前，流式期间干脆不切（插话一直贴到轮末，直到 `done` 才归位）。
+   */
+  partial?: boolean
 }
 
 /** 从 `tool_call` 事件构造工具卡；同一 `callId` 的后续推送由归约层做 upsert */

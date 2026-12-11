@@ -159,7 +159,7 @@ export type TurnOutcome =
 export type TurnFailureReason = 'aborted' | 'timeout' | 'engine-exited' | 'closed' | 'rejected'
 
 export interface RunTurnOptions {
-  /** 取消信号（SSE 层的停止信号 / 客户端断开都会触发它） */
+  /** 取消信号（SSE 层的用户停止 / 锁丢失等；刷新/关页不触发，见 `SseChannel.detachClient`） */
   signal?: AbortSignal
   /**
    * 这一轮的硬上限（等 `agent_settled` 的时限）。
@@ -875,11 +875,26 @@ export function closeSandboxRpc(conversationId: string, reason = 'closed'): void
   bridge?.close(reason)
 }
 
-/** 关掉全部桥（进程优雅退出的路径；同样**不碰容器**） */
-export function closeAllSandboxRpcs(reason = 'shutdown'): void {
+/**
+ * 关掉全部桥（进程优雅退出的路径；同样**不碰容器**）。
+ *
+ * ⚠️ **先给每个引擎发一条 `abort` 再拆桥**（2026-12-10）：`close()` 只拆我们这侧的 attach
+ * 连接，容器里的 pi 不会因此停下 —— 后端热重启 / 发布重启后它会变成**孤儿 turn**，继续
+ * 烧模型、继续通过新进程的 workspace 代理写文件，而下一次派活会撞上一个仍在跑的引擎。
+ * 这里发 abort 是**尽力而为**（最多等 1s 应答，失败忽略）；真正等 `agent_settled` 的宽限
+ * 属于"用户点停止"那条路径，进程退出不该被一个卡死的引擎拖住。
+ */
+export async function closeAllSandboxRpcs(reason = 'shutdown'): Promise<void> {
   const all = [...bridges.values()]
   bridges.clear()
-  for (const bridge of all) bridge.close(reason)
+  await Promise.all(
+    all.map(async (bridge) => {
+      await bridge.send({ type: 'abort' }, { timeoutMs: 1_000 }).catch(() => {
+        // 引擎没应答 / 桥已经断了：abort 已写进 stdin（尽力），照常拆连接
+      })
+      bridge.close(reason)
+    }),
+  )
 }
 
 /** 观测用（日志 / 排障；**不发起任何 IO**） */

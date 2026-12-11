@@ -30,13 +30,15 @@
  * 如实提示（不静默截断）。
  */
 
-import { Alert, Button, Input, Popconfirm, Table, Tabs, Tag, Tooltip, type TableColumnsType } from 'antd'
-import { PASSWORD_MAX_BYTES, type InitialPasswordResult, type UserListItem } from '@doubulea/shared'
+import { PlusOutlined } from '@ant-design/icons'
+import { Button, Input, Popconfirm, Table, Tabs, Tag, Tooltip, type TableColumnsType } from 'antd'
+import type { InitialPasswordResult, UserListItem } from '@doubulea/shared'
 import { useState } from 'react'
 
 import { useAdminUsers, useResetUserPassword, useUpdateUser } from '../../api/adminUsers.js'
 import { useCurrentUser } from '../../api/auth.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { formatUpdatedAt } from '../../app/format.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
@@ -174,9 +176,15 @@ export function UsersListPage() {
     {
       title: t('users.colActions'),
       key: 'actions',
-      width: 250,
-      align: 'right',
-      // 操作列固定右侧（`03` §七 表格规范）；本表列宽之和已接近 900px ⇒ 窄屏必然横向滚动
+      width: measureActionColumnWidth(t('users.colActions'), filtered, (user) => {
+        const actions = userRowActions(user, currentUserId)
+        const toggleAction = actions.find((action) => action.key === 'toggle')
+        const labels = [t('common.edit')]
+        if (toggleAction?.labelKey !== undefined) labels.push(t(toggleAction.labelKey))
+        labels.push(t('users.reset'))
+        return labels
+      }),
+      align: 'center',
       fixed: 'right',
       render: (_, user) => {
         const actions = userRowActions(user, currentUserId)
@@ -184,7 +192,7 @@ export function UsersListPage() {
         const resetAction = actions.find((action) => action.key === 'reset')
 
         return (
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+          <div className="row table-actions">
             {/* 编辑恒可点（弹窗里还有只读的用户名/显示名可看，不只是"改角色"） */}
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setEditing(user)}>
               {t('common.edit')}
@@ -256,15 +264,6 @@ export function UsersListPage() {
     <div className="page__head">
       <div>
         <h1>{t('users.title')}</h1>
-        <p className="page__lead">
-          {t('users.leadPrefix')}
-          <strong>{t('users.leadStrong1')}</strong>
-          {t('users.leadMid')}
-          <strong>{t('users.leadStrong2')}</strong>
-          {t('users.leadSuffix')}
-          <strong>{t('users.leadStrong3')}</strong>
-          {t('users.leadMid2')}
-        </p>
       </div>
     </div>
   )
@@ -290,19 +289,11 @@ export function UsersListPage() {
           )}
         </span>
         <div className="u-right">
-          <Button type="primary" onClick={() => setCreating(true)}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
             {t('users.create')}
           </Button>
         </div>
       </div>
-
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('users.passwordNoteTitle')}
-        description={t('users.passwordNoteDesc', { hint: t('users.passwordRuleHint', { max: PASSWORD_MAX_BYTES }) })}
-      />
 
       {isPending ? (
         <TableSkeleton />

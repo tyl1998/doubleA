@@ -13,7 +13,8 @@
 import { create } from 'zustand'
 
 /** 与 `app/theme.ts` 的 `ThemeMode` 同义；这里不 import 它是为了不让 stores 反向依赖 app 层 */
-export type UiThemeMode = 'light' | 'dark'
+export const UI_THEME_MODES = ['light', 'mint', 'dark'] as const
+export type UiThemeMode = (typeof UI_THEME_MODES)[number]
 
 /** localStorage 键名（前缀统一成 `doubulea.`，便于一眼看出是本应用的键） */
 const THEME_STORAGE_KEY = 'doubulea.theme'
@@ -39,7 +40,7 @@ function writeStoredString(key: string, value: string): void {
 
 function readStoredMode(): UiThemeMode | undefined {
   const raw = readStoredString(THEME_STORAGE_KEY)
-  return raw === 'light' || raw === 'dark' ? raw : undefined
+  return (UI_THEME_MODES as readonly string[]).includes(raw ?? '') ? (raw as UiThemeMode) : undefined
 }
 
 function writeStoredMode(mode: UiThemeMode): void {
@@ -97,7 +98,9 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ themeMode: mode })
   },
   toggleThemeMode: () => {
-    get().setThemeMode(get().themeMode === 'dark' ? 'light' : 'dark')
+    const idx = UI_THEME_MODES.indexOf(get().themeMode)
+    const next = UI_THEME_MODES[(idx + 1) % UI_THEME_MODES.length] ?? 'light'
+    get().setThemeMode(next)
   },
   railCardMode: INITIAL_CARD_MODE,
   toggleRailCardMode: () => {

@@ -13,11 +13,11 @@
  * ② 那个页面在"没有会话"时的表现（还能填吗？会不会弄丢输入？）需要额外定义。
  * 放在同一页、用 `?view=` 表达两态，则"当前在哪一步"是地址栏里可见、可刷新、可分享的。
  *
- * ## 识别板上的数字全部来自真实接口
+ * ## 识别板构成：几何卡通角色小队 + 可选真实服务读数
  *
- * 原型的识别板写的是"会话并发 4 / 8""知识库 6 个""MCP 5 个"—— 那是画的样例，没有数据源。
- * 这里换成 `GET /health` 真实给的三件事（服务与版本 / 环境与端口 / 三个依赖的探活结论），
- * 与"这是什么系统、什么版本、依赖是否就绪"的意图一致，且每一条都能被证明。
+ * 左侧主视觉采用「几何卡通角色小队」SVG 互动舞台（视线随鼠标/打字跟随，输密码时转头回避，
+ * 点击显隐密码小眼睛时偷看）。底部服务读数仅在 `GET /health` 正常返回时展示（服务与版本 /
+ * 环境与端口 / 依赖探活），未响应或加载中时直接省略，不在登录页展示报错占位。
  */
 
 import { Alert, Button } from 'antd'
@@ -25,12 +25,13 @@ import type { AuthUser } from '@doubulea/shared'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 
-import { useCurrentUser } from '../../api/auth.js'
+import { useCurrentUser, useLogout } from '../../api/auth.js'
 import { HEALTH_TARGET_KEY, useHealth, type HealthSummary } from '../../api/health.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT, type Translate } from '../../app/i18n.js'
 import { loginPath, safeRedirectTarget, type LoginView } from '../../app/paths.js'
 import { ChangePasswordForm } from './ChangePasswordForm.js'
+import { LoginCharacterSquad, type SquadFocusField } from './LoginCharacterSquad.js'
 import { LoginForm } from './LoginForm.js'
 
 /** 识别板的一行事实（`design/login.html` 的 `.auth__read`） */
@@ -39,18 +40,8 @@ interface ReadRow {
   value: string
 }
 
-/** 把 `/health` 的结论翻译成三行读数。**取不到就如实说取不到**，不留空也不编 */
-function readRows(health: ReturnType<typeof useHealth>, t: Translate): ReadRow[] {
-  const report: HealthSummary | undefined = health.data
-  if (report === undefined) {
-    return [
-      {
-        label: t('login.read.service'),
-        value: health.isPending ? t('login.read.pending') : t('login.read.unavailable'),
-      },
-    ]
-  }
-
+/** 把已就绪的 `/health` 结论翻译成三行读数 */
+function readRows(report: HealthSummary, t: Translate): ReadRow[] {
   const broken = report.checks.filter((check) => !check.ok)
   const dependencies =
     broken.length === 0
@@ -79,17 +70,37 @@ export function LoginPage() {
   const health = useHealth()
   const { t } = useT()
   const { data: user, isPending } = useCurrentUser()
+  const logout = useLogout()
 
   const view: LoginView = searchParams.get('view') === 'password' ? 'password' : 'login'
+  /** 首登强制改密态仅在登录/会话真实返回 `mustChangePassword` 时激活，日常登录页不暴露入口 */
+  const mustChangePassword = user?.mustChangePassword === true
 
   /**
    * 登录成功时把"刚用过的那个密码"留在内存里，供首登改密当 `oldPassword`。
    * 刷新 / 换标签页就没了 —— 那时表单会退回"要求输入当前密码"，属预期。
    */
   const [knownOldPassword, setKnownOldPassword] = useState<string | null>(null)
+  const [focusField, setFocusField] = useState<SquadFocusField>('none')
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  const [usernameLength, setUsernameLength] = useState(0)
+  const [errorTick, setErrorTick] = useState(0)
 
   const goToView = (next: LoginView) => {
+    setFocusField('none')
+    setPasswordVisible(false)
     setSearchParams(next === 'login' ? {} : { view: 'password' }, { replace: true })
+  }
+
+  const handleBackToLogin = () => {
+    setKnownOldPassword(null)
+    setFocusField('none')
+    setPasswordVisible(false)
+    logout.mutate(undefined, {
+      onSettled: () => {
+        goToView('login')
+      },
+    })
   }
 
   const handleAuthenticated = (authenticated: AuthUser, password: string) => {
@@ -109,6 +120,10 @@ export function LoginPage() {
     navigate(safeRedirectTarget(location), { replace: true })
   }
 
+  const bumpError = () => {
+    setErrorTick((prev) => prev + 1)
+  }
+
   // ⚠️ `isPending` 不收窄 `data`（它是 `AuthUser | null | undefined`）⇒ 判断必须**先把
   //    `undefined` 排除**，否则「还没问到」会被当成"有会话"、`user.mustChangePassword` 直接抛。
   if (!isPending && user != null) {
@@ -121,11 +136,11 @@ export function LoginPage() {
     return <Navigate to={loginPath()} replace />
   }
 
-  const rows = readRows(health, t)
+  const rows = health.data !== undefined ? readRows(health.data, t) : []
 
   return (
     <div className="auth">
-      {/* 左：识别板。这一屏要给"这是什么系统、谁在用、什么版本"一个答案 */}
+      {/* 左：识别板（品牌标识 + 几何卡通角色互动舞台 + /health 可用时的真实版本读数） */}
       <section className="auth__ident reveal is-in">
         <div className="row">
           <span className="rail__mark" aria-hidden="true">
@@ -139,24 +154,25 @@ export function LoginPage() {
           </div>
         </div>
 
-        <h1>
-          {t('login.headlineLine1')}
-          <br />
-          {t('login.headlineLine2')}
-          <br />
-          {t('login.headlineLine3')}
-        </h1>
+        <LoginCharacterSquad
+          focusField={focusField}
+          passwordVisible={passwordVisible}
+          usernameLength={usernameLength}
+          errorTick={errorTick}
+        />
 
-        <div className="auth__reads">
-          {rows.map((row) => (
-            <div className="auth__read" key={row.label}>
-              <p className="kicker">{row.label}</p>
-              <p className="ratio" style={{ color: 'var(--ink-2)', lineHeight: 'var(--lh-snug)' }}>
-                {row.value}
-              </p>
-            </div>
-          ))}
-        </div>
+        {rows.length > 0 && (
+          <div className="auth__reads">
+            {rows.map((row) => (
+              <div className="auth__read" key={row.label}>
+                <p className="kicker">{row.label}</p>
+                <p className="ratio" style={{ color: 'var(--ink-2)', lineHeight: 'var(--lh-snug)' }}>
+                  {row.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
 
         {health.data !== undefined && (
           <span className="auth__stamp" aria-hidden="true">
@@ -165,23 +181,23 @@ export function LoginPage() {
         )}
       </section>
 
-      {/* 右：操作板。登录与「首登强制改密」是同一条链路的两态 */}
+      {/* 右：操作板。日常只展示登录表单；仅当服务端返回 mustChangePassword 时切入首登改密 */}
       <main className="auth__panel" aria-label={t('login.formAria')}>
         <div className="auth__form stack">
           <div className="row">
-            <h2 style={{ fontSize: 'var(--fs-lg)' }}>{t('login.title')}</h2>
-            <div className="seg u-right" role="group" aria-label={t('login.viewSwitchAria')}>
-              <button type="button" aria-pressed={view === 'login'} onClick={() => goToView('login')}>
-                {t('login.tabLogin')}
-              </button>
-              <button type="button" aria-pressed={view === 'password'} onClick={() => goToView('password')}>
-                {t('login.tabPassword')}
-              </button>
-            </div>
+            <h2 style={{ fontSize: 'var(--fs-lg)' }}>
+              {mustChangePassword ? t('login.tabPassword') : t('login.title')}
+            </h2>
           </div>
 
-          {view === 'login' ? (
-            <LoginForm onAuthenticated={handleAuthenticated} onGoToPasswordView={() => goToView('password')} />
+          {!mustChangePassword ? (
+            <LoginForm
+              onAuthenticated={handleAuthenticated}
+              onFocusFieldChange={setFocusField}
+              onPasswordVisibleChange={setPasswordVisible}
+              onUsernameLengthChange={setUsernameLength}
+              onAuthError={bumpError}
+            />
           ) : (
             <div className="stack stack--tight">
               <Alert
@@ -195,9 +211,18 @@ export function LoginPage() {
                 knownOldPassword={knownOldPassword}
                 submitLabel={t('login.submitAndEnter')}
                 onSuccess={handlePasswordChanged}
+                onFocusFieldChange={setFocusField}
+                onPasswordVisibleChange={setPasswordVisible}
+                onAuthError={bumpError}
               />
               <div className="row">
-                <Button type="link" size="small" onClick={() => goToView('login')} style={{ padding: 0 }}>
+                <Button
+                  type="link"
+                  size="small"
+                  loading={logout.isPending}
+                  onClick={handleBackToLogin}
+                  style={{ padding: 0 }}
+                >
                   {t('login.backToLogin')}
                 </Button>
               </div>

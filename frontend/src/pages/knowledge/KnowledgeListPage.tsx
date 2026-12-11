@@ -24,6 +24,7 @@
  * 超过 100 个库时页脚如实提示，不是静默截断。
  */
 
+import { BookOutlined, PlusOutlined } from '@ant-design/icons'
 import { Button, Input, Table, Tag, Tooltip, type TableColumnsType } from 'antd'
 import type { KnowledgeBaseItem } from '@doubulea/shared'
 import { useState } from 'react'
@@ -33,6 +34,7 @@ import { KNOWLEDGE_BASES_PICKER_LIMIT, useKnowledgeBases } from '../../api/knowl
 import { useCurrentUser } from '../../api/auth.js'
 import { useT } from '../../app/i18n.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { TransferOwnershipModal } from '../../components/TransferOwnershipModal.js'
 import { VisibilityBadge } from '../../components/VisibilityBadge.js'
 import { knowledgeDetailPath } from '../../app/paths.js'
@@ -73,17 +75,19 @@ export function KnowledgeListPage() {
     {
       title: t('kbList.colName'),
       dataIndex: 'name',
-      // 显式宽度：窄屏下让这一列**不被挤扁**（其余列宽固定，本列有 width 才不会被压成一行碎片）。
-      // 宽度之和交给 Table 的 `scroll.x` 兜底（见表格处）。
-      width: 280,
       render: (_, kb) => (
         // ⚠️ 名称旁**不再挂 hover 检索口径图标**（2026-10-16 修订）：口径是「检索口径」列的读数，
         // 名称列只承载名称本身 —— 一个悬停图标既挤名字、又与右侧整列重复说同一件事。
-        <div className="kb-cell">
-          <Link to={knowledgeDetailPath(kb.id)} className="kb-cell__name">
-            {kb.name}
-          </Link>
-          <span className="kb-cell__sub">{kb.description ?? t('kbList.noDescription')}</span>
+        <div className="entity-cell">
+          <span className="entity-badge" aria-hidden="true">
+            <BookOutlined />
+          </span>
+          <div className="kb-cell">
+            <Link to={knowledgeDetailPath(kb.id)} className="kb-cell__name">
+              {kb.name}
+            </Link>
+            <span className="kb-cell__sub">{kb.description ?? t('kbList.noDescription')}</span>
+          </div>
         </div>
       ),
     },
@@ -102,8 +106,9 @@ export function KnowledgeListPage() {
         kb.agentCount === 0 ? (
           <span className="ratio">{t('kbList.notReferenced')}</span>
         ) : (
-          <span className="num">
-            {t('kbList.agentCount', { count: kb.agentCount })} <Tag className="tag--warn">{t('kbList.unbindTag')}</Tag>
+          <span className="row row--wrap" style={{ gap: 6 }}>
+            <span className="num">{t('kbList.agentCount', { count: kb.agentCount })}</span>
+            <Tag className="tag--warn">{t('kbList.unbindTag')}</Tag>
           </span>
         ),
     },
@@ -177,10 +182,15 @@ export function KnowledgeListPage() {
     {
       title: t('kbList.colActions'),
       key: 'actions',
-      width: 260,
-      align: 'right',
+      width: measureActionColumnWidth(t('kbList.colActions'), filtered, (kb) =>
+        kb.canEdit
+          ? [t('kbList.open'), t('common.edit'), t('common.delete')]
+          : [t('kbList.open'), t('kbList.noEditPerm')],
+      ),
+      align: 'center',
+      fixed: 'right',
       render: (_, kb) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+        <div className="row table-actions">
           <Link to={knowledgeDetailPath(kb.id)}>{t('kbList.open')}</Link>
           {/* P1-13：知识库现在有 owner —— 编 / 删按服务端给的 `canEdit` 渲染（所属人或 ADMIN） */}
           {kb.canEdit ? (
@@ -220,7 +230,7 @@ export function KnowledgeListPage() {
           </p>
         </div>
         <div className="page__head-actions">
-          <Button type="primary" onClick={() => setCreating(true)}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
             {t('kbList.create')}
           </Button>
         </div>
@@ -265,17 +275,11 @@ export function KnowledgeListPage() {
             {t('kbList.filterMine')}
           </button>
         </div>
-        <span className="ratio u-right">
-          {t('kbList.source')}
-          {total > items.length && (
-            <>
-              {' '}
-              {t('kbList.sourceMorePrefix', { total, shown: items.length })}
-              <code>limit</code>
-              {t('kbList.sourceMoreSuffix')}
-            </>
-          )}
-        </span>
+        {total > items.length && (
+          <span className="ratio u-right">
+            {t('kbList.sourceMorePrefix', { total, shown: items.length })}
+          </span>
+        )}
       </div>
 
       {isPending ? (

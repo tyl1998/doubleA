@@ -36,7 +36,7 @@ import { markdown } from '@codemirror/lang-markdown'
 import { python } from '@codemirror/lang-python'
 import { useEffect, useRef } from 'react'
 
-import { useUiStore } from '../../stores/ui.js'
+import { type UiThemeMode, useUiStore } from '../../stores/ui.js'
 import type { WorkspaceEditorLanguage } from './workspaceModel.js'
 
 /** 语言 id → 语言包（`'text'` = 不高亮）。**唯一**的 CodeMirror 语言绑定点。 */
@@ -98,7 +98,7 @@ const editorTokenTheme = EditorView.theme({
  * 配色模式 → 扩展：`darkTheme` 门面决定 baseTheme 走 `&light` 还是 `&dark` 分支
  * （光标 / 选区 / 搜索面板这些**写死在 baseTheme 里**的部件跟着变），令牌主题负责行号栏与当前行。
  */
-function colorModeExtension(mode: 'light' | 'dark'): Extension {
+function colorModeExtension(mode: UiThemeMode): Extension {
   return [EditorView.darkTheme.of(mode === 'dark'), editorTokenTheme]
 }
 

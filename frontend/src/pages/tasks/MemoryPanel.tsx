@@ -43,6 +43,7 @@ import {
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { formatUpdatedAt } from '../../app/format.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
 import {
   memoryKindColor,
@@ -173,10 +174,6 @@ export function MemoryPanel() {
     {
       title: t('memory.colText'),
       dataIndex: 'text',
-      // ⚠️ **必须给宽度**：不给宽度时这一列会按正文的 max-content 撑开（记忆正文上限 2000 字），
-      // 整张表被顶宽 ⇒ 右侧的「作用域 / 类型 / 来源 / 时间 / 操作」几列被挤出可视区、根本看不到。
-      // 配合 `.agent-cell__name` 的一行截断，悬浮约 1s 用 tooltip 展示完整正文。
-      width: 320,
       render: (_value, memory) => (
         <div className="agent-cell">
           <Tooltip title={memory.text} mouseEnterDelay={1} placement="topLeft">
@@ -230,11 +227,16 @@ export function MemoryPanel() {
     {
       title: t('memory.colActions'),
       key: 'actions',
-      width: 240,
-      align: 'right',
+      width: measureActionColumnWidth(t('memory.colActions'), items, (memory) => {
+        const labels = [memory.pinned ? t('memory.unpin') : t('memory.pin')]
+        if (memory.scope === 'AGENT') labels.push(t('memory.promote'))
+        labels.push(t('memory.edit'), t('memory.delete'))
+        return labels
+      }),
+      align: 'center',
       fixed: 'right',
       render: (_value, memory) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+        <div className="row table-actions">
           <Button type="link" size="small" style={{ padding: 0 }} onClick={() => togglePin(memory)}>
             {memory.pinned ? t('memory.unpin') : t('memory.pin')}
           </Button>
@@ -414,7 +416,7 @@ export function MemoryPanel() {
             dataSource={items}
             pagination={false}
             size="middle"
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 1140 }}
           />
         </div>
       )}

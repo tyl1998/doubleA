@@ -64,6 +64,17 @@ body {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
+/* 浅雾松绿主题：采用 28px 稀疏呼吸感细网格、关闭暖纸噪点滤镜，保持白底通透感 */
+[data-theme="mint"] .blueprint::before {
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+[data-theme="mint"] .blueprint::after {
+  opacity: 0;
+}
+
 /* --- 排版 ------------------------------------------------------------------------ */
 h1, h2, h3, h4 {
   margin: 0;

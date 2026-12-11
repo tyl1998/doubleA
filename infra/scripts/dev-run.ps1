@@ -167,7 +167,7 @@ function Test-BackendUp() {
     return ((Test-HttpCode "http://127.0.0.1:$BackendInternalPort/health") -eq '200')
 }
 function Test-GatewayUp() {
-    return ((Test-HttpCode "http://127.0.0.1:$GatewayPort/health") -eq '200')
+    return ((Test-HttpCode "http://127.0.0.1:$GatewayPort/router/health") -eq '200')
 }
 function Test-FrontendUp() {
     if ((Test-HttpCode "http://localhost:$FrontendPort/") -eq '200') { return $true }
@@ -609,8 +609,8 @@ if ($GatewayPort) {
     Write-Info "started in background (pid $gatewayPid, log $gatewayLog)"
     Write-Info "ROUTER_UPSTREAMS=127.0.0.1:$BackendInternalPort (static seed)"
 
-    if (Wait-Until "gateway $GatewayPort /health = 200" $TimeoutSec { Test-GatewayUp }) {
-        Write-Ok "gateway ready -- http://127.0.0.1:$GatewayPort/health"
+    if (Wait-Until "gateway $GatewayPort /router/health = 200" $TimeoutSec { Test-GatewayUp }) {
+        Write-Ok "gateway ready -- http://127.0.0.1:$GatewayPort/router/health (gateway self-probe; /health forwards to backend)"
     } else {
         Write-Host "`n--- gateway.log tail ---" -ForegroundColor DarkGray
         Get-Content $gatewayLog -Tail 25 | Write-Host
@@ -794,7 +794,7 @@ Write-Host "  accounts admin / member (initial password in .dev-logs/seed.log; b
 Write-Host "  stop    powershell -ExecutionPolicy Bypass -File infra/scripts/dev-stop.ps1" -ForegroundColor DarkGray
 Write-Host "  hint    proxy misconfigured? curl.exe -s --noproxy '*' http://localhost:$FrontendPort/api/auth/me should return this project's 401 envelope" -ForegroundColor DarkGray
 if ($GatewayPort) {
-    Write-Host "  hint    which upstreams the gateway sees: curl.exe -s --noproxy '*' http://127.0.0.1:$GatewayPort/health" -ForegroundColor DarkGray
+    Write-Host "  hint    which upstreams the gateway sees: curl.exe -s --noproxy '*' http://127.0.0.1:$GatewayPort/router/health" -ForegroundColor DarkGray
 }
 if ($InfraReady -and -not $DoHost) {
     Write-Host "  note    no host in this run: workspace tree / sandbox dispatch have no execution plane (confirm a host runs elsewhere on the same Redis)" -ForegroundColor Yellow

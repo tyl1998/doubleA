@@ -37,6 +37,7 @@
  * 卡片只接受一个已经算好的字符串。
  */
 
+import { ClockCircleOutlined, DeleteOutlined, DownloadOutlined, EyeOutlined } from '@ant-design/icons'
 import { Button, Checkbox, DatePicker, InputNumber, Modal, Popconfirm, Radio, Space } from 'antd'
 import dayjs from 'dayjs'
 import { memo, useState } from 'react'
@@ -138,7 +139,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   const meta = timeText === null ? formatBytes(artifact.size) : `${formatBytes(artifact.size)} · ${timeText}`
 
   return (
-    <div className="artifact" data-testid="artifact-card">
+    <div className={`artifact${selected ? ' is-selected' : ''}`} data-testid="artifact-card">
       {onSelectedChange ? (
         <Checkbox
           checked={selected}
@@ -161,6 +162,8 @@ export const ArtifactCard = memo(function ArtifactCard({
         {canPreview ? (
           <Button
             size="small"
+            className="artifact-btn artifact-btn--preview"
+            icon={<EyeOutlined />}
             onClick={() => {
               // 只传四个字段之外的原对象：`ArtifactPanelItem` 多带的 `createdAt` / `live`
               // 与弹层无关，但也没必要在这里剥（弹层只读它要的那四个，见 store 的注释）
@@ -172,6 +175,8 @@ export const ArtifactCard = memo(function ArtifactCard({
         ) : null}
         <Button
           size="small"
+          className="artifact-btn artifact-btn--download"
+          icon={<DownloadOutlined />}
           loading={downloading}
           onClick={() => {
             download({ artifactId: artifact.artifactId, fileName: artifact.fileName })
@@ -180,7 +185,12 @@ export const ArtifactCard = memo(function ArtifactCard({
           {t('artifact.download')}
         </Button>
         {onExtend ? (
-          <Button size="small" onClick={() => setExtending(true)}>
+          <Button
+            size="small"
+            className="artifact-btn artifact-btn--extend"
+            icon={<ClockCircleOutlined />}
+            onClick={() => setExtending(true)}
+          >
             {t('artifact.extend')}
           </Button>
         ) : null}
@@ -202,7 +212,13 @@ export const ArtifactCard = memo(function ArtifactCard({
               }
             }}
           >
-            <Button size="small" danger loading={deleting}>
+            <Button
+              size="small"
+              danger
+              className="artifact-btn artifact-btn--delete"
+              icon={<DeleteOutlined />}
+              loading={deleting}
+            >
               {t('common.delete')}
             </Button>
           </Popconfirm>

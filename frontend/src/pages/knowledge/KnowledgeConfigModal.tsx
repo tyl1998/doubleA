@@ -122,13 +122,6 @@ export function KnowledgeConfigModal({ kb, open, onClose }: KnowledgeConfigModal
       width={560}
     >
       <div className="stack">
-        <Alert
-          type="info"
-          showIcon
-          message={t('kbConfig.infoTitle')}
-          description={t('kbConfig.infoDesc')}
-        />
-
         <div className="row" style={{ gap: 'var(--sp-4)', alignItems: 'flex-start' }}>
           <div style={{ flex: 1 }}>
             <p className="block-label">{t('kbConfig.mode')}</p>
@@ -221,16 +214,6 @@ export function KnowledgeConfigModal({ kb, open, onClose }: KnowledgeConfigModal
             />
           </div>
         </div>
-
-        <p className="ratio">
-          {t('kbConfig.scoreNotePrefix')}
-          <strong>{t('kbConfig.scoreNoteStrong')}</strong>
-          {t('kbConfig.scoreNoteMid1')}
-          <code>bigm_similarity</code>
-          {t('kbConfig.scoreNoteMid2')}
-          <code>w/(k+rank)</code>
-          {t('kbConfig.scoreNoteSuffix')}
-        </p>
 
         {errorText !== null && (
           <Alert type="error" showIcon message={t('kbConfig.saveFailed')} description={errorText} />

@@ -22,8 +22,8 @@
 
 import { theme, type ThemeConfig } from 'antd'
 
-/** 主题模式。与 `[data-theme]` 属性取值一一对应（`styles/tokens.css` 的暗色覆盖块） */
-export type ThemeMode = 'light' | 'dark'
+/** 主题模式。与 `[data-theme]` 属性取值一一对应（`styles/tokens.css` 的各主题覆盖块） */
+export type ThemeMode = 'light' | 'mint' | 'dark'
 
 /** 读一个 CSS 变量的当前值（随 `[data-theme]` 变化，故每次都要重新读） */
 function token(name: string): string {
@@ -104,17 +104,19 @@ export function buildAntdTheme(mode: ThemeMode): ThemeConfig {
       Button: {
         fontWeight: 500,
         contentFontSize: 13,
+        contentFontSizeSM: 12,
         paddingInline: 16,
+        paddingInlineSM: 10,
         defaultBg: token('--surface'),
         defaultColor: token('--ink'),
-        defaultBorderColor: token('--rule-control'),
+        defaultBorderColor: token('--rule-strong'),
         defaultHoverBg: token('--surface-2'),
-        defaultHoverColor: token('--ink'),
-        defaultHoverBorderColor: token('--ink-2'),
-        defaultActiveBg: token('--surface-2'),
-        defaultActiveBorderColor: token('--ink-2'),
-        primaryShadow: 'none',
-        defaultShadow: 'none',
+        defaultHoverColor: token('--accent'),
+        defaultHoverBorderColor: token('--accent-rule'),
+        defaultActiveBg: token('--surface-3'),
+        defaultActiveBorderColor: token('--accent'),
+        primaryShadow: '0 2px 6px rgba(16, 36, 28, 0.14)',
+        defaultShadow: '0 1px 2px rgba(16, 36, 28, 0.04)',
         dangerShadow: 'none',
       },
       Input: {
@@ -159,6 +161,17 @@ export function buildAntdTheme(mode: ThemeMode): ThemeConfig {
       Card: {
         headerBg: 'transparent',
         bodyPadding: tokenNumber('--sp-5'),
+      },
+      Table: {
+        headerBg: token('--surface-2'),
+        headerColor: token('--muted'),
+        headerSplitColor: 'transparent',
+        borderColor: token('--rule'),
+        // ⚠️ 必须传不透明实色 hex：AntD 内部 `@ant-design/fast-color` 解析不了 `color-mix(...)`，
+        //    会静默退化成 `rgba(0,0,0,0)`，导致 `fixed: 'right'` 固定操作列在 hover 时完全透明透底！
+        rowHoverBg: token('--table-row-hover'),
+        cellPaddingBlockMD: 16,
+        cellPaddingInlineMD: 18,
       },
       Message: { contentBg: token('--surface') },
       Notification: { colorBgElevated: token('--surface'), paddingMD: 16 },

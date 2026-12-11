@@ -39,6 +39,7 @@ import { saveDocumentFile, useRemoveDocument, useRenameDocument, useRetryDocumen
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { formatUpdatedAt } from '../../app/format.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import {
   DOCUMENT_STATUS_META,
   chunkCountText,
@@ -184,12 +185,22 @@ export function DocumentTable({ kbId, documents, rebuildRequired = false, onReup
     {
       title: t('docTable.colActions'),
       key: 'actions',
-      width: 320,
-      align: 'right',
+      width: measureActionColumnWidth(t('docTable.colActions'), documents, (doc) => {
+        const actions = documentActions(doc.status)
+        const labels: string[] = []
+        if (actions.canPreviewChunks) labels.push(t('docTable.previewChunks'))
+        labels.push(t('docTable.download'), t('docTable.rename'))
+        if (actions.canReupload) labels.push(t('docTable.reupload'))
+        if (actions.canRetry) labels.push(t('common.retry'))
+        labels.push(t('common.delete'))
+        return labels
+      }),
+      align: 'center',
+      fixed: 'right',
       render: (_, doc) => {
         const actions = documentActions(doc.status)
         return (
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+          <div className="row table-actions">
             {actions.canPreviewChunks && (
               <Button type="link" size="small" style={{ padding: 0 }} onClick={() => onPreviewChunks(doc)}>
                 {t('docTable.previewChunks')}

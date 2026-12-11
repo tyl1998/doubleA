@@ -938,6 +938,69 @@ await it('D13b 投递后：插话**插在投递位置**，agent 之后的回复�
   assertEqual(views[2].steer, true, '中间那条是插话')
 })
 
+await it('D13c 流式期间投递也立即切开（不必等 done；2026-12-10 用户反馈）', () => {
+  let round = beginRound('问', STARTED_AT)
+  round = reduceRound(round, eventOf('delta', { text: '前半段' }))
+  round = reduceRound(round, eventOf('steer', { id: 's-1', message: '补一句', at: '2026-09-23T10:00:05.000Z' }))
+  round = reduceRound(round, eventOf('steer_queue', { messages: [] }))
+  round = reduceRound(round, eventOf('delta', { text: '后半段' }))
+  const views = roundToViews(round)
+  assertEqual(
+    views.map((view) => `${view.role}:${view.text}`).join('|'),
+    'USER:问|ASSISTANT:前半段|USER:补一句|ASSISTANT:后半段',
+    'done 之前就按投递位置排好（用户"回复跑到插话上面"的症状）',
+  )
+  assertEqual(views[1].status, 'complete', '非末段已定型，不再假装还在生成')
+  assertEqual(views[1].partial, true, '非末段标记 partial（尾部状态 / 收尾行只挂末段）')
+  assertEqual(views[3].status, 'streaming', '末段仍是流式')
+  assertEqual(views[3].partial, undefined, '末段不标 partial')
+})
+
+await it('D13d 投递时正文还没开始（textOffset=0）⇒ 插话排在整段回答之前', () => {
+  let round = beginRound('问', STARTED_AT)
+  round = reduceRound(round, eventOf('steer', { id: 's-0', message: '先做 Y', at: '2026-09-23T10:00:01.000Z' }))
+  round = reduceRound(round, eventOf('steer_queue', { messages: [] }))
+  assertEqual(round.interjections[0].textOffset, 0, '投递位置 = 0（模型还没产出正文）')
+  round = reduceRound(round, eventOf('delta', { text: '好的，先做 Y。' }))
+  round = reduceRound(round, eventOf('done', { messageId: 'm', finishReason: 'COMPLETE', usage: null }))
+  const views = roundToViews(round)
+  assertEqual(
+    views.map((view) => `${view.role}:${view.text}`).join('|'),
+    'USER:问|USER:先做 Y|ASSISTANT:好的，先做 Y。',
+    'offset=0 也是有效位置（早先 `> 0` 会把它永远甩到轮末）',
+  )
+})
+
+await it('D13e 切开后内联条目只属于它所在的那一截（不重复画工具卡 / 引用）', () => {
+  let round = beginRound('问', STARTED_AT)
+  round = reduceRound(round, eventOf('delta', { text: 'A' }))
+  round = reduceRound(
+    round,
+    eventOf('tool_call', {
+      callId: 'c1',
+      toolName: 'read',
+      serverName: '',
+      kind: 'SANDBOX',
+      status: 'RUNNING',
+      inputSummary: '',
+      textOffset: 1,
+      seq: 0,
+    }),
+  )
+  round = reduceRound(round, eventOf('delta', { text: 'B' }))
+  round = reduceRound(round, eventOf('citations', { items: [{ docName: '手册.pdf', snippet: '片段', score: 0.9 }] }))
+  round = reduceRound(round, eventOf('steer', { id: 's-1', message: '补一句', at: '2026-09-23T10:00:05.000Z' }))
+  round = reduceRound(round, eventOf('steer_queue', { messages: [] }))
+  round = reduceRound(round, eventOf('delta', { text: 'C' }))
+  const views = roundToViews(round)
+  assertEqual(views[1].text, 'AB', '前截正文')
+  assertEqual(views[3].text, 'C', '后截正文')
+  assertEqual(views[1].tools.length, 1, '前截保留落在它区间内的工具卡')
+  assertEqual(views[3].tools.length, 0, '后截不重复画前截的工具卡')
+  assertEqual(views[1].citations, null, '引用只挂末段')
+  assertEqual(views[3].citations?.length ?? 0, 1, '末段保留引用卡')
+})
+
 await it('D14 `withInterjection`：乐观插入 + 出口层回帧**按 id** 去重（同文不同 id 不吞）', () => {
   let round = beginRound('问', STARTED_AT)
   // 前端在 `POST /:id/steer` 成功后乐观插入（用服务端回的 steerId）

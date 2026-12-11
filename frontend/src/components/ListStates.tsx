@@ -16,6 +16,7 @@ import type { ReactNode } from 'react'
 
 import { describeError } from '../api/client.js'
 import { useT } from '../app/i18n.js'
+import { EmptyStateMascot } from './GeometricMascots.js'
 
 export interface EmptyStateProps {
   title: string
@@ -24,11 +25,11 @@ export interface EmptyStateProps {
   action?: ReactNode
 }
 
-/** 空态：图纸上的"未标注框" + 一句能照着做的话 + 一个按钮 */
+/** 空态：迷你几何伙伴 + 一句能照着做的话 + 一个引导按钮 */
 export function EmptyState({ title, lead, action }: EmptyStateProps) {
   return (
     <div className="empty">
-      <div className="empty__frame" aria-hidden="true" />
+      <EmptyStateMascot mood="curious" />
       <p className="empty__title">{title}</p>
       <p className="empty__lead">{lead}</p>
       {action}

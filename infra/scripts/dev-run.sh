@@ -140,7 +140,7 @@ wait_until() { # <描述> <秒> <判定命令…>
 }
 
 backend_up()  { [ "$(http_code "http://127.0.0.1:${BACKEND_INTERNAL_PORT}/health")" = '200' ]; }
-gateway_up()  { [ "$(http_code "http://127.0.0.1:${GATEWAY_PORT}/health")" = '200' ]; }
+gateway_up()  { [ "$(http_code "http://127.0.0.1:${GATEWAY_PORT}/router/health")" = '200' ]; }
 frontend_up() {
   [ "$(http_code "http://localhost:${FRONTEND_PORT}/")" = '200' ] && return 0
   # vite 只绑 IPv6 [::1]：localhost 解析到 127.0.0.1 优先时要补这一发
@@ -606,8 +606,8 @@ if [ "$DO_GATEWAY" -eq 1 ]; then
   info "已后台启动（pid ${GATEWAY_PID}，日志 ${LOG_DIR}/gateway.log）"
   info "ROUTER_UPSTREAMS=127.0.0.1:${BACKEND_INTERNAL_PORT}（静态种子）；自动发现 ROUTER_DISCOVERY_SEC=${discovery_sec}（0 = 关闭；要调实例发现/负载感知：DEV_ROUTER_DISCOVERY_SEC=10 再跑）"
 
-  if wait_until "网关 ${GATEWAY_PORT} /health = 200" "$TIMEOUT_SEC" gateway_up; then
-    ok "网关就绪 —— http://127.0.0.1:${GATEWAY_PORT}/health"
+  if wait_until "网关 ${GATEWAY_PORT} /router/health = 200" "$TIMEOUT_SEC" gateway_up; then
+    ok "网关就绪 —— http://127.0.0.1:${GATEWAY_PORT}/router/health（网关自身探活；/health 已转发后端）"
   else
     printf '\n%s--- gateway.log 末尾 ---%s\n' "$C_D" "$C_X"
     tail -25 "$LOG_DIR/gateway.log"
@@ -815,7 +815,7 @@ printf '  %s账号%s  admin / member（初始密码见 .dev-logs/seed.log；俩�
 printf '  %s停止%s  bash infra/scripts/dev-stop.sh\n' "$C_D" "$C_X"
 printf '  %s提示%s  代理没串对？curl -s --noproxy '"'"'*'"'"' http://localhost:%s/api/auth/me 应返回本项目 401 信封\n' "$C_D" "$C_X" "$FRONTEND_PORT"
 if [ "$DO_GATEWAY" -eq 1 ]; then
-  printf '  %s提示%s  网关看见哪些上游：curl -s --noproxy '"'"'*'"'"' http://127.0.0.1:%s/health | jq .discovery\n' "$C_D" "$C_X" "$GATEWAY_PORT"
+  printf '  %s提示%s  网关看见哪些上游：curl -s --noproxy '"'"'*'"'"' http://127.0.0.1:%s/router/health | jq .discovery\n' "$C_D" "$C_X" "$GATEWAY_PORT"
 fi
 if [ "$INFRA_READY" -eq 1 ] && [ "$DO_HOST" -eq 0 ]; then
   printf '  %s注意%s  本次未起 host：工作区树 / 沙箱派活没有执行面（确认别的机器上有 host 且共享同一 Redis）\n' "$C_Y" "$C_X"

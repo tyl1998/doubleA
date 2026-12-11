@@ -287,6 +287,7 @@ const COVERED = [
   'src/pages/settings/gitCredentialModel.ts',
   // ── 第三批：登录 / 首登改密（含共用的 ChangePasswordForm）──
   'src/pages/login/LoginPage.tsx',
+  'src/pages/login/LoginCharacterSquad.tsx',
   'src/pages/login/LoginForm.tsx',
   'src/pages/login/ChangePasswordForm.tsx',
   // 随第三批抽文案的相邻承载件（服务灯 + health 依赖名映射）
@@ -389,6 +390,7 @@ const COVERED = [
   'src/components/AssetUserPicker.tsx',
   'src/components/AudiencePicker.tsx',
   'src/components/ListStates.tsx',
+  'src/components/GeometricMascots.tsx',
   // ── 收尾 ③a：产物预览器（`components/ArtifactPreview/*` 的 6 个有界面文案的文件）──
   'src/components/ArtifactPreview/artifactPreview.ts',
   'src/components/ArtifactPreview/ArtifactPreviewDrawer.tsx',

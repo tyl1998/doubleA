@@ -28,6 +28,7 @@ import { ApiError } from '../../api/client.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { formatCountdown, useLockCountdown } from './useLockCountdown.js'
+import type { SquadFocusField } from './LoginCharacterSquad.js'
 
 interface FormValues {
   username: string
@@ -49,11 +50,23 @@ export interface LoginFormProps {
    * ⚠️ 它只在内存里传递，用完即弃，不落任何持久层。
    */
   onAuthenticated: (user: AuthUser, password: string) => void
-  /** 点「首次登录？先改初始密码」时切到强制改密态 */
-  onGoToPasswordView: () => void
+  /** 左侧角色小队联动：当前聚焦字段 */
+  onFocusFieldChange?: (field: SquadFocusField) => void
+  /** 左侧角色小队联动：密码明文显隐状态 */
+  onPasswordVisibleChange?: (visible: boolean) => void
+  /** 左侧角色小队联动：用户名字符长度 */
+  onUsernameLengthChange?: (length: number) => void
+  /** 左侧角色小队联动：校验或登录报错反馈 */
+  onAuthError?: () => void
 }
 
-export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProps) {
+export function LoginForm({
+  onAuthenticated,
+  onFocusFieldChange,
+  onPasswordVisibleChange,
+  onUsernameLengthChange,
+  onAuthError,
+}: LoginFormProps) {
   const [form] = Form.useForm<FormValues>()
   const feedback = useFeedback()
   const { t } = useT()
@@ -62,6 +75,7 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
 
   /** 表单内联警示（账号密码错 / 已锁定 / 提交前的 schema 提示） */
   const [notice, setNotice] = useState<{ tone: 'warn' | 'danger'; text: string } | null>(null)
+  const [passwordVisible, setPasswordVisible] = useState(false)
 
   const locked = lock.remaining > 0
 
@@ -71,6 +85,7 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
       // 形状不对（空用户名 / 超长）不该发请求；文案直接用 shared 的（与后端同一份，**故仍是中文**）
       const first = parsed.error.issues[0]
       setNotice({ tone: 'warn', text: first?.message ?? t('login.checkInput') })
+      onAuthError?.()
       form.setFields(
         parsed.error.issues.flatMap((issue) => {
           const name = issue.path[0]
@@ -87,6 +102,7 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
         onAuthenticated(user, parsed.data.password)
       },
       onError: (error) => {
+        onAuthError?.()
         if (error instanceof ApiError) {
           const retryAfterSec = readRetryAfterSec(error.data)
           if (error.code === 'BUSY' && retryAfterSec !== undefined) {
@@ -109,13 +125,30 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
   }
 
   return (
-    <Form form={form} layout="vertical" onFinish={handleSubmit} autoComplete="on">
+    <Form
+      form={form}
+      layout="vertical"
+      onFinish={handleSubmit}
+      onFinishFailed={() => onAuthError?.()}
+      onValuesChange={(changed, all) => {
+        if ('username' in changed) {
+          onUsernameLengthChange?.((all.username ?? '').length)
+        }
+      }}
+      autoComplete="on"
+    >
       <Form.Item
         name="username"
         label={t('login.usernameLabel')}
         rules={[{ required: true, message: t('login.usernameRequired') }]}
       >
-        <Input autoComplete="username" placeholder={t('login.usernamePlaceholder')} autoFocus />
+        <Input
+          autoComplete="username"
+          placeholder={t('login.usernamePlaceholder')}
+          autoFocus
+          onFocus={() => onFocusFieldChange?.('username')}
+          onBlur={() => onFocusFieldChange?.('none')}
+        />
       </Form.Item>
 
       <Form.Item
@@ -123,7 +156,19 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
         label={t('login.passwordLabel')}
         rules={[{ required: true, message: t('login.passwordRequired') }]}
       >
-        <Input.Password autoComplete="current-password" placeholder={t('login.passwordPlaceholder')} />
+        <Input.Password
+          autoComplete="current-password"
+          placeholder={t('login.passwordPlaceholder')}
+          onFocus={() => onFocusFieldChange?.('password')}
+          onBlur={() => onFocusFieldChange?.('none')}
+          visibilityToggle={{
+            visible: passwordVisible,
+            onVisibleChange: (visible) => {
+              setPasswordVisible(visible)
+              onPasswordVisibleChange?.(visible)
+            },
+          }}
+        />
       </Form.Item>
 
       {notice !== null && (
@@ -147,7 +192,7 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
         </Form.Item>
       )}
 
-      <Form.Item style={{ marginBottom: 'var(--sp-3)', marginTop: 'var(--sp-2)' }}>
+      <Form.Item style={{ marginBottom: 0, marginTop: 'var(--sp-2)' }}>
         <Button
           type="primary"
           htmlType="submit"
@@ -159,12 +204,6 @@ export function LoginForm({ onAuthenticated, onGoToPasswordView }: LoginFormProp
           {t('login.tabLogin')}
         </Button>
       </Form.Item>
-
-      <div className="row" style={{ marginTop: 'var(--sp-2)' }}>
-        <Button type="link" size="small" onClick={onGoToPasswordView} style={{ padding: 0 }}>
-          {t('login.firstLoginHint')}
-        </Button>
-      </div>
     </Form>
   )
 }

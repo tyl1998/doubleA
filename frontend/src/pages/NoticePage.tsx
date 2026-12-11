@@ -18,6 +18,7 @@ import { Link } from 'react-router-dom'
 import { usePageCrumb } from '../app/crumbContext.js'
 import { useT } from '../app/i18n.js'
 import { HOME_PATH, LOGIN_PATH } from '../app/paths.js'
+import { EmptyStateMascot } from '../components/GeometricMascots.js'
 
 export type NoticeTone = 'accent' | 'warn' | 'danger'
 
@@ -60,6 +61,7 @@ export function NoticePage({ serial, title, lead, tag, bullets, actions }: Notic
       </div>
 
       <div className="card bracket card--pad stack">
+        <EmptyStateMascot mood={tag?.tone === 'danger' || tag?.tone === 'warn' ? 'alert' : 'searching'} />
         {bullets !== undefined && bullets.length > 0 && (
           <div>
             <p className="kicker">{t('notice.bulletsTitle')}</p>

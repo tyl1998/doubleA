@@ -33,9 +33,9 @@ import {
   selectUpstream,
 } from '@doubulea/shared'
 
-import { loadRouterConfig, parseUpstream, resolveRouterEnvFile } from '../src/router/config.js'
+import { loadRouterConfig, parseUpstream, resolveRouterEnvFile, type RouterConfig } from '../src/router/config.js'
 import { buildDiscoverySnapshot } from '../src/router/discovery.js'
-import { splitHostPort, UPSTREAM_COOLDOWN_MS } from '../src/router/gateway.js'
+import { buildRouterApp, splitHostPort, UPSTREAM_COOLDOWN_MS } from '../src/router/gateway.js'
 import { applySandboxRoleOverride, detectSandboxRole } from '../src/sandbox/roleOverride.js'
 
 let passed = 0
@@ -562,6 +562,35 @@ it('★ K1 P1-25e-3：DOUBULEA_NODE_ROLE / chatbot 档位已删除（不再影�
   assert(!('nodeRole' in withLegacyEnv), '覆盖结果不再带 nodeRole')
 })
 
+
+it('★ A5b 网关不得再应答 `/health`（那是业务后端的信封端点）', () => {
+  eq(classifyRoute('GET', '/api/auth/me'), { kind: 'round-robin' }, '当前用户也走轮询转发')
+  eq(classifyRoute('GET', '/health'), { kind: 'round-robin' }, '健康检查交给上游后端')
+})
+
+it('★ A9 网关路由表：`/router/health` 是自身探活，`/health` 不存在（交给 `/*` 转发）', () => {
+  const app = buildRouterApp({
+    config: {
+      host: '127.0.0.1',
+      port: 0,
+      upstreams: ['127.0.0.1:1'],
+      redisUrl: 'redis://127.0.0.1:1',
+      upstreamTimeoutMs: 30_000,
+      upstreamTimeoutLongMs: 900_000,
+      discoveryIntervalMs: 0,
+      instanceTtlMs: 90_000,
+      fallbackBackendPort: 13_001,
+      loadAware: true,
+      loadStaleMs: 60_000,
+      controlPlaneId: undefined,
+      controllerTarget: '127.0.0.1:1',
+      callbackTimeoutMs: 900_000,
+    } satisfies RouterConfig,
+    resolveControlPlane: async () => undefined,
+  })
+  assert(app.hasRoute({ method: 'GET', url: '/router/health' }), '网关自身探活应在 /router/health')
+  assert(!app.hasRoute({ method: 'GET', url: '/health' }), '/health 不得由网关应答（否则前端拿不到 version 信封）')
+})
 
 console.log('')
 console.log(`router-regression：${passed} 通过 / ${failed} 失败`)

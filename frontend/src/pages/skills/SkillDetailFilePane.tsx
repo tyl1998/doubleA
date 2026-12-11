@@ -364,6 +364,7 @@ export function DetailFilePane({
   markdown,
   editableVersion,
   canEdit,
+  initialEdit = false,
   version,
   onCommitText,
   onCommitMarkdown,
@@ -386,6 +387,7 @@ export function DetailFilePane({
   markdown: string
   editableVersion: boolean
   canEdit: boolean
+  initialEdit?: boolean
   version: number
   onCommitText: (path: string, text: string) => void
   onCommitMarkdown: (text: string) => void
@@ -397,13 +399,13 @@ export function DetailFilePane({
   basePaths: readonly string[]
 }) {
   const { t } = useT()
-  const [mode, setMode] = useState<'CONTENT' | 'EDIT'>('CONTENT')
+  const readOnly = !editableVersion || !canEdit
+  const [mode, setMode] = useState<'CONTENT' | 'EDIT'>(initialEdit && !readOnly ? 'EDIT' : 'CONTENT')
   if (visible === null) return <p className="ratio">{t('skillDetail.previewPick')}</p>
   const isEntry = visible.path === SKILL_ENTRY_PATH
   const isText = isEntry || selectedKind === 'text'
   const loaded = textState.phase === 'ready' ? textState.text : ''
   const current = isEntry ? markdown : (textEdit ?? pendingText ?? loaded)
-  const readOnly = !editableVersion || !canEdit
   const binary = !isEntry && (selectedKind === 'none' || entry?.purged === true)
   void onRestore
 

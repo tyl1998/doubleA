@@ -27,7 +27,7 @@
  */
 
 import { Alert, Button, Input, Table, Tag, Modal, Upload, type TableColumnsType } from 'antd'
-import { PlusOutlined, UploadOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons'
 import { SKILL_DESCRIPTION_MAX_CHARS, SKILL_NAME_MAX_CHARS, type SkillItem } from '@doubulea/shared'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -41,6 +41,7 @@ import { formatUpdatedAt } from '../../app/format.js'
 import { SKILL_DRAFTS_PATH, skillDetailPath, skillDraftPath } from '../../app/paths.js'
 import { UpstreamDiffModal } from '../../features/skills/UpstreamDiffModal.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { TransferOwnershipModal } from '../../components/TransferOwnershipModal.js'
 import { VisibilityBadge } from '../../components/VisibilityBadge.js'
 
@@ -160,68 +161,75 @@ export function SkillListPage() {
     {
       title: t('skillList.colName'),
       dataIndex: 'name',
-      width: 300,
       render: (_, skill) => (
-        <div className="kb-cell">
-          <Link to={skillDetailPath(skill.id)} className="kb-cell__name">
-            {skill.name}
-          </Link>
-          <span className="kb-cell__sub">{skill.description}</span>
-          {/* 待审核徽标（2026-11-18）：所属人在列表上就能看到有人提交了更新建议，不必先点进详情 */}
-          {skill.canEdit && skill.pendingProposalCount > 0 ? (
-            <span className="kb-cell__sub">
-              <Link to={skillDetailPath(skill.id)}>
-                <Tag color="orange">{t('skillProposal.pendingReviewBadge', { count: skill.pendingProposalCount })}</Tag>
-              </Link>
-            </span>
-          ) : null}
-          {/* 来源徽标（P1-24c-2）：从会话抽出来的 Skill 标出处；会话已删 ⇒ 明说，不给跳转 */}
-          {skill.sourceType === 'CONVERSATION' ? (
-            <span className="kb-cell__sub">
-              <Tag>{t('skillSource.conversation')}</Tag>
-              <span className="ratio">
-                {skill.sourceAvailable ? `${skill.sourceMessageIds.length}` : t('skillSource.conversationDeleted')}
+        <div className="entity-cell">
+          <span
+            className={`entity-badge${skill.runtime === 'SANDBOX' ? '' : ' entity-badge--neutral'}`}
+            aria-hidden="true"
+          >
+            <AppstoreOutlined />
+          </span>
+          <div className="kb-cell">
+            <Link to={skillDetailPath(skill.id)} className="kb-cell__name">
+              {skill.name}
+            </Link>
+            <span className="kb-cell__sub">{skill.description}</span>
+            {/* 待审核徽标（2026-11-18）：所属人在列表上就能看到有人提交了更新建议，不必先点进详情 */}
+            {skill.canEdit && skill.pendingProposalCount > 0 ? (
+              <span className="kb-cell__sub">
+                <Link to={skillDetailPath(skill.id)}>
+                  <Tag color="orange">{t('skillProposal.pendingReviewBadge', { count: skill.pendingProposalCount })}</Tag>
+                </Link>
               </span>
-            </span>
-          ) : null}
-          {/* 副本徽标（P1-24c-5）：来源 + 基于版本 + 上游状态 */}
-          {skill.parentSkillId !== null ? (
-            <span className="kb-cell__sub">
-              <Tag>{t('skillFork.badge')}</Tag>
-              <span className="ratio">
-                {t('skillFork.rowLine', {
-                  name: skill.parentName ?? t('skillFork.sourceDeletedName'),
-                  basedOn: skill.parentVersion ?? '—',
-                  status: skill.parentDeleted
-                    ? t('skillFork.sourceDeleted')
-                    : !skill.parentAvailable
-                      ? t('skillFork.statusUnavailable')
-                      : skill.parentLatestVersion !== null &&
-                          skill.parentVersion !== null &&
-                          skill.parentLatestVersion > skill.parentVersion
-                        ? t('skillFork.statusUpstream', { version: skill.parentLatestVersion })
-                        : t('skillFork.statusSynced', {
-                            version: skill.parentLatestVersion ?? skill.parentVersion ?? '—',
-                          }),
-                })}
+            ) : null}
+            {/* 来源徽标（P1-24c-2）：从会话抽出来的 Skill 标出处；会话已删 ⇒ 明说，不给跳转 */}
+            {skill.sourceType === 'CONVERSATION' ? (
+              <span className="kb-cell__sub">
+                <Tag>{t('skillSource.conversation')}</Tag>{' '}
+                <span className="ratio">
+                  {skill.sourceAvailable ? `${skill.sourceMessageIds.length}` : t('skillSource.conversationDeleted')}
+                </span>
               </span>
-            </span>
-          ) : null}
+            ) : null}
+            {/* 副本徽标（P1-24c-5）：来源 + 基于版本 + 上游状态 */}
+            {skill.parentSkillId !== null ? (
+              <span className="kb-cell__sub">
+                <Tag>{t('skillFork.badge')}</Tag>{' '}
+                <span className="ratio">
+                  {t('skillFork.rowLine', {
+                    name: skill.parentName ?? t('skillFork.sourceDeletedName'),
+                    basedOn: skill.parentVersion ?? '—',
+                    status: skill.parentDeleted
+                      ? t('skillFork.sourceDeleted')
+                      : !skill.parentAvailable
+                        ? t('skillFork.statusUnavailable')
+                        : skill.parentLatestVersion !== null &&
+                            skill.parentVersion !== null &&
+                            skill.parentLatestVersion > skill.parentVersion
+                          ? t('skillFork.statusUpstream', { version: skill.parentLatestVersion })
+                          : t('skillFork.statusSynced', {
+                              version: skill.parentLatestVersion ?? skill.parentVersion ?? '—',
+                            }),
+                  })}
+                </span>
+              </span>
+            ) : null}
+          </div>
         </div>
       ),
     },
     {
       title: t('skillList.colSlug'),
       dataIndex: 'slug',
-      width: 170,
+      width: 165,
       render: (_, skill) => <code>{skill.slug}</code>,
     },
     {
       title: t('skillList.colRuntime'),
       dataIndex: 'runtime',
-      width: 170,
+      width: 205,
       render: (_, skill) => (
-        <span className="row row--wrap" style={{ gap: 'var(--sp-2)' }}>
+        <span className="row row--wrap" style={{ gap: 6 }}>
           {skill.runtime === 'SANDBOX' ? (
             <>
               <Tag className="tag--warn">{t('skillBadge.sandbox')}</Tag>
@@ -245,14 +253,14 @@ export function SkillListPage() {
     {
       title: t('skillList.colVersion'),
       dataIndex: 'version',
-      width: 90,
+      width: 80,
       align: 'right',
       render: (_, skill) => <span className="num">v{skill.version}</span>,
     },
     {
       title: t('skillList.colOwner'),
       dataIndex: 'creatorName',
-      width: 140,
+      width: 120,
       render: (_, skill) =>
         skill.canEdit ? (
           <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setTransferFor(skill)}>
@@ -271,17 +279,38 @@ export function SkillListPage() {
     {
       title: t('skillList.colUpdated'),
       dataIndex: 'updatedAt',
-      width: 130,
+      width: 120,
       render: (_, skill) => <span className="num">{formatUpdatedAt(skill.updatedAt)}</span>,
     },
     {
       title: t('skillList.colActions'),
       key: 'actions',
-      width: 220,
-      align: 'right',
+      width: measureActionColumnWidth(t('skillList.colActions'), items, (skill) => {
+        const labels = [t('skillList.open')]
+        if (skill.canEdit) labels.push(t('common.edit'))
+        if (skill.parentSkillId !== null) labels.push(t('skillFork.viewUpstream'))
+        if (
+          skill.parentSkillId !== null &&
+          skill.canEdit &&
+          skill.parentAvailable &&
+          !skill.parentDeleted
+        ) {
+          labels.push(t('skillProposal.submit'))
+        }
+        if (!skill.canEdit && skill.visibility === 'PUBLIC') labels.push(t('skillFork.copy'))
+        labels.push(skill.canEdit ? t('common.delete') : t('skillList.noEditPerm'))
+        return labels
+      }),
+      align: 'center',
+      fixed: 'right',
       render: (_, skill) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
-          <Link to={skillDetailPath(skill.id)}>{t('skillList.open')}</Link>
+        <div className="row table-actions">
+          <Link className="row-act--primary" to={skillDetailPath(skill.id)}>
+            {t('skillList.open')}
+          </Link>
+          {skill.canEdit ? (
+            <Link to={`${skillDetailPath(skill.id)}?edit=1`}>{t('common.edit')}</Link>
+          ) : null}
           {skill.parentSkillId !== null ? (
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setUpstreamFor(skill)}>
               {t('skillFork.viewUpstream')}
@@ -392,14 +421,6 @@ export function SkillListPage() {
     <>
       {head}
 
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('skillList.introTitle')}
-        description={t('skillList.introDesc')}
-      />
-
       {pendingReviewTotal > 0 && (
         <Alert
           type="warning"
@@ -463,7 +484,7 @@ export function SkillListPage() {
             columns={columns}
             dataSource={items}
             loading={false}
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 1340 }}
             pagination={{
               pageSize: 20,
               showSizeChanger: false,

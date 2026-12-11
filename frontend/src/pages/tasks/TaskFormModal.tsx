@@ -142,7 +142,7 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
           name="agentId"
           label={t('tasks.form.agent')}
           rules={[{ required: true, message: t('tasks.form.agentRequired') }]}
-          extra={isEdit ? t('tasks.form.agentLockedExtra') : t('tasks.form.agentFreeExtra')}
+          extra={isEdit ? t('tasks.form.agentLockedExtra') : undefined}
         >
           <Select
             placeholder={t('tasks.form.agentPlaceholder')}
@@ -199,7 +199,6 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
           name="autoApprove"
           label={t('tasks.form.autoApprove')}
           valuePropName="checked"
-          extra={t('tasks.form.autoApproveExtra')}
         >
           <Switch />
         </Form.Item>
@@ -207,7 +206,6 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
         <Form.Item
           name="notifyType"
           label={t('tasks.form.notifyType')}
-          extra={t('tasks.form.notifyTypeExtra')}
         >
           <Select options={NOTIFY_TYPES.map((type) => ({ value: type, label: t(NOTIFY_TYPE_KEY[type]) }))} />
         </Form.Item>

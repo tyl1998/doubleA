@@ -94,7 +94,14 @@ export function buildRouterApp(deps: RouterDeps): FastifyInstance {
 
   const currentUpstreams = (): readonly string[] => deps.upstreams?.() ?? deps.config.upstreams
 
-  app.get('/health', async () => {
+  // ★ 网关**自己的**探活 / 发现视图挂在 `/router/health`，`/health` 不再由网关应答。
+  //
+  //   `/health` 是**业务后端**的端点（`backend/src/routes/health.ts`：版本 / 环境 / PG·Redis·S3 探活）。
+  //   网关若在这里自己回一份 `{ok,service,upstreams,…}`，就会把这条请求截住：
+  //   前端 `unwrapEnvelope` 拿到的不是 `{code,msg,data}` 信封 ⇒ 判 `INTERNAL`，
+  //   登录页的版本读数与外壳的服务灯永远是"取不到"（生产 nginx 的 `location = /health`
+  //   也正好指向网关，所以线上与 dev 同病）。⇒ `/health` 交给下面的 `/*` 按轮询转发给后端。
+  app.get('/router/health', async () => {
     const discovery = deps.discovery?.()
     return {
       ok: true,

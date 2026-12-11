@@ -27,6 +27,7 @@
  *    不能像面板那样"一次取满 100 就不管了"。
  */
 
+import { DeleteOutlined } from '@ant-design/icons'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button, Checkbox, Pagination, Popconfirm } from 'antd'
 import { useState } from 'react'
@@ -187,7 +188,7 @@ export function ArtifactCollectionPage() {
         />
       ) : (
         <>
-          <div className="row" style={{ marginBottom: 'var(--sp-3)' }}>
+          <div className="artifact-toolbar">
             <Checkbox
               checked={allSelected}
               indeterminate={someSelected}
@@ -197,9 +198,9 @@ export function ArtifactCollectionPage() {
             >
               {t('artifacts.selectAllPage')}
             </Checkbox>
-            <p className="ratio">
+            <span className="artifact-toolbar__count">
               {t('artifacts.totalCount', { total })}
-            </p>
+            </span>
             <Popconfirm
               title={t('artifacts.deleteSelectedTitle', { count: selectedOnPage.length })}
               description={t('artifacts.deleteConfirmDescription')}
@@ -214,7 +215,8 @@ export function ArtifactCollectionPage() {
               <Button
                 danger
                 size="small"
-                style={{ marginLeft: 'auto' }}
+                className="artifact-batch-delete"
+                icon={<DeleteOutlined />}
                 disabled={selectedOnPage.length === 0}
                 loading={removeBatch.isPending}
               >
@@ -224,7 +226,7 @@ export function ArtifactCollectionPage() {
               </Button>
             </Popconfirm>
           </div>
-          <div data-testid="artifact-collection-list">
+          <div className="artifact-collection-list" data-testid="artifact-collection-list">
             {items.map((item) => (
               <ArtifactCard
                 key={item.artifactId}

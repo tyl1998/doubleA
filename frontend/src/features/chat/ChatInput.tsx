@@ -22,6 +22,7 @@
  * `.composer textarea` 的注释一致）。
  */
 
+import { ArrowRightOutlined, PaperClipOutlined } from '@ant-design/icons'
 import { Button } from 'antd'
 import { useEffect, useRef } from 'react'
 import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
@@ -271,7 +272,7 @@ export function ChatInput({
             }
             data-disabled={!view.canType || uploading || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT}
           >
-            <span aria-hidden="true">📎</span>
+            <PaperClipOutlined aria-hidden="true" />
             {/* `accept` 只是选择器初筛；真正的白名单判据在服务端（`detectFormat` + 附件画像），
                 改这里不改后端不会放行 —— 与"判据只有一处"同款。
                 ⚠️ **扩展名 + MIME 两种都写**：macOS 的 Chrome 光靠扩展名列表**不会把不支持的文件置灰**
@@ -325,6 +326,7 @@ export function ChatInput({
             // 流式中：按钮变 [停止]（`03` §4.1）。用 `danger` 是因为它会中断一次已经在跑的生成
             <Button
               danger
+              className="composer-stop-btn"
               // ⚠️ `htmlType="button"` 而不是 `type="button"`：AntD 的 `type` 是**外观变体**
               // （`primary` / `dashed` / `link`…），HTML 的 `type` 才叫 `htmlType`。
               // 写成 `type="button"` 会得到一个"既不是 primary 也不是 default"的告警型按钮，
@@ -334,17 +336,20 @@ export function ChatInput({
               disabled={view.primary.disabled}
               onClick={onStop}
             >
-              {view.primary.label}
+              <span className="composer-stop-sq" aria-hidden="true" />
+              <span>{view.primary.label}</span>
             </Button>
           ) : (
             <Button
               type="primary"
+              className="composer-send-btn"
               htmlType="submit"
               data-testid="composer-primary"
               disabled={view.primary.disabled || uploading}
               loading={view.primary.kind === 'busy' || uploading}
             >
-              {uploading ? t('chatInput.uploading') : view.primary.label}
+              <span>{uploading ? t('chatInput.uploading') : view.primary.label}</span>
+              {view.primary.kind === 'busy' || uploading ? null : <ArrowRightOutlined aria-hidden="true" />}
             </Button>
           )}
         </div>

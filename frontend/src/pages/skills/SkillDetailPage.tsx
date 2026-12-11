@@ -34,7 +34,7 @@ import {
 } from '@doubulea/shared'
 import { Alert, Button, Col, Descriptions, Empty, Input, Modal, Row, Tag } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { ApiError, describeError } from '../../api/client.js'
 import {
@@ -105,6 +105,8 @@ export function SkillDetailPage() {
   const { t, locale } = useT()
   const feedback = useFeedback()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const initialEdit = searchParams.get('edit') === '1'
 
   const skillQuery = useSkill(id)
   const updateSkill = useUpdateSkill()
@@ -592,7 +594,6 @@ export function SkillDetailPage() {
                 setDraft((current) => (current === null ? current : { ...current, description: event.target.value }))
               }
             />
-            <p className="ratio">{t('skillDetail.descriptionHint')}</p>
             <p className="block-label">{t('skillDetail.visibility')}</p>
             <div className="seg" role="group" aria-label={t('skillDetail.visibility')}>
               {(['PRIVATE', 'PUBLIC'] as const).map((option) => (
@@ -608,7 +609,6 @@ export function SkillDetailPage() {
                 </button>
               ))}
             </div>
-            <p className="ratio">{t('skillDetail.saveShortcut')}</p>
           </div>
         ) : (
           <p style={{ marginTop: 'var(--sp-4)' }}>
@@ -793,6 +793,7 @@ export function SkillDetailPage() {
               }
               editableVersion={editableVersion}
               canEdit={skill.canEdit}
+              initialEdit={initialEdit}
               version={effectiveVersion}
               onCommitText={commitTextFile}
               onCommitMarkdown={setFieldMarkdown}

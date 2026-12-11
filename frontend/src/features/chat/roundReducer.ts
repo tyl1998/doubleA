@@ -565,13 +565,18 @@ export function steerView(
  * `[0, 4)` / `[4, …)` 两截，插话夹在中间；每一截都是独立的一条助手气泡（渲染组件不变，
  * 只是 key 加后缀）。
  *
- * 判据：`role === 'ASSISTANT'`、`textOffset` 落在 `(0, text.length)` 之内、且不是流式
- * （流式时正文还在长，切开会让气泡在一次 delta 里重挂 ⇒ 抖动；收口后再切）。同一偏移的多条
- * 插话按数组顺序依次插入（第二条落到切口的下一截里）。
+ * 判据：`role === 'ASSISTANT'`、`textOffset` 落在 `[0, text.length)` 之内。**流式期间也切**
+ * （2026-12-10 用户反馈：不切的话，"已投递"的插话一直贴在轮末，agent 对它的回复反而显示在
+ * 插话上面，直到 `done` 才归位）。切点由投递时刻的 `textOffset` 定死，`piece` 的 key 在两次
+ * 投递之间稳定 ⇒ 正文每来一个 delta 都只是同一段变长，不会重挂。
+ *
+ * 同一偏移的多条插话按数组顺序依次插入（第二条落到切口的下一截里）。
  *
  * ⚠️ 偏移落在正文**末尾**（或没有位置）⇒ 整条不切，插话排在它之后（与 2026-10-21 的行为一致）。
- * ⚠️ 内联条目（思考段 / 工具卡）的 `textOffset` 是**全文偏移**，而切开后每一截都按自己的
- * 起点重新渲染 Markdown ⇒ 后一截的条目偏移要减去切口（否则卡片会被推到该截末尾）。
+ * ⚠️ 偏移为 `0`（投递时正文还没开始）⇒ 插话排在**整段正文之前**：模型先读到它，之后的正文
+ * 都是对它的回应（早先 `> 0` 的过滤会把这种最常见的工具轮次永远甩到轮末）。
+ * ⚠️ 内联条目（思考段 / 工具卡）的 `textOffset` 是**全文偏移**：每一截只保留落在自己区间内的
+ * 条目，并把偏移减去切口起点 —— 否则同一张卡会在切口前后的两截里各画一次。
  */
 export function interjectionViews(
   assistant: ChatMessageView,
@@ -581,38 +586,72 @@ export function interjectionViews(
   const at = (item: SteerItem): ChatMessageView =>
     steerView(item, assistant.key, steerState === undefined ? undefined : steerState(item))
   const placeable =
-    assistant.role === 'ASSISTANT' && assistant.status !== 'streaming'
+    assistant.role === 'ASSISTANT'
       ? [...interjections]
           .filter(
             (item) =>
-              item.textOffset !== null && item.textOffset > 0 && item.textOffset < assistant.text.length,
+              item.textOffset !== null && item.textOffset >= 0 && item.textOffset < assistant.text.length,
           )
           .sort((a, b) => (a.textOffset ?? 0) - (b.textOffset ?? 0))
       : []
   const placed = new Set(placeable.map((item) => item.id))
   const tail = interjections.filter((item) => !placed.has(item.id))
-  const piece = (from: number, to: number, index: number | null): ChatMessageView => ({
-    ...assistant,
-    ...(index === null ? {} : { key: `${assistant.key}:part:${index}` }),
-    text: assistant.text.slice(from, to),
-    thinkingSegments: assistant.thinkingSegments.map((segment) => ({
-      ...segment,
-      ...(segment.textOffset === undefined ? {} : { textOffset: segment.textOffset - from }),
-    })),
-    tools: assistant.tools.map((tool) => ({
-      ...tool,
-      ...(tool.textOffset === undefined ? {} : { textOffset: tool.textOffset - from }),
-    })),
-  })
+  /** 末段的 key 下标（`null` = 没有切口，整条就是末段） */
+  const finalIndex = placeable.length === 0 ? null : placeable.length
+  const piece = (from: number, to: number, index: number | null): ChatMessageView => {
+    const last = finalIndex === null || index === finalIndex
+    // 落在本截区间内的内联条目。`offset` 缺省（旧数据）只归第一截，避免每截重复一张卡。
+    const within = (offset: number | undefined): boolean => {
+      if (offset === undefined) return from === 0
+      if (offset < from) return false
+      return last || offset < to
+    }
+    return {
+      ...assistant,
+      ...(index === null ? {} : { key: `${assistant.key}:part:${index}` }),
+      ...(last
+        ? {}
+        : {
+            // 非末段已经定型：不画流式状态，也不重复挂引用 / 产物 / 收尾信息
+            partial: true,
+            status: 'complete' as const,
+            statusText: undefined,
+            citations: null,
+            artifacts: [],
+            usage: undefined,
+            finishReason: undefined,
+            error: undefined,
+            persisted: null,
+          }),
+      text: assistant.text.slice(from, to),
+      thinkingSegments: assistant.thinkingSegments
+        .filter((segment) => within(segment.textOffset))
+        .map((segment) => ({
+          ...segment,
+          ...(segment.textOffset === undefined ? {} : { textOffset: segment.textOffset - from }),
+        })),
+      tools: assistant.tools
+        .filter((tool) => within(tool.textOffset))
+        .map((tool) => ({
+          ...tool,
+          ...(tool.textOffset === undefined ? {} : { textOffset: tool.textOffset - from }),
+        })),
+    }
+  }
   const out: ChatMessageView[] = []
   let from = 0
   placeable.forEach((item, index) => {
     const offset = item.textOffset ?? 0
-    out.push(piece(from, offset, index))
+    // 偏移与上一截起点相同 ⇒ 这一截是空的，不画（否则会出现一个只有头部/按钮的空助手气泡）
+    if (offset > from) out.push(piece(from, offset, index))
     out.push(at(item))
     from = offset
   })
-  out.push(piece(from, assistant.text.length, placeable.length === 0 ? null : placeable.length))
+  if (finalIndex === null) {
+    out.push(piece(0, assistant.text.length, null))
+  } else if (assistant.text.length > from) {
+    out.push(piece(from, assistant.text.length, finalIndex))
+  }
   for (const item of tail) out.push(at(item))
   return out
 }

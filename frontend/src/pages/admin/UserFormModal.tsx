@@ -147,9 +147,6 @@ export function UserFormModal({ user, open, currentUserId, onClose, onCreated }:
               }}
             />
           )}
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {editing ? t('userForm.usernameLocked') : t('userForm.usernameHelp')}
-          </p>
         </div>
 
         <div>
@@ -168,7 +165,6 @@ export function UserFormModal({ user, open, currentUserId, onClose, onCreated }:
               }}
             />
           )}
-          {editing && <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>{t('userForm.nicknameLocked')}</p>}
         </div>
 
         <div>
@@ -181,19 +177,12 @@ export function UserFormModal({ user, open, currentUserId, onClose, onCreated }:
             aria-label={t('userForm.roleAria')}
             onChange={setRole}
           />
-          <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-            {isSelf ? t('userForm.roleSelfBlocked') : t('userForm.roleHelp')}
-          </p>
+          {isSelf && (
+            <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
+              {t('userForm.roleSelfBlocked')}
+            </p>
+          )}
         </div>
-
-        {!editing && (
-          <Alert
-            type="info"
-            showIcon
-            message={t('userForm.passwordNoteTitle')}
-            description={t('userForm.passwordNoteDesc')}
-          />
-        )}
 
         {errorText !== null && (
           <Alert

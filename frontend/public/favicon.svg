@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- 几何熊猫双耳（带浅暖纸描边，兼容暗色与浅色浏览器标签栏） -->
+  <rect x="7" y="5" width="15" height="15" rx="5" fill="#17181c" stroke="#edeae3" stroke-width="2" />
+  <rect x="42" y="5" width="15" height="15" rx="5" fill="#17181c" stroke="#edeae3" stroke-width="2" />
+  <!-- 几何方圆头部 -->
+  <rect x="6" y="13" width="52" height="46" rx="12" fill="#17181c" stroke="#edeae3" stroke-width="2" />
+  <!-- 蓝图靛蓝领口铭牌条 -->
+  <rect x="21" y="49" width="22" height="4.5" rx="2.25" fill="#4f74e3" />
+  <!-- 灵动双眼 -->
+  <circle cx="22.5" cy="32.5" r="7.2" fill="#faf9f5" />
+  <circle cx="41.5" cy="32.5" r="7.2" fill="#faf9f5" />
+  <circle cx="23.7" cy="32.5" r="3.5" fill="#17181c" />
+  <circle cx="42.7" cy="32.5" r="3.5" fill="#17181c" />
+  <circle cx="22.3" cy="31" r="1.25" fill="#faf9f5" />
+  <circle cx="41.3" cy="31" r="1.25" fill="#faf9f5" />
+  <!-- 微笑嘴型 -->
+  <path d="M 27 42.5 Q 32 46.5 37 42.5" fill="none" stroke="#faf9f5" stroke-width="2.8" stroke-linecap="round" />
+</svg>

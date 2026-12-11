@@ -21,7 +21,7 @@
  * ⚠️ 规则形状：`host` / `host:port` / `*.host`（如 `github.com`、`registry.npmjs.org:443`、`*.example.com`）。
  */
 
-import { Alert, Button, Select, Space, Spin, Tag, Typography } from 'antd'
+import { Button, Select, Space, Spin, Tag, Typography } from 'antd'
 import {
   EGRESS_SCOPES,
   EGRESS_SCOPE_KEY,
@@ -93,61 +93,6 @@ export function EgressPolicyPage() {
           </p>
         </div>
       </div>
-
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('egress.noteTitle')}
-        description={
-          <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-            <li>
-              <strong>{t('egress.noteScopeStrong')}</strong>
-              {t('egress.noteScopeMid')}
-              <strong>{t('egress.noteScopeAll')}</strong>
-              {t('egress.noteScopeAllTail')}
-              <strong>{t('egress.noteScopeNone')}</strong>
-              {t('egress.noteScopeNoneTail')}
-              <strong>{t('egress.noteScopeRegistry')}</strong>
-              {t('egress.noteScopeRegistryTail')}
-              <strong>{t('egress.noteScopeAlways')}</strong>
-              {t('egress.noteScopeEnd')}
-            </li>
-            <li>
-              <strong>{t('egress.noteAllowStrong')}</strong>
-              {t('egress.noteAllowMid')}
-              <strong>{t('egress.noteAllowStrong2')}</strong>
-              {t('egress.noteAllowTail')}
-            </li>
-            <li>
-              <strong>{t('egress.noteDenyStrong')}</strong>
-              {t('egress.noteDenyMid')}
-              <strong>{t('egress.noteDenyStrong2')}</strong>
-              {t('egress.noteDenyTail')}
-            </li>
-            <li>
-              {t('egress.noteShapePrefix')}
-              <code>host</code>
-              {t('egress.noteShapeMid1')}
-              <code>host:port</code>
-              {t('egress.noteShapeMid2')}
-              <code>*.host</code>
-              {t('egress.noteShapeMid3')}
-              <code>github.com</code>
-              {t('egress.noteShapeMid4')}
-              <code>*.example.com</code>
-              {t('egress.noteShapeTail')}
-            </li>
-            <li>
-              {t('egress.noteSyncPrefix')}
-              <code>egress-up.sh --watch</code>
-              {t('egress.noteSyncMid')}
-              <strong>{t('egress.noteSyncStrong')}</strong>
-              {t('egress.noteSyncTail')}
-            </li>
-          </ul>
-        }
-      />
 
       {query.isLoading || form === null ? (
         <Spin />

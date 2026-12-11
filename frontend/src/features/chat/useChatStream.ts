@@ -60,7 +60,7 @@
  */
 
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type {
   AgentType,
   ConversationActive,
@@ -277,7 +277,7 @@ export function useChatStream(
   }, [])
 
   // 回调/参数走 ref：`send` 的依赖里不该出现调用方每次渲染都新建的函数（否则引用每次都变，
-  // 输入区的 `useCallback`/effect 跟着重跑）；`conversationId` 同理 —— 见下面的卸载注释
+  // 输入区的 `useCallback`/effect 跟着重跑）；`conversationId` 同理 —— 见下面"离开聊天视图"的注释
   const onConversationCreatedRef = useRef(options.onConversationCreated)
   onConversationCreatedRef.current = options.onConversationCreated
   const agentTypeRef = useRef(options.agentType)
@@ -744,24 +744,15 @@ export function useChatStream(
     return outcome
   }, [align])
 
-  // 卸载：中断所有在飞的流 + 清空所有轮次与黄条。
+  // 离开聊天视图（切到「会话产物 / MCP」等功能页）**不中断在飞流、也不清 store**。
   //
-  // ⚠️ **刻意不依赖 `conversationId`**（早先写成依赖它，会导致一个很难查的 bug）：
-  // "没有会话的新会话态"发第一条消息时，`send` 会先建会话、再把 id 写进 URL
-  // （`onConversationCreated`）⇒ `conversationId` 从 `undefined` 变成 id ⇒ 依赖变化 ⇒
-  // cleanup 立刻把**刚发起的那条流** abort 掉，症状是"第一条消息永远收不到回答、
-  // 但第二条起一切正常"。改成空依赖后，切换会话**不会**中断旧流：
-  //   · 不串台由 `rounds` 按键隔离保证（见 `stores/chatStream.ts`）；
-  //   · 用户在流式中切走再切回，反而能看到完整内容（比"切走即中断"更好）。
-  // 卸载时连黄条一起收掉：它是"这个页面这一刻"的状态，没人看了就该走
-  // （与"对齐后保留黄条"不矛盾：那是有页面在看的时候）。
-  useEffect(() => {
-    return () => {
-      for (const controller of abortRef.current.values()) controller.abort()
-      abortRef.current.clear()
-      useChatStreamStore.getState().resetAll()
-    }
-  }, [])
+  // 与"在聊天里切到另一个会话"同一条口径（P1-19 按会话存）：用户发起的轮次继续跑，旧 `onEvent`
+  // 闭包继续推进 `rounds`，侧栏的"生成中"蓝点自然保住；回来时 stop / steer 仍按会话工作。
+  // 早先这里 abort + `resetAll` ⇒ 一进功能页后端就收到 `close`（`sse.ts` 按 `client` 中断本轮）、
+  // store 里的轮次与 `serverRun` 一起被清，蓝点看起来"进了功能页就没了"（2026-12-10 用户反馈）。
+  //
+  // 真正的"没人听了"仍由浏览器断开连接时后端 `reply.raw` 的 `close` 处理（关标签页 / 刷新）——
+  // 那是"这个页面真的不在了"，不是"用户去看了眼产物/MCP"。
 
   const sending = sendingKeys.has(conversationId ?? NEW_CONVERSATION_KEY)
   const stopping = stoppingKeys.has(conversationId ?? NEW_CONVERSATION_KEY)

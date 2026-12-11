@@ -41,6 +41,7 @@ import { ICON_BY_CODE, NAV_FALLBACK_ICON } from '../../app/navIcons.js'
 import { HOME_PATH, conversationPath, newConversationPath } from '../../app/paths.js'
 import { ServiceLed } from '../../app/ServiceLed.js'
 import { UserMenu } from '../../app/UserMenu.js'
+import { RailBrandMascot } from '../../components/GeometricMascots.js'
 import { AGENT_TYPE_LABEL } from '../../pages/agents/agentModel.js'
 import { streamingIdsOf, useChatStreamStore } from '../../stores/chatStream.js'
 import { useLocaleStore } from '../../stores/locale.js'
@@ -246,9 +247,7 @@ export function ConvRail({ conversationId }: ConvRailProps) {
   return (
     <aside className="convrail" aria-label={t('rail.ariaLabel')}>
       <div className="convrail__head">
-        <span className="convrail__mark" aria-hidden="true">
-          A
-        </span>
+        <RailBrandMascot active={streamingIds.size > 0} />
         <span className="convrail__brand">doubuleA</span>
       </div>
 

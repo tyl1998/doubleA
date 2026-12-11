@@ -19,8 +19,9 @@
  * 头像菜单 —— 即在这个下拉框内**新增两项**。故 `ConvRail` 底部那两枚按钮已删，本菜单是唯一入口。
  */
 
+import { CheckOutlined } from '@ant-design/icons'
 import { Dropdown, type MenuProps } from 'antd'
-import type { AuthUser } from '@doubulea/shared'
+import type { AuthUser, MessageKey } from '@doubulea/shared'
 
 import { useLogout } from '../api/auth.js'
 import { useFeedback } from './feedback.js'
@@ -28,8 +29,14 @@ import { useNavigate } from 'react-router-dom'
 import { useT } from './i18n.js'
 import { localeToggleLabel } from './locale.js'
 import { useLocaleStore } from '../stores/locale.js'
-import { useUiStore } from '../stores/ui.js'
+import { UI_THEME_MODES, type UiThemeMode, useUiStore } from '../stores/ui.js'
 import { ADMIN_MODELS_PATH, ADMIN_USERS_PATH, PASSWORD_PATH, loginPath } from './paths.js'
+
+const THEME_LABEL_KEYS: Record<UiThemeMode, MessageKey> = {
+  light: 'rail.themeLight',
+  mint: 'rail.themeMint',
+  dark: 'rail.themeDark',
+}
 
 /** 头像上的字：中文名取首字，拉丁名取前两位（`design/*.html` 的 `avatar__face`） */
 export function initialsOf(user: AuthUser): string {
@@ -48,6 +55,7 @@ export function UserMenu({ user }: { user: AuthUser }) {
   const locale = useLocaleStore((state) => state.locale)
   const toggleLocale = useLocaleStore((state) => state.toggleLocale)
   const themeMode = useUiStore((state) => state.themeMode)
+  const setThemeMode = useUiStore((state) => state.setThemeMode)
   const toggleThemeMode = useUiStore((state) => state.toggleThemeMode)
 
   const menuItems: MenuProps['items'] = [
@@ -62,7 +70,17 @@ export function UserMenu({ user }: { user: AuthUser }) {
     {
       key: 'theme',
       label: t('user.theme'),
-      extra: themeMode === 'dark' ? t('rail.themeDark') : t('rail.themeLight'),
+      extra: t(THEME_LABEL_KEYS[themeMode]),
+      children: UI_THEME_MODES.map((mode) => ({
+        key: `theme:${mode}`,
+        label: (
+          <span className="theme-menu-item">
+            <span className={`theme-swatch theme-swatch--${mode}`} aria-hidden="true" />
+            <span>{t(THEME_LABEL_KEYS[mode])}</span>
+          </span>
+        ),
+        extra: themeMode === mode ? <CheckOutlined className="theme-menu-item__check" /> : undefined,
+      })),
     },
     ...(user.role === 'ADMIN'
       ? [
@@ -78,6 +96,10 @@ export function UserMenu({ user }: { user: AuthUser }) {
     if (key === 'password') navigate(PASSWORD_PATH)
     if (key === 'language') toggleLocale()
     if (key === 'theme') toggleThemeMode()
+    if (key.startsWith('theme:')) {
+      const next = key.slice('theme:'.length) as UiThemeMode
+      if ((UI_THEME_MODES as readonly string[]).includes(next)) setThemeMode(next)
+    }
     if (key === 'admin-users') navigate(ADMIN_USERS_PATH)
     if (key === 'admin-models') navigate(ADMIN_MODELS_PATH)
     if (key === 'logout') {

@@ -98,7 +98,7 @@ export type SandboxAcquireResult =
   | { ok: false; code: SandboxAcquireFailure; message: string }
 
 export interface AcquireSandboxOptions {
-  /** 取消信号（SSE 层的停止信号 / 客户端断开都会触发它） */
+  /** 取消信号（SSE 层的用户停止 / 锁丢失等；刷新/关页不触发，见 `SseChannel.detachClient`） */
   signal?: AbortSignal
   /** 位次变化时回调。前端那张 `queued` 卡靠它更新（`shared` 里"1 = 下一个"） */
   onQueued?: (position: number) => void

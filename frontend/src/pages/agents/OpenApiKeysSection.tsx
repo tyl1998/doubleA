@@ -30,6 +30,7 @@
  * `keyboard=false` + 复制按钮）：误点遮罩就把唯一一份明文弄丢，代价与"少点一次"完全不成比例。
  */
 
+import { PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Checkbox, DatePicker, Form, Input, InputNumber, Modal, Select, Switch, Table, Tag } from 'antd'
 import {
   OPEN_API_KEY_NAME_MAX,
@@ -61,6 +62,7 @@ import { useCreateOpenApiKey, useOpenApiKeys, useRevokeOpenApiKey, useUpdateOpen
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { agentEditPath } from '../../app/paths.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { formatUpdatedAt } from './agentModel.js'
 
 /** 状态 → 徽标 key（与 `shared#OPEN_API_KEY_STATUSES` 一一对应）；P1-23：存 key 不存文案 */
@@ -148,13 +150,6 @@ export function OpenApiKeysSection({ initialAgentId }: OpenApiKeysSectionProps) 
 
   return (
     <div className="stack">
-      <Alert
-        type="info"
-        showIcon
-        message={t('openApi.infoTitle')}
-        description={t('openApi.infoDesc')}
-      />
-
       <div className="row row--wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <div className="row row--wrap" style={{ gap: 'var(--sp-3)', alignItems: 'center' }}>
           <span className="block-label" style={{ margin: 0 }}>
@@ -171,7 +166,7 @@ export function OpenApiKeysSection({ initialAgentId }: OpenApiKeysSectionProps) 
             {listQuery.isPending ? t('openApi.loading') : t('openApi.count', { total: items.length, active: activeCount })}
           </span>
         </div>
-        <Button type="primary" onClick={() => setCreateOpen(true)}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
           {t('openApi.create')}
         </Button>
       </div>
@@ -194,126 +189,128 @@ export function OpenApiKeysSection({ initialAgentId }: OpenApiKeysSectionProps) 
           }
         />
       ) : (
-        <Table<OpenApiKeyItem>
-          rowKey="id"
-          size="small"
-          loading={listQuery.isPending}
-          dataSource={items}
-          pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-          locale={{ emptyText: t('openApi.emptyTable') }}
-          columns={[
-            {
-              title: t('openApi.colName'),
-              dataIndex: 'name',
-              render: (name: string, row) => (
-                <span className="stack stack--tight" style={{ gap: 'var(--sp-1)' }}>
-                  <span>{name}</span>
-                  <span className="ratio num">
-                    {row.keyPrefix}…{row.keySuffix}
-                  </span>
-                </span>
-              ),
-            },
-            {
-              title: t('openApi.colAgent'),
-              dataIndex: 'agentName',
-              render: (agentName: string, row) => (
-                <span className="stack stack--tight" style={{ gap: 'var(--sp-1)' }}>
-                  {row.agentType === 'CHATBOT' ? (
-                    <Link to={agentEditPath(row.agentId)}>{agentName}</Link>
-                  ) : (
-                    <span>{agentName}</span>
-                  )}
-                  {row.agentType !== 'CHATBOT' && (
-                    <Tag className="tag--warn" title={t('openApi.nonChatTitle')}>
-                      {t('openApi.nonChatTag')}
-                    </Tag>
-                  )}
-                </span>
-              ),
-            },
-            {
-              title: t('openApi.colScope'),
-              dataIndex: 'scopes',
-              render: (scopes: OpenApiScope[]) =>
-                scopes.length === 0 ? (
-                  <Tag className="tag--danger">{t('openApi.noScope')}</Tag>
-                ) : (
-                  <span className="row row--wrap" style={{ gap: 'var(--sp-2)' }}>
-                    {scopes.map((scope) => (
-                      <Tag key={scope}>{translate(locale, OPEN_API_SCOPE_KEY[scope])}</Tag>
-                    ))}
+        <div className="card">
+          <Table<OpenApiKeyItem>
+            rowKey="id"
+            size="middle"
+            loading={listQuery.isPending}
+            dataSource={items}
+            pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
+            scroll={{ x: 1290 }}
+            locale={{ emptyText: t('openApi.emptyTable') }}
+            columns={[
+              {
+                title: t('openApi.colName'),
+                dataIndex: 'name',
+                render: (name: string, row) => (
+                  <span className="stack stack--tight" style={{ gap: 'var(--sp-1)' }}>
+                    <span className="agent-cell__name">{name}</span>
+                    <span className="ratio num">
+                      {row.keyPrefix}…{row.keySuffix}
+                    </span>
                   </span>
                 ),
-            },
-            {
-              title: t('openApi.colStatus'),
-              dataIndex: 'status',
-              width: 100,
-              render: (status: OpenApiKeyStatus) => (
-                <Tag className={STATUS_CLASS[status]}>{t(STATUS_LABEL_KEY[status])}</Tag>
-              ),
-            },
-            {
-              title: t('openApi.colExpires'),
-              dataIndex: 'expiresAt',
-              width: 130,
-              render: (expiresAt: string | null) =>
-                expiresAt === null ? <span className="ratio">{t('openApi.noExpire')}</span> : formatUpdatedAt(expiresAt),
-            },
-            {
-              title: t('openApi.colLastUsed'),
-              dataIndex: 'lastUsedAt',
-              width: 130,
-              render: (lastUsedAt: string | null) =>
-                lastUsedAt === null ? <span className="ratio">{t('openApi.never')}</span> : formatUpdatedAt(lastUsedAt),
-            },
-            {
-              title: t('openApi.colLimit'),
-              dataIndex: 'id',
-              width: 190,
-              render: (_id: string, row) => (
-                <span className="ratio">
-                  {t('openApi.limitConcurrency', { value: row.maxConcurrency ?? t('openApi.limitDefault') })}
-                  {' · '}
-                  {row.rateLimitPerMin ?? t('openApi.limitDefault')}
-                  {t('openApi.limitRpm')}
-                  {' · '}
-                  {row.dailyTokenLimit === null || row.dailyTokenLimit === 0
-                    ? t('openApi.limitDailyUnlimited')
-                    : t('openApi.limitDaily', { value: row.dailyTokenLimit })}
-                  {row.allowAutoApprove ? t('openApi.allowAutoApprove') : t('openApi.forbidAutoApprove')}
-                </span>
-              ),
-            },
-            {
-              title: t('openApi.colActions'),
-              dataIndex: 'id',
-              width: 150,
-              render: (_id: string, row) => (
-                <span className="row" style={{ gap: 'var(--sp-2)' }}>
-                  <Button size="small" disabled={row.status === 'REVOKED'} onClick={() => setEditing(row)}>
-                    {t('common.edit')}
-                  </Button>
-                  <Button size="small" danger disabled={row.status === 'REVOKED'} onClick={() => setRevoking(row)}>
-                    {t('openApi.revoke')}
-                  </Button>
-                </span>
-              ),
-            },
-          ]}
-        />
+              },
+              {
+                title: t('openApi.colAgent'),
+                dataIndex: 'agentName',
+                width: 150,
+                render: (agentName: string, row) => (
+                  <span className="stack stack--tight" style={{ gap: 'var(--sp-1)' }}>
+                    {row.agentType === 'CHATBOT' ? (
+                      <Link to={agentEditPath(row.agentId)}>{agentName}</Link>
+                    ) : (
+                      <span>{agentName}</span>
+                    )}
+                    {row.agentType !== 'CHATBOT' && (
+                      <Tag className="tag--warn" title={t('openApi.nonChatTitle')}>
+                        {t('openApi.nonChatTag')}
+                      </Tag>
+                    )}
+                  </span>
+                ),
+              },
+              {
+                title: t('openApi.colScope'),
+                dataIndex: 'scopes',
+                width: 260,
+                render: (scopes: OpenApiScope[]) =>
+                  scopes.length === 0 ? (
+                    <Tag className="tag--danger">{t('openApi.noScope')}</Tag>
+                  ) : (
+                    <span className="row row--wrap" style={{ gap: 6 }}>
+                      {scopes.map((scope) => (
+                        <Tag key={scope}>{translate(locale, OPEN_API_SCOPE_KEY[scope])}</Tag>
+                      ))}
+                    </span>
+                  ),
+              },
+              {
+                title: t('openApi.colStatus'),
+                dataIndex: 'status',
+                width: 95,
+                render: (status: OpenApiKeyStatus) => (
+                  <Tag className={STATUS_CLASS[status]}>{t(STATUS_LABEL_KEY[status])}</Tag>
+                ),
+              },
+              {
+                title: t('openApi.colExpires'),
+                dataIndex: 'expiresAt',
+                width: 130,
+                render: (expiresAt: string | null) =>
+                  expiresAt === null ? <span className="ratio">{t('openApi.noExpire')}</span> : formatUpdatedAt(expiresAt),
+              },
+              {
+                title: t('openApi.colLastUsed'),
+                dataIndex: 'lastUsedAt',
+                width: 130,
+                render: (lastUsedAt: string | null) =>
+                  lastUsedAt === null ? <span className="ratio">{t('openApi.never')}</span> : formatUpdatedAt(lastUsedAt),
+              },
+              {
+                title: t('openApi.colLimit'),
+                dataIndex: 'id',
+                width: 200,
+                render: (_id: string, row) => (
+                  <span className="ratio">
+                    {t('openApi.limitConcurrency', { value: row.maxConcurrency ?? t('openApi.limitDefault') })}
+                    {' · '}
+                    {row.rateLimitPerMin ?? t('openApi.limitDefault')}
+                    {t('openApi.limitRpm')}
+                    {' · '}
+                    {row.dailyTokenLimit === null || row.dailyTokenLimit === 0
+                      ? t('openApi.limitDailyUnlimited')
+                      : t('openApi.limitDaily', { value: row.dailyTokenLimit })}
+                    {row.allowAutoApprove ? t('openApi.allowAutoApprove') : t('openApi.forbidAutoApprove')}
+                  </span>
+                ),
+              },
+              {
+                title: t('openApi.colActions'),
+                dataIndex: 'id',
+                width: measureActionColumnWidth(
+                  t('openApi.colActions'),
+                  items,
+                  () => [t('common.edit'), t('openApi.revoke')],
+                  { kind: 'button' },
+                ),
+                align: 'center',
+                fixed: 'right',
+                render: (_id: string, row) => (
+                  <span className="row table-actions">
+                    <Button size="small" disabled={row.status === 'REVOKED'} onClick={() => setEditing(row)}>
+                      {t('common.edit')}
+                    </Button>
+                    <Button size="small" danger disabled={row.status === 'REVOKED'} onClick={() => setRevoking(row)}>
+                      {t('openApi.revoke')}
+                    </Button>
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </div>
       )}
-
-      <span className="ratio">
-        {t('openApi.footerPrefix')}
-        <strong>{t('openApi.footerStrong1')}</strong>
-        {t('openApi.footerMid')}
-        <strong>{t('openApi.footerStrong2')}</strong>
-        {t('openApi.footerTail')}
-        <strong>{t('openApi.footerStrong3')}</strong>
-        {t('openApi.footerEnd')}
-      </span>
 
       <CreateKeyModal
         open={createOpen}
@@ -445,7 +442,6 @@ function CreateKeyModal({
             name="agentId"
             label={t('openApi.agentFilter')}
             rules={[{ required: true, message: t('openApi.agentRequired') }]}
-            extra={t('openApi.agentExtra')}
           >
             <Select
               showSearch
@@ -461,12 +457,11 @@ function CreateKeyModal({
             name="name"
             label={t('openApi.colName')}
             rules={[{ required: true, message: t('openApi.nameRequired') }]}
-            extra={t('openApi.nameExtra', { max: OPEN_API_KEY_NAME_MAX })}
           >
-            <Input placeholder={t('openApi.namePlaceholder')} />
+            <Input maxLength={OPEN_API_KEY_NAME_MAX} placeholder={t('openApi.namePlaceholder')} />
           </Form.Item>
 
-          <Form.Item label={t('openApi.scope')} extra={t('openApi.scopeExtra')}>
+          <Form.Item label={t('openApi.scope')}>
             <Select
               value={scopePreset}
               options={[
@@ -495,7 +490,6 @@ function CreateKeyModal({
           <Form.Item
             name="expiresAt"
             label={t('openApi.expires')}
-            extra={t('openApi.expiresExtra')}
           >
             <DatePicker showTime style={{ width: '100%' }} placeholder={t('openApi.noExpirePlaceholder')} />
           </Form.Item>
@@ -504,7 +498,6 @@ function CreateKeyModal({
             <Form.Item
               name="maxConcurrency"
               label={t('openApi.maxConcurrency')}
-              extra={t('openApi.maxConcurrencyExtra')}
               rules={[{ type: 'number', min: 1, max: OPEN_API_MAX_CONCURRENCY_LIMIT, message: `1–${OPEN_API_MAX_CONCURRENCY_LIMIT}` }]}
             >
               <InputNumber min={1} max={OPEN_API_MAX_CONCURRENCY_LIMIT} placeholder={t('openApi.defaultPlaceholder')} style={{ width: 140 }} />
@@ -512,7 +505,6 @@ function CreateKeyModal({
             <Form.Item
               name="rateLimitPerMin"
               label={t('openApi.rateLimit')}
-              extra={t('openApi.rateLimitExtra')}
               rules={[
                 {
                   type: 'number',
@@ -529,7 +521,7 @@ function CreateKeyModal({
                 style={{ width: 160 }}
               />
             </Form.Item>
-            <Form.Item name="dailyTokenLimit" label={t('openApi.dailyToken')} extra={t('openApi.dailyTokenExtra')}>
+            <Form.Item name="dailyTokenLimit" label={t('openApi.dailyToken')}>
               <InputNumber min={0} placeholder={t('openApi.unlimitedPlaceholder')} style={{ width: 140 }} />
             </Form.Item>
           </div>
@@ -538,17 +530,9 @@ function CreateKeyModal({
             name="allowAutoApprove"
             label={t('openApi.allowAutoApproveLabel')}
             valuePropName="checked"
-            extra={t('openApi.allowAutoApproveExtra')}
           >
             <Switch checkedChildren={t('openApi.switchAllow')} unCheckedChildren={t('openApi.switchForbid')} />
           </Form.Item>
-
-          <Alert
-            type="warning"
-            showIcon
-            message={t('openApi.autoApproveWarnTitle')}
-            description={t('openApi.autoApproveWarnDesc')}
-          />
         </div>
       </Form>
     </Modal>
@@ -729,7 +713,7 @@ function EditKeyModal({
             />
           )}
 
-          <Form.Item label={t('openApi.agentFilter')} extra={t('openApi.agentLockedExtra')}>
+          <Form.Item label={t('openApi.agentFilter')}>
             <Input value={keyItem.agentName} disabled />
           </Form.Item>
 
@@ -737,12 +721,11 @@ function EditKeyModal({
             name="name"
             label={t('openApi.colName')}
             rules={[{ required: true, message: t('openApi.nameRequired') }]}
-            extra={t('openApi.nameExtra', { max: OPEN_API_KEY_NAME_MAX })}
           >
-            <Input placeholder={t('openApi.namePlaceholder')} />
+            <Input maxLength={OPEN_API_KEY_NAME_MAX} placeholder={t('openApi.namePlaceholder')} />
           </Form.Item>
 
-          <Form.Item label={t('openApi.scope')} extra={t('openApi.editScopeExtra')}>
+          <Form.Item label={t('openApi.scope')}>
             <Select
               value={scopePreset}
               options={[
@@ -794,7 +777,6 @@ function EditKeyModal({
           <Form.Item
             name="expiresAt"
             label={t('openApi.expires')}
-            extra={t('openApi.editExpiresExtra')}
           >
             <DatePicker showTime style={{ width: '100%' }} placeholder={t('openApi.noExpirePlaceholder')} />
           </Form.Item>
@@ -803,7 +785,6 @@ function EditKeyModal({
             <Form.Item
               name="maxConcurrency"
               label={t('openApi.maxConcurrency')}
-              extra={t('openApi.maxConcurrencyExtra')}
               rules={[{ type: 'number', min: 1, max: OPEN_API_MAX_CONCURRENCY_LIMIT, message: `1–${OPEN_API_MAX_CONCURRENCY_LIMIT}` }]}
             >
               <InputNumber min={1} max={OPEN_API_MAX_CONCURRENCY_LIMIT} placeholder={t('openApi.defaultPlaceholder')} style={{ width: 140 }} />
@@ -811,7 +792,6 @@ function EditKeyModal({
             <Form.Item
               name="rateLimitPerMin"
               label={t('openApi.rateLimit')}
-              extra={t('openApi.rateLimitExtra')}
               rules={[
                 {
                   type: 'number',
@@ -828,7 +808,7 @@ function EditKeyModal({
                 style={{ width: 160 }}
               />
             </Form.Item>
-            <Form.Item name="dailyTokenLimit" label={t('openApi.dailyToken')} extra={t('openApi.dailyTokenExtra')}>
+            <Form.Item name="dailyTokenLimit" label={t('openApi.dailyToken')}>
               <InputNumber min={0} placeholder={t('openApi.unlimitedPlaceholder')} style={{ width: 140 }} />
             </Form.Item>
           </div>
@@ -837,7 +817,6 @@ function EditKeyModal({
             name="allowAutoApprove"
             label={t('openApi.allowAutoApproveLabel')}
             valuePropName="checked"
-            extra={t('openApi.allowAutoApproveExtra')}
           >
             <Switch checkedChildren={t('openApi.switchAllow')} unCheckedChildren={t('openApi.switchForbid')} />
           </Form.Item>
@@ -993,17 +972,6 @@ function RevokeKeyModal({
           <strong>{t('openApi.revokeBodyStrong2')}</strong>
           {t('openApi.revokeBodyEnd')}
         </p>
-        <p className="ratio">
-          {t('openApi.revokeKeepPrefix')}
-          <strong>{t('openApi.revokeKeepStrong')}</strong>
-          {t('openApi.revokeKeepTail')}
-        </p>
-        <Alert
-          type="info"
-          showIcon
-          message={t('openApi.revokeOtherTitle')}
-          description={t('openApi.revokeOtherDesc')}
-        />
       </div>
     </Modal>
   )

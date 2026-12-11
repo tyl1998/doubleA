@@ -47,6 +47,7 @@
  * 两条链路的主语不同（`06` §4.2 那张表），是本页最容易讲错的一件事。
  */
 
+import { PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Popconfirm, Table, Tag, Tooltip, type TableColumnsType } from 'antd'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -57,6 +58,7 @@ import { McpServerFormModal } from './McpServerFormModal.js'
 import { McpServerToolsModal } from './McpServerToolsModal.js'
 import { TransferOwnershipModal } from '../../components/TransferOwnershipModal.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { VisibilityBadge } from '../../components/VisibilityBadge.js'
 import { CREDENTIALS_PATH, credentialsPath } from '../../app/paths.js'
 import { useFeedback } from '../../app/feedback.js'
@@ -186,16 +188,15 @@ export function McpServersPage() {
     {
       title: t('mcpServers.colActions'),
       key: 'actions',
-      width: 280,
-      align: 'right',
+      width: measureActionColumnWidth(t('mcpServers.colActions'), items, (server) =>
+        server.canEdit
+          ? [t('mcpServers.test'), t('mcpServers.edit'), t('common.delete')]
+          : [t('mcpServers.noEditPerm')],
+      ),
+      align: 'center',
+      fixed: 'right',
       render: (_, server) => (
-        // ⚠️ §七「表格规范」：操作列固定右侧、**文字链按钮**（`type="link"`，
-        //    不自己发明外观类 —— P0-1-35 的教训）、危险操作红色、**删除放最后**。
-        //    `/mcp` 一行只有三个操作（测试 / 编辑 / 删除），所以**不**用"更多"菜单
-        //    （那条规则的门槛是 >3）。
-        // ⚠️ **2026-10-16 修订（用户定案）：「测试」也只给所属人或 ADMIN**（服务端已 403）——
-        //    测试用**所属人的凭据**，让任何人点等于"拿别人的凭据去探活"。故它与编辑/删除同门禁。
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+        <div className="row table-actions">
           {server.canEdit ? (
             <>
               <Button
@@ -280,22 +281,11 @@ export function McpServersPage() {
               )}
             </Button>
           </Link>
-          <Button type="primary" onClick={openCreate}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             {t('mcpServers.register')}
           </Button>
         </div>
       </div>
-
-      {/* 权限口径在 P0-2-12 收窄过、2026-10-16 又收窄了「测试」—— 界面必须如实转述**当前**那一条
-          （原文是"任何登录用户都可以注册、修改、删除"）。现在：**建/看/调用**全员可用，
-          **测试 / 改 / 删**只有「所属人」或管理员（测试用**所属人**的凭据，见文件头 ④）。 */}
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('mcpServers.collabTitle')}
-        description={t('mcpServers.collabDesc')}
-      />
 
       {credentials.isError ? (
         <Alert
@@ -339,6 +329,7 @@ export function McpServersPage() {
             dataSource={items}
             // 加载态由 `TableSkeleton` 承担（`03` §七 的"加载骨架屏"），这里不再叠 AntD 的遮罩
             loading={false}
+            scroll={{ x: 1340 }}
             pagination={{
               pageSize: 20,
               showSizeChanger: false,

@@ -24,6 +24,7 @@
  * 代价写清楚：超过 100 个智能体时第 100 条之后看不到，页脚会如实提示（不是静默截断）。
  */
 
+import { MessageOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { Button, Input, Table, Tag, Tooltip, type TableColumnsType } from 'antd'
 import { AGENT_TYPES, type AgentItem, type AgentType } from '@doubulea/shared'
 import { useState } from 'react'
@@ -34,6 +35,7 @@ import { useCurrentUser } from '../../api/auth.js'
 import { AGENT_TYPE_LABEL, formatUpdatedAt, mcpRefsOf } from './agentModel.js'
 import { DeleteAgentModal } from './DeleteAgentModal.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { TransferOwnershipModal } from '../../components/TransferOwnershipModal.js'
 import { VisibilityBadge } from '../../components/VisibilityBadge.js'
 import { useFeedback } from '../../app/feedback.js'
@@ -81,16 +83,24 @@ export function AgentsListPage() {
       title: t('agents.colName'),
       dataIndex: 'name',
       render: (_, agent) => (
-        <div className="agent-cell">
-          <span className="agent-cell__name">{agent.name}</span>
-          <span className="agent-cell__sub">{agent.description ?? t('agents.noDescription')}</span>
+        <div className="entity-cell">
+          <span
+            className={`entity-badge${agent.type === 'CHATBOT' ? ' entity-badge--neutral' : ''}`}
+            aria-hidden="true"
+          >
+            {agent.type === 'CHATBOT' ? <MessageOutlined /> : <ThunderboltOutlined />}
+          </span>
+          <div className="agent-cell">
+            <span className="agent-cell__name">{agent.name}</span>
+            <span className="agent-cell__sub">{agent.description ?? t('agents.noDescription')}</span>
+          </div>
         </div>
       ),
     },
     {
       title: t('agents.colType'),
       dataIndex: 'type',
-      width: 120,
+      width: 100,
       render: (_, agent) => (
         <Tag className={agent.type === 'CHATBOT' ? 'tag--accent' : undefined}>{AGENT_TYPE_LABEL[agent.type]}</Tag>
       ),
@@ -98,7 +108,7 @@ export function AgentsListPage() {
     {
       title: t('agents.colModel'),
       dataIndex: 'modelName',
-      width: 200,
+      width: 185,
       render: (_, agent) =>
         agent.modelId === null ? (
           // 未绑定模型（多因所属模型商/模型被删除而自动解绑）：如实标注、指向"去编辑页重新绑定"
@@ -128,14 +138,14 @@ export function AgentsListPage() {
     {
       title: t('agents.colComponents'),
       dataIndex: 'components',
-      width: 180,
+      width: 205,
       render: (_, agent) => {
         const knowledge = agent.components.filter((c) => c.componentType === 'KNOWLEDGE').length
         const mcp = mcpRefsOf(agent.components).length
         const skill = agent.components.filter((c) => c.componentType === 'SKILL').length
         if (knowledge === 0 && mcp === 0 && skill === 0) return <Tag>{t('agents.noBinding')}</Tag>
         return (
-          <span className="row" style={{ gap: 'var(--sp-2)' }}>
+          <span className="row row--wrap" style={{ gap: 6 }}>
             {knowledge > 0 && <Tag>{t('agents.knowledgeCount', { count: knowledge })}</Tag>}
             {mcp > 0 && <Tag className="tag--warn">{t('agents.mcpCount', { count: mcp })}</Tag>}
             {skill > 0 && <Tag>{t('agents.skillCount', { count: skill })}</Tag>}
@@ -148,7 +158,7 @@ export function AgentsListPage() {
       //（判据都是服务端下发的字段，前端不自己算）。
       title: t('agents.colOwner'),
       dataIndex: 'creatorName',
-      width: 140,
+      width: 120,
       render: (_, agent) =>
         // P1-18（2026-10-16 修订）：把这一列做成转移入口 —— 只有创建者/管理员（`canEdit`）能点，
         // 点了弹转移弹窗；其余人只显示名字。
@@ -168,7 +178,7 @@ export function AgentsListPage() {
       // P1-18：可见性徽标 + （指定用户时）受众规模；判据都来自服务端下发字段，前端不自己算。
       title: t('agents.colVisibility'),
       dataIndex: 'visibility',
-      width: 170,
+      width: 145,
       render: (_, agent) => (
         <span className="row row--wrap" style={{ gap: 'var(--sp-2)' }}>
           <VisibilityBadge visibility={agent.visibility} />
@@ -183,18 +193,24 @@ export function AgentsListPage() {
     {
       title: t('agents.colUpdated'),
       dataIndex: 'updatedAt',
-      width: 130,
+      width: 115,
       render: (_, agent) => <span className="num">{formatUpdatedAt(agent.updatedAt)}</span>,
     },
     {
       title: t('agents.colActions'),
       key: 'actions',
-      // 复制对所有行都提供（不需要编辑权限，见服务层 `copyAgent` 口径 ①）⇒ 比原来宽一点
-      width: 320,
-      align: 'right',
+      width: measureActionColumnWidth(t('agents.colActions'), filtered, (agent) =>
+        agent.canEdit
+          ? [t('agents.chat'), t('agents.copy'), t('common.edit'), t('common.delete')]
+          : [t('agents.chat'), t('agents.copy'), t('agents.noEditPerm')],
+      ),
+      align: 'center',
+      fixed: 'right',
       render: (_, agent) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
-          <Link to={chatPath(agent.id)}>{t('agents.chat')}</Link>
+        <div className="row table-actions">
+          <Link className="row-act--primary" to={chatPath(agent.id)}>
+            {t('agents.chat')}
+          </Link>
           <Button
             type="link"
             size="small"
@@ -239,7 +255,7 @@ export function AgentsListPage() {
           </p>
         </div>
         <div className="page__head-actions">
-          <Button type="primary" onClick={() => navigate(AGENTS_NEW_PATH)}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate(AGENTS_NEW_PATH)}>
             {t('agents.create')}
           </Button>
         </div>
@@ -299,17 +315,11 @@ export function AgentsListPage() {
             {t('agents.filterMine')}
           </button>
         </div>
-        <span className="ratio u-right">
-          {t('agents.source')}
-          {total > items.length && (
-            <>
-              {' '}
-              {t('agents.sourceMorePrefix', { total, shown: items.length })}
-              <code>limit</code>
-              {t('agents.sourceMoreSuffix')}
-            </>
-          )}
-        </span>
+        {total > items.length && (
+          <span className="ratio u-right">
+            {t('agents.sourceMorePrefix', { total, shown: items.length })}
+          </span>
+        )}
       </div>
 
       {isPending ? (
@@ -356,6 +366,7 @@ export function AgentsListPage() {
             dataSource={filtered}
             // 加载态已由 TableSkeleton 承担 ⇒ 这里不再叠一层 AntD 的遮罩转圈
             loading={false}
+            scroll={{ x: 1350 }}
             pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('agents.pageTotal', { count }) }}
           />
         </div>

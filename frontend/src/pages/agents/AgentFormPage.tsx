@@ -57,9 +57,6 @@
 
 import { Alert, Button, Checkbox, Form, Input, Radio, Select, Tag } from 'antd'
 import {
-  AGENT_DESCRIPTION_MAX_CHARS,
-  AGENT_OPENING_REMARKS_MAX_CHARS,
-  AGENT_SYSTEM_PROMPT_MAX_CHARS,
   AGENT_TYPES,
   ASSET_VISIBILITIES,
   ASSET_VISIBILITY_KEY,
@@ -595,13 +592,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
       <div className="page__head">
         <div>
           <h1>{initialItem === undefined ? t('agentForm.createTitle') : t('agentForm.editTitle')}</h1>
-          <p className="page__lead">
-            {t('agentForm.leadPrefix')}
-            <code>PATCH /api/agents/:id</code>
-            {t('agentForm.leadMid')}
-            <code>PUT /api/agents/:id/components</code>
-            {t('agentForm.leadSuffix')}
-          </p>
         </div>
         <div className="page__head-actions">
           <Tag className="tag--accent">{AGENT_TYPE_LABEL[values.type]}</Tag>
@@ -676,14 +666,17 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                 <Form.Item
                   name="description"
                   label={t('agentForm.description')}
-                  extra={t('agentForm.descriptionExtra', { max: AGENT_DESCRIPTION_MAX_CHARS })}
                 >
                   <Input placeholder={t('agentForm.descriptionPlaceholder')} />
                 </Form.Item>
                 <Form.Item
                   name="visibility"
                   label={t('agentForm.visibility')}
-                  extra={t('agentForm.visibilityExtra')}
+                  tooltip={
+                    values.visibility === 'PUBLIC' || values.visibility === 'SHARED'
+                      ? t('agentForm.sharedNote')
+                      : undefined
+                  }
                 >
                   <Radio.Group>
                     {ASSET_VISIBILITIES.map((value) => (
@@ -698,15 +691,9 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                     name="audience"
                     label={t('agentForm.audience')}
                     required
-                    extra={t('agentForm.audienceExtra')}
                   >
                     <AudienceField knownUsers={item?.audience.users} />
                   </Form.Item>
-                )}
-                {(values.visibility === 'PUBLIC' || values.visibility === 'SHARED') && (
-                  <p className="ratio" style={{ marginTop: 'var(--sp-2)' }}>
-                    {t('agentForm.sharedNote')}
-                  </p>
                 )}
                 {typeLocked ? (
                   <div>
@@ -744,7 +731,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                   name="modelIds"
                   label={t('agentForm.modelPool')}
                   rules={[{ required: true, message: t('agentForm.modelPoolRequired'), type: 'array', min: 1 }]}
-                  extra={t('agentForm.modelPoolExtra')}
                 >
                   <Select
                     mode="multiple"
@@ -768,7 +754,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                   name="modelId"
                   label={t('agentForm.defaultModel')}
                   rules={[{ required: true, message: t('agentForm.defaultModelRequired') }]}
-                  extra={t('agentForm.defaultModelExtra')}
                 >
                   <Select
                     showSearch
@@ -805,7 +790,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                 <Form.Item
                   name="systemPrompt"
                   label={t('agentForm.systemPrompt')}
-                  extra={t('agentForm.systemPromptExtra', { max: AGENT_SYSTEM_PROMPT_MAX_CHARS })}
                 >
                   <Input.TextArea
                     rows={7}
@@ -815,7 +799,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                 <Form.Item
                   name="openingRemarks"
                   label={t('agentForm.openingRemarks')}
-                  extra={t('agentForm.openingRemarksExtra', { max: AGENT_OPENING_REMARKS_MAX_CHARS })}
                 >
                   <Input.TextArea rows={3} placeholder={t('agentForm.openingRemarksPlaceholder')} />
                 </Form.Item>
@@ -839,11 +822,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                           <Button size="small" disabled={fields.length >= GUIDE_QUESTIONS_MAX} onClick={() => add('')}>
                             {t('agentForm.addGuideQuestion')}
                           </Button>
-                          <span className="ratio">
-                            {t('agentForm.guideQuestionsNotePrefix', { max: GUIDE_QUESTIONS_MAX, chars: GUIDE_QUESTION_MAX_CHARS })}
-                            <strong>{t('agentForm.guideQuestionsNoteStrong')}</strong>
-                            {t('agentForm.guideQuestionsNoteTail')}
-                          </span>
                         </div>
                       </div>
                     )}
@@ -901,9 +879,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                         onToggle={(kb, checked) => toggleKb(kb.id, checked)}
                         name={t('agentForm.knowledge')}
                       />
-                      <span className="ratio">
-                        {t('agentForm.kbListNote', { count: kbItems.length })}
-                      </span>
                     </div>
                   )}
 
@@ -1002,7 +977,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                         onToggle={(skill, checked) => toggleSkill(skill.id, checked)}
                         name={t('agentForm.skill')}
                       />
-                      <span className="ratio">{t('agentForm.skillListNote', { count: skillItems.length })}</span>
                     </div>
                   )}
 
@@ -1093,9 +1067,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                         onToggle={(server, checked) => toggleMcp(server.id, checked)}
                         name={t('agentForm.mcpTools')}
                       />
-                      <span className="ratio">
-                        {t('agentForm.mcpListNotePrefix', { count: mcpItems.length })}
-                      </span>
                     </div>
                   )}
 
@@ -1105,9 +1076,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                   {selectedMcpIds.length > 0 && mcpItems.length > 0 && (
                     <div className="stack stack--tight" style={{ marginTop: 'var(--sp-3)' }}>
                       <p className="block-label">{t('agentForm.pinnedTools')}</p>
-                      <span className="ratio">
-                        {t('agentForm.pinnedToolsNote')}
-                      </span>
                       {selectedMcpIds.map((serverId) => (
                         <McpPinnedToolsRow
                           key={serverId}
@@ -1150,13 +1118,6 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                     />
                   ) : null}
                 </div>
-
-                <Alert
-                  type="info"
-                  showIcon
-                  message={t('agentForm.componentsReplaceTitle')}
-                  description={t('agentForm.componentsReplaceDesc')}
-                />
               </div>
             </FormSection>
 
@@ -1249,25 +1210,13 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
  * ⚠️ 不给"在这里新建"的按钮：那等于把语义问题又搬回来一次（而且新建必须先在凭据页选智能体，
  * 本页的上下文只是"预选"，跳过去带 cookie 更省事）。
  */
-function OpenApiKeysHelp({ agentId }: { agentId: string | undefined }) {
+function OpenApiKeysHelp({ agentId: _agentId }: { agentId: string | undefined }) {
   const { t } = useT()
   return (
-    <div className="stack stack--tight">
-      <p className="ratio">
-        {t('agentForm.openApiHelpPrefix')}
-        <strong>{t('agentForm.openApiHelpStrong1')}</strong>
-        {t('agentForm.openApiHelpMid')}
-        <strong>{t('agentForm.openApiHelpStrong2')}</strong>
-        {t('agentForm.openApiHelpTail')}
-      </p>
-      <div className="row">
-        <Link to={credentialsSectionPath('openapi')}>
-          <Button>{t('agentForm.openApiLink')}</Button>
-        </Link>
-        {agentId !== undefined && (
-          <span className="ratio">{t('agentForm.openApiFilterNote')}</span>
-        )}
-      </div>
+    <div className="row">
+      <Link to={credentialsSectionPath('openapi')}>
+        <Button>{t('agentForm.openApiLink')}</Button>
+      </Link>
     </div>
   )
 }

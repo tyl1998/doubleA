@@ -443,9 +443,9 @@ export interface ConfirmQuestion {
  * 后者是没人应答（模型可以说"这次没能执行"）。合成一种会让用户在界面上读不出
  * 自己刚才那一按到底生效了没有。
  *
- * ⚠️ **中断不在这里**（用户点停止 / 客户端断开 / 锁丢失）：那三种是 `awaitConfirm`
+ * ⚠️ **中断只来自"用户点停止 / 锁丢失"**：那两种是 `awaitConfirm`
  * **抛出** `ChatStoppedError`（`signal.reason`），由 `streamChatReply` 按"本轮被中断"收尾 ——
- * 它们不是"确认的结局"，而是"这一轮结束了"。
+ * 它们不是"确认的结局"，而是"这一轮结束了"。**客户端刷新/关页不中断**（只 detach）。
  */
 export type ConfirmDecision = 'CONFIRMED' | 'REJECTED' | 'TIMEOUT'
 
@@ -692,7 +692,7 @@ export async function updateActiveSnapshot(
 export type ChatStopReason =
   /** 用户点了停止（`/stop` 写了 `chat.stop:{id}`） */
   | 'user'
-  /** 客户端断开（关标签页 / 网络断 / 前端主动 abort） */
+  /** 兜底：信号被无 reason 中断时用它（**刷新 / 关页已不走 'client'**，见 `detachClient`） */
   | 'client'
   /** 锁丢了（被过期或被删——见文件头 ③），继续写就等于和别的流抢同一份历史 */
   | 'lock-lost'
@@ -750,7 +750,8 @@ export interface ChatProducerResult {
  * producer 能用的东西（编排层唯一依赖的接口）。
  *
  * 四个成员各有明确用途，**都不是便利方法**：
- *   · `emit` —— 写一帧（带 schema 校验与背压等待，见文件头 ①）。**已结束/客户端断开后静默丢弃**：
+ *   · `emit` —— 写一帧（带 schema 校验与背压等待，见文件头 ①）。**本轮结束后静默丢弃写**；
+ *     客户端刷新/关页只停写、不丢弃广播（帧总线仍收得到，见 {@link SseChannel.detachClient}）：
  *     producer 收尾时不必自己判断"还能不能写"。
  *   · `signal` —— 中断信号。必须传给它发起的每一次上游调用（`chatStream` 的 `abortSignal`），
  *     否则点"停止"只会停止我方的循环、上游连接还挂着（P0-1-12 的教训：中断要在每帧之前显式生效）。
@@ -806,8 +807,9 @@ export interface ChatProducerInput {
    * 四条实现约定（都由通道保证，调用方不必自己处理）：
    *   · **超时按取消**：`MCP_CONFIRM_TIMEOUT_SEC`（默认 120s）到点返回 `'TIMEOUT'`
    *     —— 不抛错（超时是一条**正常结论**，见 `ConfirmDecision`）；
-   *   · **中断抛出**：用户点停止 / 客户端断开 / 锁丢失 ⇒ 抛 `signal.reason`（一个
+   *   · **中断抛出**：用户点停止 / 锁丢失 ⇒ 抛 `signal.reason`（一个
    *     `ChatStoppedError`）⇒ 由 `streamChatReply` 按"本轮被中断"收尾。
+   *     **客户端刷新/关页不中断**：本轮继续等待（直到有人从新页面应答或超时）。
    *     ⚠️ 这条是**必须**的：挂起期间停止按钮不能失效（`06` P0-2-10 坑预判 5）；
    *   · **挂起期间心跳与锁照常**：心跳是无条件周期、锁跟着心跳续期（文件头 ②③），
    *     所以"挂起是安全的"这件事不需要本方法做额外的续期 —— 门槛 5 那两条是**既有机制**的推论；
@@ -869,6 +871,13 @@ class SseChannel {
   #pingTimer: NodeJS.Timeout | undefined
   #stopTimer: NodeJS.Timeout | undefined
   #closed = false
+  /**
+   * 读这条响应的客户端已经没了（刷新 / 关页 / 网络断）。
+   *
+   * 与 {@link #closed} 刻意分开：`closed` = **这一轮已经结束**（不再续锁、不再轮询、不再收帧）；
+   * `clientGone` = **只是写端没了**，本轮继续在后台跑（续锁 / 停止 / 插话 / 帧总线都照旧）。
+   */
+  #clientGone = false
   /** 已写出的帧数（按事件名计数）—— 收尾日志用它，也是"这条流到底发生了什么"的唯一线索 */
   readonly #frameCounts = new Map<SseEventName, number>()
   /**
@@ -951,21 +960,35 @@ class SseChannel {
   }
 
   /**
+   * 客户端（这条响应的读端）没了：刷新 / 关页 / 网络断。
+   *
+   * **不 abort 本轮** —— 刷新页面不能把正在跑的 agent 打断：锁照续、`/stop` 与插话照轮询、
+   * 每一帧照进 `frameBus`；只是不再往这条已经没人读的连接写字节。刷新后的新页面通过
+   * `GET /:id/stream`（帧总线会**回放**已缓冲的帧）接上这一轮，结束时的 `done` 照常落库。
+   *
+   * 只有 `lock-lost` 与用户显式 `/stop` 才中断本轮；真正的"标签页永久关掉"也由本轮自己跑完
+   * （或锁 TTL 兜底），不再靠"连接还在不在"来决定工作要不要继续。
+   */
+  detachClient(): void {
+    if (this.#clientGone || this.#closed) return
+    this.#clientGone = true
+  }
+
+  /**
    * 中断本流（幂等）。`user` / `client` / `lock-lost` 的区别只在收尾事件与日志里用得到。
    */
   abort(reason: ChatStopReason, message: string): void {
     if (this.#controller.signal.aborted) return
     this.#controller.abort(new ChatStoppedError(reason, message))
-    // 客户端断开 ⇒ 这条响应已经没人读了。后续 `emit` 一律静默丢弃（`#closed`），
-    // 更重要的是**不再尝试写**：写了只会掉进 {@link #waitDrain} 去等一个不会到来的 drain。
-    // `user` / `lock-lost` 刻意不这么设 —— 那两种情况下连接还在，收尾帧必须真的写出去。
+    // 中断后不再往旧连接写（`user` / `lock-lost` 还可能写收尾帧，故这里不一律置 closed；
+    // `client` 已不再走 abort —— 客户端断开只 {@link detachClient}，见那个方法）
     if (reason === 'client') this.#closed = true
   }
 
   /**
    * 写一帧。三条保证：
    *   ① 先过 payload schema（失败抛出 ⇒ 由收尾逻辑变成 `error` 帧，并留下 zod 明细）；
-   *   ② 已关闭（客户端断开 / 流已收尾）时**不再写这条连接**（静默丢弃、不抛：producer 收尾时的
+   *   ② **已收尾 / 客户端已离开**时**不再写这条连接**（静默丢弃、不抛：producer 收尾时的
    *      收尾帧不该让它失败）—— 但**仍然广播给观察者**（帧总线与这条连接无关，见下面 ⚠️）；
    *   ③ 背压：`write()` 返回 false 时等到 `drain`（或连接关闭）再返回。
    */
@@ -988,27 +1011,25 @@ class SseChannel {
 
     // 广播给"订阅了这个会话的观察者"（P1-6 方案 A：后台/他处运行可被实时看到）。
     //
-    // ⚠️ **必须在 `#closed` 判断之前**：本连接断开（用户刷新 / 关页）时这条流会被
-    //    `abort('client')` ⇒ `#closed = true`，但这一轮**仍会收尾**（落库 + `done`/`error`）。
-    //    观察者（另一个连接 / **刷新后的新页面**）正是靠这条**终帧**才知道"该拉历史对齐了"
-    //    （`useConversationWatch` 只在 `done`/`error` 上重取落库历史并清掉观察轮次）。
-    //    少了它，刷新后的页面会停在观察轮次上、永远不重取 ⇒ 落库的那一轮在界面上"消失"，
-    //    切走再切回（换了 query key、重新拉历史）才回来。
-    //    `publishFrame` 只进进程内总线、与 `#raw` 无关 ⇒ 与"能不能写回这条连接"解耦。
+    // ⚠️ **必须在 `#closed` / `#clientGone` 判断之前**：本连接断开（用户刷新 / 关页）时
+    //    只走 {@link detachClient}（**不 abort**，本轮继续跑），但这条连接已经写不了了；
+    //    观察者（另一个连接 / **刷新后的新页面**）正是靠帧总线（含**缓冲回放**）看到完整过程，
+    //    并靠终帧 `done`/`error` 去重取落库历史。`publishFrame` 只进进程内总线、与 `#raw` 无关
+    //    ⇒ 与"能不能写回这条连接"解耦。
     publishFrame(this.conversationId, event)
 
-    // 连接已经没了 ⇒ 静默丢弃**写**，不要再尝试写（`write()` 在已销毁的 socket 上会异步抛
+    // 连接已经没了或本轮已收尾 ⇒ 静默丢弃**写**，不要再尝试写（`write()` 在已销毁的 socket 上会异步抛
     // `ERR_STREAM_DESTROYED`，那是个没有调用方能接的 'error' 事件；见 {@link #waitDrain}）
-    if (this.#closed || this.#raw.destroyed) return
+    if (this.#closed || this.#clientGone || this.#raw.destroyed) return
 
     try {
       const flushed = this.#raw.write(serializeSseFrame(event))
       this.#frameCounts.set(event.name, (this.#frameCounts.get(event.name) ?? 0) + 1)
       if (!flushed) await this.#waitDrain()
     } catch (error) {
-      // 写失败基本只有一种原因：连接没了（EPIPE）。标记关闭即可 —— 后续 emit 全部静默丢弃，
-      // 而 producer 会在下一次上游/循环检查点上被 `close` 事件（见 `streamChatReply`）中断
-      this.#closed = true
+      // 写失败基本只有一种原因：连接没了（EPIPE）。**只停写，不结束本轮** —— 与本轮真正
+      // 收尾（`#closed`）分开，锁续期 / 停止 / 插话 / 帧总线都继续（刷新后的页面还能接上）。
+      this.#clientGone = true
       getLogger().debug({ err: error, conversationId: this.#conversationId }, 'SSE 写帧失败（连接可能已断开）')
     }
   }
@@ -1025,7 +1046,7 @@ class SseChannel {
    * `destroyed` / `writableEnded` 是对"事件已经过去了"的同步可见表示，故用它兜住。
    */
   #waitDrain(): Promise<void> {
-    if (this.#raw.destroyed || this.#raw.writableEnded) return Promise.resolve()
+    if (this.#clientGone || this.#raw.destroyed || this.#raw.writableEnded) return Promise.resolve()
     return new Promise((resolve) => {
       const done = (): void => {
         this.#raw.off('drain', done)
@@ -1429,7 +1450,9 @@ class SseChannel {
     this.#pingTimer = undefined
     this.#stopTimer = undefined
     this.#closed = true
-    if (!this.#raw.writableEnded) this.#raw.end()
+    // 客户端早走了（`detachClient`）或 socket 已销毁：**不要再 end()** —— 对一个 destroyed 的
+    // 响应调 `end()` 会异步抛 `ERR_STREAM_DESTROYED`，此处又已经摘掉了 error 监听器。
+    if (!this.#clientGone && !this.#raw.destroyed && !this.#raw.writableEnded) this.#raw.end()
   }
 }
 
@@ -1505,7 +1528,7 @@ function unregisterActiveChannel(channel: SseChannel): void {
  *
  * ── 两条实现约定（都由 {@link SseChannel#awaitConfirm} 保证，调用方不必自己处理） ──
  *   · **超时按取消**：到点回 `'TIMEOUT'`（不抛错 —— 超时是一条**正常结论**）；
- *   · ⚠️ **中断照旧抛出**：轮次被中断（用户停止 / 客户端断开 / 锁丢失）时抛
+ *   · ⚠️ **中断照旧抛出（只来自用户停止 / 锁丢失）**：轮次被这两者中断时抛
  *     `ChatStoppedError`（= `signal.reason`），本函数**不接、原样透传** —— 它与"确认的结局"
  *     是两件事（见 {@link ConfirmDecision}）。代理端点要自己接住它、把结果按"未执行"回给引擎
  *     （`sandbox/proxy.ts#runDangerousCall` 已接住，P0-3-9b）。
@@ -1701,13 +1724,20 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
     // 开这条会话的帧频道（P1-6 方案 A）：本流发出的每一帧都会进总线，供观察者订阅
     openRun(conversationId)
 
-    // ⑤ 客户端断开 = 流结束。**这一条是"锁不会漏"的关键**：没有它，用户关掉标签页之后
-    //    这条流会一直跑（占着锁与上游连接）直到锁的 TTL 到期。
+    // ⑤ 客户端断开 = **只是没人看这条连接了**，不是"这一轮结束"。
+    //
+    //    刷新页面 / 关页 / 网络断都走这里：{@link SseChannel.detachClient} 只停止往这条连接写，
+    //    **不 abort** producer —— 本轮继续跑（续锁、/stop、插话、帧总线都照旧），结束后照常落库。
+    //    刷新后的新页面用 `GET /:id/stream` 订阅帧总线（**回放缓冲** + 实时），能看到完整过程；
+    //    如果不再回来，本轮也会自己跑完（或由锁 TTL 兜底），不会因为"连接没了"就停在半路。
     //    ⚠️ 监听的是 **`reply.raw`（响应）而不是 `request.raw`（请求）**：请求体早已读完，
     //    请求流上的 `close` 语义（"请求已完成"）与"客户端还在不在"不是一回事。
-    //    响应的 `close` 才是"这个连接没了"—— 这也是所有 SSE 库的通行做法。
     const onClientClose = (): void => {
-      channel?.abort('client', '客户端已断开连接')
+      channel?.detachClient()
+      logger.info(
+        { conversationId, agentId },
+        '客户端已断开（刷新 / 关页），本轮继续在后台运行（观察者可通过帧总线接上）',
+      )
     }
     reply.raw.once('close', onClientClose)
 
@@ -1752,7 +1782,7 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
       }
       await channel.finish(result)
     } catch (error) {
-      // 中断（用户停止 / 客户端断开 / 锁丢失）与故障在这里分开处理：前者是**正常收尾**
+      // 中断（用户停止 / 锁丢失）与故障在这里分开处理：前者是**正常收尾**
       // （`01` 决策 15：停止即中断，已生成内容保留），后者才是 `error` 帧
       const reason = channel.stopReason
       if (reason === 'lock-lost') {

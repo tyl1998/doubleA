@@ -158,7 +158,7 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
     //   ⚠️ 不在这里杀容器：v2 的容器归 sandbox-host，控制面退出不碰任何容器。
     //   而退出路径的兜底时限只有 10s。
     const rpcStats = getSandboxRpcStats()
-    closeAllSandboxRpcs('shutdown')
+    await closeAllSandboxRpcs('shutdown')
     if (rpcStats.open > 0) {
       logger.info(rpcStats, '已拆掉全部引擎桥（容器仍归 sandbox-host）')
     }

@@ -427,8 +427,9 @@ export const useChatStreamStore = create<ChatStreamState>((set) => ({
   },
 
   resetAll: () => {
-    // `serverRun` 也清：对话页卸载后没有人在看这些灯，留着"某个会话在跑"只会在下次进页面时
-    // 与 `/active` 的结论打架（下次进页面会重新问一次）
+    // 硬重置（回归脚本的用例隔离等）。**页面卸载不再调用它**（2026-12-10 口径变更）：
+    // 离开聊天去「会话产物 / MCP」等功能页时，在飞轮次继续跑，`rounds` / `serverRun` 要留着给
+    // 侧栏的"生成中"蓝点；只有显式登出 / 测试才整份清空。
     set({ rounds: {}, disconnects: {}, serverRun: {}, runOrigins: {} })
   },
 }))

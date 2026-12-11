@@ -32,7 +32,7 @@
  *    "显示 0 个却删不掉"（池成员口径曾漏算）的困惑。
  */
 
-import { Alert, Button, Checkbox, Input, Popconfirm, Select, Table, Tag, Tooltip, type TableColumnsType } from 'antd'
+import { Button, Checkbox, Input, Popconfirm, Select, Table, Tag, Tooltip, type TableColumnsType } from 'antd'
 import {
   MODEL_TYPES,
   MODEL_TYPE_KEY,
@@ -54,6 +54,7 @@ import {
 } from '../../api/modelPool.js'
 import { useCurrentUser } from '../../api/auth.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { TransferOwnershipModal } from '../../components/TransferOwnershipModal.js'
 import { formatUpdatedAt } from '../../app/format.js'
 import { useFeedback } from '../../app/feedback.js'
@@ -277,17 +278,15 @@ export function ModelsPage() {
     {
       title: t('models.colActions'),
       key: 'actions',
-      width: 220,
-      align: 'right',
+      width: measureActionColumnWidth(t('models.colActions'), providers, (provider) =>
+        provider.canEdit ? [t('models.edit'), t('models.fetchRemote'), t('models.remove')] : [t('models.noEditPerm')],
+      ),
+      align: 'center',
       // 固定右侧（`03` §七 表格规范）。本表列宽之和超过 1000px ⇒ 窄屏必然横向滚动
       fixed: 'right',
       render: (_, provider) =>
-        // P1-18：编 / 删 按服务端给的 `canEdit`（所属人或 ADMIN）渲染。
-        // Provider 访问 = 所属人 + ADMIN（P1-18 起无"分享给你"这一档）。
-        // ⚠️ 2026-10-16 修订：行内**去掉「转移所属人」按钮**（改点「所属人」列）
-        //    与「我的 Key」按钮（统一去「我的凭据」页配置）。
         provider.canEdit ? (
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+          <div className="row table-actions">
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setEditingProvider(provider)}>
               {t('models.edit')}
             </Button>
@@ -452,12 +451,12 @@ export function ModelsPage() {
     {
       title: t('models.colActions'),
       key: 'actions',
-      width: 140,
-      align: 'right',
+      width: measureActionColumnWidth(t('models.colActions'), filteredModels, (model) =>
+        model.canEdit ? [t('models.edit'), t('models.remove')] : [t('models.noEditPerm')],
+      ),
+      align: 'center',
       fixed: 'right',
       render: (_, model) => {
-        // P1-13：模型的编 / 删判据 = 其 Provider 的 `canEdit`（所属人或 ADMIN）
-        // ⇒ 只读行（分享给你但不可编）不给编辑 / 删除入口。
         if (!model.canEdit) {
           return (
             <span className="ratio" title={t('models.modelNoEditPermTitle')}>
@@ -467,7 +466,7 @@ export function ModelsPage() {
         }
         const blocked = modelDeleteBlockedNotice(model, locale)
         return (
-          <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+          <div className="row table-actions">
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setEditingModel(model)}>
               {t('models.edit')}
             </Button>
@@ -540,13 +539,6 @@ export function ModelsPage() {
       <div className="page__head">
         <div>
           <h1>{t('models.title')}</h1>
-          <p className="page__lead">
-            {t('models.leadPrefix')}
-            <strong>{t('models.leadStrong1')}</strong>
-            {t('models.leadMid')}
-            <strong>{t('models.leadStrong2')}</strong>
-            {t('models.leadSuffix')}
-          </p>
         </div>
         <div className="page__head-actions">
           <Button onClick={() => setCreatingProvider(true)}>{t('models.createProvider')}</Button>
@@ -662,20 +654,6 @@ export function ModelsPage() {
             {t('models.onlyDisabled')}
           </Checkbox>
         </div>
-
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 'var(--sp-5)' }}
-          message={t('models.disabledNoteTitle')}
-          description={
-            <>
-              {t('models.disabledNoteDesc')}
-              <strong>{t('models.disabledNoteStrong')}</strong>
-              {t('models.disabledNoteTail')}
-            </>
-          }
-        />
 
         {modelsQuery.isError ? (
           <ErrorState

@@ -25,6 +25,7 @@ import {
 } from '../../api/userGroups.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 
 const SEARCH_DEBOUNCE_MS = 250
 
@@ -225,10 +226,15 @@ export function UserGroupsPanel() {
     {
       title: t('models.colActions'),
       key: 'actions',
-      width: 260,
-      align: 'right',
+      width: measureActionColumnWidth(t('models.colActions'), groups.data?.items ?? [], () => [
+        t('common.edit'),
+        t('userGroups.manageMembers'),
+        t('common.delete'),
+      ]),
+      align: 'center',
+      fixed: 'right',
       render: (_, group) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+        <div className="row table-actions">
           <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setEditing(group)}>
             {t('common.edit')}
           </Button>

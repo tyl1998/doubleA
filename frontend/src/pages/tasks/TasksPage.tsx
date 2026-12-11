@@ -31,6 +31,7 @@ import { useT } from '../../app/i18n.js'
 import { AGENTS_PATH, chatPath } from '../../app/paths.js'
 import { formatUpdatedAt } from '../../app/format.js'
 import { EmptyState, ErrorState, TableSkeleton } from '../../components/ListStates.js'
+import { measureActionColumnWidth } from '../../components/tableActionColumn.js'
 import { TaskFormModal, type TaskFormValues } from './TaskFormModal.js'
 import { ActivityPanel } from './ActivityPanel.js'
 import { MemoryPanel } from './MemoryPanel.js'
@@ -164,12 +165,17 @@ export function TasksPage() {
     {
       title: t('tasks.colActions'),
       key: 'actions',
-      width: 280,
-      align: 'right',
-      // 操作列固定右侧（`03` §七 表格规范）
+      width: measureActionColumnWidth(t('tasks.colActions'), items, (task) => {
+        const labels = [t('tasks.runNow')]
+        if (task.lastConversationId !== null) labels.push(t('tasks.lastConversation'))
+        labels.push(task.enabled ? t('tasks.disable') : t('tasks.enable'))
+        labels.push(t('tasks.edit'), t('common.delete'))
+        return labels
+      }),
+      align: 'center',
       fixed: 'right',
       render: (_value, task) => (
-        <div className="row" style={{ justifyContent: 'flex-end', gap: 'var(--sp-3)' }}>
+        <div className="row table-actions">
           <Button
             type="link"
             size="small"
@@ -310,7 +316,7 @@ export function TasksPage() {
                         dataSource={items}
                         pagination={false}
                         size="middle"
-                        scroll={{ x: 'max-content' }}
+                        scroll={{ x: 1220 }}
                       />
                     </div>
                     {total > limit ? (

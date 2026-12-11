@@ -142,7 +142,7 @@ pnpm dev
 | 地址                          | 用途                                   |
 | ------------------------------- | ---------------------------------------- |
 | http://localhost:5174         | 前端（改代码热更新）                   |
-| http://127.0.0.1:13000        | 路由网关（浏览器 `/api`、`/health` 的入口） |
+| http://127.0.0.1:13000        | 路由网关（浏览器 `/api`、`/health` 的入口；`/health` 由网关转发后端，网关自身探活是 `/router/health`） |
 | http://127.0.0.1:13001        | 后端内网端口（网关回连它，不直接对浏览器） |
 | http://127.0.0.1:7300/host/health | sandbox-host（默认启动；`ready=false` 看 `.dev-logs/host.log`） |
 | http://127.0.0.1:7400/builder/capabilities | sandbox-builder（默认启动；需签名调用，`--no-builder` 跳过） |

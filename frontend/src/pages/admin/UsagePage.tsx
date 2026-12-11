@@ -20,7 +20,7 @@
  * 「上报覆盖」（`tokenRecords / records`），让读者分得清"真的只用了这么多"与"一半没上报"。
  */
 
-import { Alert, Button, Table, type TableColumnsType } from 'antd'
+import { Button, Table, type TableColumnsType } from 'antd'
 import { useState } from 'react'
 import { USAGE_GROUP_HEADER_KEY, USAGE_GROUP_KEY, translate, type Locale, type UsageGroupBy, type UsageSummaryItem } from '@doubulea/shared'
 
@@ -194,29 +194,10 @@ export function UsagePage() {
           <h1>{t('usage.title')}</h1>
           <p className="page__lead">
             {t('usage.leadPrefix')}
-            <code>usage_records</code>
             {t('usage.leadMid')}
           </p>
         </div>
       </div>
-
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 'var(--sp-5)' }}
-        message={t('usage.noteTitle')}
-        description={
-          <>
-            {t('usage.notePrefix')}
-            <strong>{t('usage.noteStrong1')}</strong>
-            {t('usage.noteMid1')}
-            <code>—</code>
-            {t('usage.noteMid2')}
-            <strong>{t('usage.noteStrong2')}</strong>
-            {t('usage.noteMid3')}
-          </>
-        }
-      />
 
       <div className="usage-range" role="group" aria-label={t('usage.rangeAria')}>
         {presets.map((preset) => (

@@ -118,7 +118,7 @@ bash scripts/up.sh
 主节点的网关会自动发现它（`ROUTER_DISCOVERY_SEC=10`）。在主节点验证：
 
 ```bash
-curl -s --noproxy '*' http://127.0.0.1:13100/health
+curl -s --noproxy '*' http://127.0.0.1:13100/router/health
 # discovery.discovered 里应出现 10.73.100.195:13000
 ```
 

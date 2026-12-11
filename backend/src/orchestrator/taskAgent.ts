@@ -1169,7 +1169,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
   const fatalError: unknown =
     failure ?? (engineFailure === null ? null : engineFailureError(engineFailure.reason, engineFailure.message))
   /**
-   * 中断：信号里记了原因（用户停止 / 客户端断开）、排队时就被取消、或引擎如实回 `aborted`。
+   * 中断：信号里记了原因（用户停止 / 锁丢失；**刷新 / 关页已不再中断**）、排队时就被取消、或引擎如实回 `aborted`。
    * ⚠️ 用户**排队时**点停止也算中断（`acquired` 那一段已把 `ABORTED` 排除在失败之外）。
    */
   const interrupted =
@@ -1308,8 +1308,8 @@ export const taskAgentProducer: ChatProducer = async (input) => {
   //     ⚠️ 卡死不响应中断的引擎：宽限（`ABORT_SETTLE_GRACE_MS` 15s）后桥如实回 `aborted`，
   //        容器**照样保留** —— 它由下一轮复用前的"在跑"检查 + 空闲回收（30min）兜底。
   //     真要清掉容器：会话里新建一轮前的复用检查会在镜像/运行时/模型变了时回收重建。
-  //   · `'client'`        ⇒ **不回收**。断线 ≠ 结束任务：用户可能重连续问，容器留给复用
-  //     （30min 空闲回收兜底）。与 `'user'` 的区别只在**桥**：这里桥本来就断了，不必重开。
+  //   · `'client'`        ⇒ **不回收**。兜底分支（2026-12-10 起刷新/关页不再触发中断，本轮继续跑），
+  //     容器留给下一轮复用（30min 空闲回收兜底）。与 `'user'` 的区别只在**桥**：这里桥本来就断了，不必重开。
   //   · `'lock-lost'`     ⇒ **绝不回收**（且到不了这里：上面已提前 throw）。锁丢了说明
   //     同会话可能已有**另一条流**在跑，它名下可能已有新容器 —— 回收就是杀别人的容器。
   //   · 正常完成 / 引擎故障 ⇒ **不回收**：前者是"会话即容器"复用的初衷；后者的容器

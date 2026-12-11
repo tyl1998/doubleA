@@ -110,7 +110,6 @@ function PerUserProviderKeyRow({ entry }: { entry: MyProviderCredentialEntry }) 
               </Button>
             </Popconfirm>
           ) : null}
-          <span className="ratio u-right">{t('settings.providerKey.onlyYours')}</span>
         </div>
       </div>
     </div>
@@ -122,7 +121,7 @@ function SharedProviderKeyRow({ entry }: { entry: MyProviderCredentialEntry }) {
   const { t } = useT()
   return (
     <div className="cred-group card">
-      <div className="card__head">
+      <div className="card__head" style={{ borderBottom: 0 }}>
         <p className="card__title">{entry.providerName}</p>
         <Tag>{t(PROVIDER_CREDENTIAL_MODE_KEY.SHARED)}</Tag>
         {entry.hasKey ? (
@@ -137,18 +136,6 @@ function SharedProviderKeyRow({ entry }: { entry: MyProviderCredentialEntry }) {
               : t('settings.providerKey.notConfiguredShared')}
           </span>
         </div>
-      </div>
-
-      <div className="card__body stack stack--tight">
-        <p className="ratio">
-          {t('settings.providerKey.sharedBodyA')}
-          <strong>{t('settings.providerKey.sharedBodyStrongOwner')}</strong>
-          {t('settings.providerKey.sharedBodyB')}
-          <strong>{t('settings.providerKey.sharedBodyStrongNoRight')}</strong>
-          {t('settings.providerKey.sharedBodyC')}
-          <strong>{t('settings.providerKey.sharedBodyStrongModelPool')}</strong>
-          {t('settings.providerKey.sharedBodyD')}
-        </p>
       </div>
     </div>
   )
@@ -172,13 +159,6 @@ export function ProviderKeySection() {
       <div className="admin-section__head">
         <div>
           <h2 className="card__title">{t('settings.providerKey.title')}</h2>
-          <p className="page__lead">
-            {t('settings.providerKey.leadA')}
-            <strong>{t('settings.providerKey.leadStrongMine')}</strong>
-            {t('settings.providerKey.leadB')}
-            <strong>{t('settings.providerKey.leadStrongOwner')}</strong>
-            {t('settings.providerKey.leadC')}
-          </p>
         </div>
         {unconfigured.length === 0 ? (
           <Tag className="tag--ok">

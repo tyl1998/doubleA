@@ -55,16 +55,9 @@ export function GitIdentitySection() {
       className="admin-section"
       style={{ marginTop: 'var(--sp-8)', paddingTop: 'var(--sp-6)', borderTop: '1px solid var(--rule-strong)' }}
     >
-      <div className="row" style={{ alignItems: 'flex-start' }}>
+      <div className="row" style={{ alignItems: 'flex-start', marginBottom: 'var(--sp-3)' }}>
         <div>
           <h2 className="card__title">{t('settings.gitIdentity.title')}</h2>
-          <p className="page__lead">
-            {t('settings.gitIdentity.leadA')} <code>git commit</code> {t('settings.gitIdentity.leadB')}
-            <code>user.name</code> / <code>user.email</code>
-            {t('settings.gitIdentity.leadC')}
-            <strong>{t('settings.gitIdentity.leadStrong')}</strong>
-            {t('settings.gitIdentity.leadD')}
-          </p>
         </div>
       </div>
 

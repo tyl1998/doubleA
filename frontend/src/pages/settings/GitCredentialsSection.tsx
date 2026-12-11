@@ -17,7 +17,8 @@
  * ③ 这份凭据用于 **agent 在容器里 `git clone` 私有仓库**（`$HOME/.ssh` 落 tmpfs、token 只进 env）。
  */
 
-import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Tag } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
+import { Button, Form, Input, Modal, Popconfirm, Select, Tag } from 'antd'
 import { useState } from 'react'
 
 import {
@@ -101,31 +102,15 @@ export function GitCredentialsSection() {
     <div className="admin-section__head">
       <div>
         <h2 className="card__title">{t('settings.gitCredentials.title')}</h2>
-        <p className="page__lead">
-          {t('settings.gitCredentials.leadA')} <code>git clone</code> / <code>commit</code>
-          {t('settings.gitCredentials.leadB')}
-          <strong>{t('settings.gitCredentials.leadStrongEncrypted')}</strong>
-          {t('settings.gitCredentials.leadC')}
-          <strong>{t('settings.gitCredentials.leadStrongNotInWorkspace')}</strong>
-          {t('settings.gitCredentials.leadD')}
-          <br />
-          <strong>{t('settings.gitCredentials.leadStrongRecommendSsh')}</strong>
-          {t('settings.gitCredentials.leadE')}
-          <code>host</code>
-          {t('settings.gitCredentials.leadF')}
-        </p>
       </div>
-      <Button type="primary" onClick={openCreate}>
+      <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
         {t('settings.gitCredentials.new')}
       </Button>
     </div>
   )
 
   return (
-    <section
-      className="admin-section"
-      style={{ marginTop: 'var(--sp-8)', paddingTop: 'var(--sp-6)', borderTop: '1px solid var(--rule-strong)' }}
-    >
+    <section className="admin-section">
       {head}
 
       {query.isError ? (
@@ -213,12 +198,6 @@ export function GitCredentialsSection() {
         cancelText={t('common.cancel')}
         destroyOnClose
       >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 'var(--sp-4)' }}
-          message={t('settings.gitCredentials.modalAlert')}
-        />
         <Form form={form} layout="vertical" initialValues={{ kind: 'SSH_KEY' }}>
           <Form.Item
             name="label"

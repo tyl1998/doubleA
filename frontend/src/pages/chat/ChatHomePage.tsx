@@ -19,13 +19,14 @@
  */
 
 import { Button } from 'antd'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { isConversationReadOnly } from '@doubulea/shared'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import { MY_CONVERSATIONS_PAGE_LIMIT_MAX, useMyConversations } from '../../api/conversations.js'
 import { useT } from '../../app/i18n.js'
 import { HOME_PATH, newConversationPath } from '../../app/paths.js'
+import { ChatWelcomeSquad, EmptyStateMascot } from '../../components/GeometricMascots.js'
 import { AgentPicker } from '../../features/chat/AgentPicker.js'
 import { ChatPage } from './ChatPage.js'
 
@@ -36,6 +37,7 @@ export function ChatHomePage() {
   const navigate = useNavigate()
   const conversationId = params.conversationId
   const routeAgentId = params.agentId
+  const [ctaExcited, setCtaExcited] = useState(false)
 
   // 只有 `/c/:id` 才需要靠列表反查 agentId；`/` 与 `/new/:agentId` 直接有（或没有）会话上下文。
   // `enabled` 由路由决定：不打 `/api/conversations` 之外的请求。
@@ -68,16 +70,23 @@ export function ChatHomePage() {
     if (conversationId === undefined && routeAgentId === undefined) {
       return (
         <div className="chat-home__welcome">
-          <div className="empty">
-            <div className="empty__frame" aria-hidden="true" />
+          <div className="empty empty--hero">
+            <ChatWelcomeSquad excited={ctaExcited} />
             <p className="empty__title">{t('chat.welcomeTitle')}</p>
             <p className="empty__lead">{t('chat.welcomeLead')}</p>
-            <AgentPicker
-              trigger={t('chat.newConversation')}
-              triggerClassName="convrail__new-btn"
-              triggerTitle={t('chat.newConversationTitle')}
-              onPick={(agentId) => navigate(newConversationPath(agentId))}
-            />
+            <div
+              onMouseEnter={() => setCtaExcited(true)}
+              onMouseLeave={() => setCtaExcited(false)}
+              onFocus={() => setCtaExcited(true)}
+              onBlur={() => setCtaExcited(false)}
+            >
+              <AgentPicker
+                trigger={t('chat.newConversation')}
+                triggerClassName="convrail__new-btn"
+                triggerTitle={t('chat.newConversationTitle')}
+                onPick={(agentId) => navigate(newConversationPath(agentId))}
+              />
+            </div>
           </div>
         </div>
       )
@@ -95,6 +104,7 @@ export function ChatHomePage() {
       return (
         <div className="chat-home__welcome">
           <div className="empty">
+            <EmptyStateMascot mood="searching" />
             <p className="empty__title">{t('chat.conversationNotFound')}</p>
             <p className="empty__lead">
               {listQuery.isError ? t('chat.conversationListFailed') : t('chat.conversationNotFoundLead')}

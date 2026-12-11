@@ -44,9 +44,9 @@ body="$(http_get "http://127.0.0.1:$bp/health")" && {
   printf '%s' "$body" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s).data;console.log(`        实例 ${j.instanceId}  状态 ${j.status}  已运行 ${j.uptimeSec}s`);const bad=(j.checks||[]).filter(c=>!c.ok);if(bad.length)console.log("        依赖异常："+bad.map(c=>c.target).join(", "))}catch{}})' 2>/dev/null
 } || warn "后端  不可达 http://127.0.0.1:$bp/health"
 
-gbody="$(http_get "http://127.0.0.1:$gp/health")" && {
-  ok "网关  http://127.0.0.1:$gp/health"
-} || warn "网关  不可达 http://127.0.0.1:$gp/health"
+gbody="$(http_get "http://127.0.0.1:$gp/router/health")" && {
+  ok "网关  http://127.0.0.1:$gp/router/health"
+} || warn "网关  不可达 http://127.0.0.1:$gp/router/health"
 
 http_get "http://127.0.0.1:$fp/" >/dev/null && ok "前端  http://127.0.0.1:$fp/" || warn "前端  不可达 http://127.0.0.1:$fp/"
 
