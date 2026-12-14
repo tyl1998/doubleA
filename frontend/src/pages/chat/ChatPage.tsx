@@ -64,7 +64,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import { CHAT_ATTACHMENT_MAX_COUNT, HTTP_STATUS_BY_ERROR_CODE } from '@doubulea/shared'
-import type { AgentItem, ConversationRunOrigin, Locale, MessageKey, ReasoningChoice, RecallConversationResult } from '@doubulea/shared'
+import type {
+  AgentItem,
+  ConversationRunOrigin,
+  Locale,
+  MessageKey,
+  ReasoningChoice,
+  RecallConversationResult,
+  WorkspaceTreeResult,
+} from '@doubulea/shared'
 import { translate } from '@doubulea/shared'
 
 import { useAgent } from '../../api/agents.js'
@@ -84,15 +92,26 @@ import { setConversationMemoryExcluded } from '../../api/memory.js'
 import {
   conversationInstanceQueryKey,
   fetchConversationInstance,
+  fetchWorkspaceTree,
   setConversationCodeMode,
   setConversationInstance,
   setConversationRuntime,
+  useWorkspaceTree,
+  workspaceTreeQueryKey,
 } from '../../api/workspace.js'
 import { confirmConversation } from '../../api/mcp.js'
 import { usePageCrumb } from '../../app/crumbContext.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
-import { AGENTS_PATH, agentEditPath, conversationPath, newConversationPath, skillDetailPath } from '../../app/paths.js'
+import {
+  AGENTS_PATH,
+  agentEditPath,
+  chatPath,
+  conversationPath,
+  newConversationPath,
+  skillDetailPath,
+  type RedirectLocationState,
+} from '../../app/paths.js'
 import { ArtifactPreviewDrawer } from '../../components/ArtifactPreview/ArtifactPreviewDrawer.js'
 import { EmptyState, TableSkeleton } from '../../components/ListStates.js'
 import { AGENT_TYPE_LABEL } from '../../pages/agents/agentModel.js'
@@ -109,7 +128,9 @@ import { useExtractSkillOverride } from '../../api/skillOverrides.js'
 import { useForkSkill } from '../../api/skills.js'
 import { SkillDraftReviewDrawer } from '../../features/skills/SkillDraftReviewDrawer.js'
 import { WorkspacePanel, WorkspacePanelPlaceholder } from '../../features/chat/WorkspacePanel.js'
+import { workspaceAncestorDirs } from '../../features/chat/workspaceModel.js'
 import { useWorkspacePanelResize } from '../../features/chat/useWorkspacePanelResize.js'
+import { WORKSPACE_PANEL_DEFAULT_W, workspaceFocusWorkspaceWidth } from '../../features/chat/workspaceModel.js'
 import { MessageList } from '../../features/chat/MessageList.js'
 import { windowMessages } from '../../features/chat/messageWindow.js'
 import { RecallConversationModal, type RecallTarget } from '../../features/chat/RecallConversationModal.js'
@@ -135,6 +156,7 @@ import { useChatStream } from '../../features/chat/useChatStream.js'
 import { useConversationWatch } from '../../features/chat/useConversationWatch.js'
 import { useArtifactPreviewStore } from '../../stores/artifactPreview.js'
 import { roundOf, useChatStreamStore } from '../../stores/chatStream.js'
+import { useWorkspaceStore } from '../../stores/workspace.js'
 
 /**
  * 对话页（P0-1-32 起是"某一个会话的视图"）。
@@ -613,7 +635,34 @@ useEffect(() => {
    * ⚠️ 宽度经 CSS 变量 `--panel-w` 注入（见下面的 `style`）——**不能直接写 `grid-template-columns`**：
    * 内联样式会盖掉 <1280px 断点里"第三列改按比例收窄"的那条媒体查询（`app.css`），窄屏就会硬留一列。
    */
-  const wsPanel = useWorkspacePanelResize(codeMode && conversationId !== undefined, conversationId)
+  // 聊天主区**实测宽度**（ResizeObserver）：面板宽度夹取以它为准（视口宽度会算上左侧会话栏，偏大）
+  const chatGridRef = useRef<HTMLDivElement | null>(null)
+  const [chatBoxW, setChatBoxW] = useState(0)
+  const observerRef = useRef<ResizeObserver | null>(null)
+  const setChatGridNode = useCallback((node: HTMLDivElement | null) => {
+    chatGridRef.current = node
+    observerRef.current?.disconnect()
+    observerRef.current = null
+    if (node === null) return
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[0]?.contentRect.width
+      if (measured !== undefined && measured > 0) setChatBoxW(measured)
+    })
+    observer.observe(node)
+    observerRef.current = observer
+  }, [])
+  const wsPanel = useWorkspacePanelResize(codeMode && conversationId !== undefined, conversationId, chatBoxW)
+  /**
+   * 切换 Code 专注态 —— 同时把面板宽度**预置**到该态对应的值，让"专注"与"拖拽"共用同一根宽度轴：
+   *   · workspace（专注工作区）⇒ 面板拉到最宽（对话收窄到最小）——之后仍可继续拖拽微调；
+   *   · none（常规）⇒ 回到默认舒适宽度；
+   *   · chat（专注对话）⇒ 收起第三列（宽度不变，回来时沿用）。
+   */
+  const selectCodeFocus = (focus: CodeFocus): void => {
+    setCodeFocus(focus)
+    if (focus === 'workspace') wsPanel.setWidth(workspaceFocusWorkspaceWidth(window.innerWidth))
+    else if (focus === 'none') wsPanel.setWidth(WORKSPACE_PANEL_DEFAULT_W)
+  }
   /**
    * 记忆提示刷新键（P1-8）：每轮结束/开始时 +1 ⇒ `MemoryNoticeStack` 拉一次"待展示提示"
    * （兑现 HCI §5.3 的"toast 晚一拍"：自动写入发生在 `done` 之后，提示只能在下一拍出现）。
@@ -1451,6 +1500,51 @@ useEffect(() => {
   )
 
   /**
+   * 复用右侧 `WorkspacePanel` 同一份 `workspace-tree` 查询缓存（零额外请求）：
+   * 用于识别已被后续步骤（如 `bash rm`）清理的临时文件，避免卡片仍渲染成可点蓝链并打开 404 标签页。
+   */
+  const workspaceTreeQuery = useWorkspaceTree(conversationId, showPanel && codeMode)
+  const existingWorkspacePaths = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (workspaceTreeQuery.data === undefined) return undefined
+    return new Set(workspaceTreeQuery.data.items.map((item) => item.path))
+  }, [workspaceTreeQuery.data])
+
+  /** Code 模式下点击文件工具卡路径：确认文件仍在工作区后展开父目录并打开，已删除文件轻提示而不开 404 标签页 */
+  const handleOpenWorkspaceFile = useCallback(
+    (workspacePath: string): void => {
+      if (conversationId === undefined) return
+      const openInPanel = (): void => {
+        const ws = useWorkspaceStore.getState()
+        ws.expandDirs(conversationId, workspaceAncestorDirs(workspacePath))
+        ws.openFile(conversationId, workspacePath)
+        setCodeFocus((current) => (current === 'chat' ? 'none' : current))
+      }
+
+      const cachedTree = queryClient.getQueryData<WorkspaceTreeResult>(
+        workspaceTreeQueryKey(conversationId),
+      )
+      if (cachedTree !== undefined && cachedTree.items.some((item) => item.path === workspacePath)) {
+        openInPanel()
+        return
+      }
+
+      void fetchWorkspaceTree(conversationId)
+        .then((freshTree) => {
+          queryClient.setQueryData(workspaceTreeQueryKey(conversationId), freshTree)
+          if (freshTree.items.some((item) => item.path === workspacePath)) {
+            openInPanel()
+          } else {
+            feedback.note(t('toolCard.fileDeletedNotice', { path: workspacePath }))
+          }
+        })
+        .catch(() => {
+          openInPanel()
+        })
+    },
+    [conversationId, feedback, queryClient, t],
+  )
+
+  /**
    * 撤回成功的收尾（弹窗已弹过成功提示，这里做数据与 UI 的收尾）：
    *   · 失效消息历史与产物面板（侧栏列表已由 mutation 失效）—— 不失效的话，撤回的这一轮
    *     还躺在界面上，而用户看到的正是"我刚撤了它"；
@@ -1494,6 +1588,7 @@ useEffect(() => {
     // 因为它是**跨智能体**的历史（与"当前会话属于谁"无关）。这里只剩消息流与第三列。
     <>
       <div
+        ref={setChatGridNode}
         className={`chat${panelVisible ? ' chat--with-panel' : ''}${codeMode ? ' chat--code' : ''}${codeMode && codeFocus !== 'none' ? ` chat--focus-${codeFocus}` : ''}`}
         style={
           codeMode ? ({ '--panel-w': `${wsPanel.width}px` } as CSSProperties) : undefined
@@ -1561,7 +1656,7 @@ useEffect(() => {
                     type="button"
                     className="chat__settings"
                     aria-label={t('chat.showWorkspace')}
-                    onClick={() => setCodeFocus('none')}
+                    onClick={() => selectCodeFocus('none')}
                   >
                     <LayoutOutlined />
                   </button>
@@ -1569,7 +1664,12 @@ useEffect(() => {
               ) : null}
               {agent === undefined ? null : (
                 <Tooltip title={t('chat.editAgent')}>
-                  <Link to={agentEditPath(agent.id)} className="chat__settings" aria-label={t('chat.editAgent')}>
+                  <Link
+                    to={agentEditPath(agent.id)}
+                    state={{ from: chatPath(agent.id, conversationId) } satisfies RedirectLocationState}
+                    className="chat__settings"
+                    aria-label={t('chat.editAgent')}
+                  >
                     <SettingOutlined />
                   </Link>
                 </Tooltip>
@@ -1716,6 +1816,16 @@ useEffect(() => {
                 serverRunning={serverRunning}
                 serverStartedAt={serverRunStartedAt}
                 serverRunOrigin={serverRunOrigin}
+                onOpenWorkspaceFile={
+                  showPanel && codeMode && conversationId !== undefined
+                    ? handleOpenWorkspaceFile
+                    : undefined
+                }
+                existingWorkspacePaths={
+                  showPanel && codeMode && conversationId !== undefined
+                    ? existingWorkspacePaths
+                    : undefined
+                }
               />
             </StreamFrame>
           )}
@@ -1754,6 +1864,7 @@ useEffect(() => {
               stopping={stopping}
               draft={draft}
               onDraftChange={setDraft}
+              compactPlaceholder={codeMode && codeFocus === 'workspace'}
               onSubmit={() => {
                 void submit()
               }}
@@ -1818,13 +1929,17 @@ useEffect(() => {
                   role="separator"
                   aria-orientation="vertical"
                   aria-label={t('chat.workspacePanelResizeAria')}
-                  onPointerDown={wsPanel.onPointerDown}
+                  onPointerDown={(event) => {
+                    // 从「专注工作区」开始拖 = 用户要自由微调 ⇒ 回到常规（网格仍是 var 驱动，拖动不中断）
+                    if (codeFocus === 'workspace') setCodeFocus('none')
+                    wsPanel.onPointerDown(event)
+                  }}
                 />
                 <WorkspacePanel
                   conversationId={conversationId}
                   codeMode={codeMode}
                   codeFocus={codeFocus}
-                  onChangeCodeFocus={setCodeFocus}
+                  onChangeCodeFocus={selectCodeFocus}
                   runtime={runtime}
                   runtimePending={runtimePending}
                   onSelectRuntime={handleSelectRuntime}
@@ -1839,7 +1954,7 @@ useEffect(() => {
               <aside className="panel" aria-label={t('chat.workspacePanelAria')}>
                 <WorkspacePanelPlaceholder
                   codeFocus={codeFocus}
-                  onChangeCodeFocus={setCodeFocus}
+                  onChangeCodeFocus={selectCodeFocus}
                   runtime={runtime}
                   runtimePending={runtimePending}
                   onSelectRuntime={handleSelectRuntime}

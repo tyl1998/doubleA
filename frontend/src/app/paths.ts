@@ -237,15 +237,41 @@ export function loginPath(view: LoginView = 'login'): string {
 }
 
 /**
- * 从 `location` 还原"登录后该回哪去"。
+ * 路由跳转携带的来源状态（`location.state`）。
+ *
+ * - `from`：站内目标路径（`pathname + search`），供登录后回跳或子页（如智能体编辑）保存/取消后返回原页；
+ * - `fromUserId`：仅在**主动退出登录**时附带，记录登出前的用户 id。
+ *   重新登录时若当前账号与 `fromUserId` 一致则恢复到 `from`，若换了另一个账号则忽略 `from` 回 `fallback`（首页）
+ *   —— 避免用户 A 在自己的私有会话 / 管理页登出、用户 B 紧接着登录却直接落到 404/403 页面。
+ *   （`RequireAuth` 被动深链拦截、页面内跳编辑页均不带 `fromUserId`。）
+ */
+export interface RedirectLocationState {
+  from: string
+  fromUserId?: string
+}
+
+/**
+ * 从 `location` 还原"完成后该回哪去"。
  *
  * 只接受**站内路径**（以单个 `/` 开头）：`from` 是放进 `location.state` 的，
  * 而 state 会被 301/分享链接等途径带过来，若直接 `navigate(from)` 就等于开放了一个
  * 任意跳转点（`//evil.com` 会被浏览器当作协议相对 URL 跳到站外）。
+ *
+ * 当 `location.state` 携带非空 `fromUserId`（主动登出记下的原用户）时，必须传入相同的 `viewerUserId`
+ * 才放行回原页面；未传或账号不同一律回 `fallback`。
  */
-export function safeRedirectTarget(location: Location | undefined, fallback = HOME_PATH): string {
-  const from = (location?.state as { from?: unknown } | null)?.from
+export function safeRedirectTarget(
+  location: Location | undefined,
+  fallback = HOME_PATH,
+  viewerUserId?: string,
+): string {
+  const state = location?.state as { from?: unknown; fromUserId?: unknown } | null
+  const from = state?.from
   if (typeof from !== 'string') return fallback
   if (!from.startsWith('/') || from.startsWith('//')) return fallback
+  const fromUserId = state?.fromUserId
+  if (typeof fromUserId === 'string' && fromUserId !== '') {
+    if (viewerUserId === undefined || viewerUserId !== fromUserId) return fallback
+  }
   return from
 }

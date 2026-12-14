@@ -146,6 +146,162 @@ function toolRecord(callId: string, status: 'RUNNING' | 'SUCCESS'): ToolCallReco
   check('纯函数：不改入参数组', records.length === 1)
 }
 
+// ⑤ 文件工具结构化摘要（`toolFileSummary`）与 `createEngineEventMapper` 流式参数进度 + memo 继承
+{
+  const { appMessageText } = await import('@doubulea/shared')
+  const { summarizeSandboxFileTool } = await import('../src/orchestrator/toolFileSummary.ts')
+  const { createEngineEventMapper } = await import('../src/sandbox/map.ts')
+
+  const writeSummary = summarizeSandboxFileTool('write', {
+    path: '/work/src/components/App.tsx',
+    content: 'export function App() {\n  return <div>ok</div>\n}\n',
+  })
+  check(
+    'write 剥除 /work/ 前缀并精确统计逻辑行数（末尾换行不多算 1 行）',
+    writeSummary?.op === 'write' &&
+      writeSummary.path === 'src/components/App.tsx' &&
+      writeSummary.workspacePath === 'src/components/App.tsx' &&
+      writeSummary.totalLines === 3,
+    JSON.stringify(writeSummary),
+  )
+
+  const editSummary = summarizeSandboxFileTool('edit', {
+    path: './src/utils/math.ts',
+    edits: [
+      { oldText: 'const a = 1\nconst b = 2\n', newText: 'const a = 1\nconst b = 20\nconst c = 30\n' },
+      { oldText: 'export { a, b }', newText: 'export { a, b, c }' },
+    ],
+  })
+  check(
+    'edit 多块行级 LCS diff 聚合 +N / -M（+3 / -2）',
+    editSummary?.op === 'edit' &&
+      editSummary.path === 'src/utils/math.ts' &&
+      editSummary.workspacePath === 'src/utils/math.ts' &&
+      editSummary.linesAdded === 3 &&
+      editSummary.linesRemoved === 2,
+    JSON.stringify(editSummary),
+  )
+
+  const legacyEdit = summarizeSandboxFileTool('edit', {
+    path: 'README.md',
+    old_string: 'v1',
+    new_string: 'v2\nv3',
+  })
+  check(
+    'edit 兼容 old_string / new_string 入参形态',
+    legacyEdit?.op === 'edit' && legacyEdit.linesAdded === 2 && legacyEdit.linesRemoved === 1,
+    JSON.stringify(legacyEdit),
+  )
+
+  const externalRead = summarizeSandboxFileTool('read', {
+    path: '/home/agent/.skills/demo/SKILL.md',
+  })
+  check(
+    '工作区外路径只填展示 path、不填 workspacePath（禁止误跳工作区面板）',
+    externalRead?.op === 'read' &&
+      externalRead.path === '/home/agent/.skills/demo/SKILL.md' &&
+      externalRead.workspacePath === undefined,
+    JSON.stringify(externalRead),
+  )
+
+  // 流式参数生成期进度：start → 路径闭合 → 首行 → 满 5 行步长节流
+  const mapper = createEngineEventMapper()
+  const s0 = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_start', toolName: 'write' },
+  })
+  check(
+    'toolcall_start(write) 发准备写入双语 status',
+    s0.events[0]?.name === 'status' &&
+      s0.events[0].data.text === '正在准备写入文件…' &&
+      appMessageText('en', s0.events[0].data.text, s0.events[0].data.msgKey) ===
+        'Preparing to write file…',
+    JSON.stringify(s0.events),
+  )
+
+  // 半截路径未闭合时不提前刷残缺文件名
+  const sHalfPath = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: '{"path":"/work/src/ma' },
+  })
+  check('toolcall_delta 半截路径未闭合时不乱发进度', sHalfPath.events.length === 0)
+
+  const sPathClosed = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: 'in.ts","content":"' },
+  })
+  check(
+    'toolcall_delta 路径闭合后立即刷新文件名（中英双语）',
+    sPathClosed.events[0]?.name === 'status' &&
+      sPathClosed.events[0].data.text === '正在写入 src/main.ts…' &&
+      appMessageText('en', sPathClosed.events[0].data.text, sPathClosed.events[0].data.msgKey) ===
+        'Writing src/main.ts…',
+    JSON.stringify(sPathClosed.events),
+  )
+
+  const sLine1 = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: 'line1\\nline2' },
+  })
+  check(
+    'toolcall_delta 首轮生成正文行立刻反馈行数',
+    sLine1.events[0]?.name === 'status' &&
+      sLine1.events[0].data.text === '正在写入 src/main.ts（已生成 2 行）…',
+    JSON.stringify(sLine1.events),
+  )
+
+  // 仅涨到 4 行（差值 2 < 5）时节流不发
+  const sThrottled = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: '\\nline3\\nline4' },
+  })
+  check('toolcall_delta 行数增幅未满步长时节流跳过', sThrottled.events.length === 0)
+
+  // 涨到 7 行（7 - 2 >= 5）时再次刷新
+  const sLine7 = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: '\\nline5\\nline6\\nline7"}' },
+  })
+  check(
+    'toolcall_delta 跨过 5 行步长后刷新最新行数',
+    sLine7.events[0]?.name === 'status' &&
+      sLine7.events[0].data.text === '正在写入 src/main.ts（已生成 7 行）…' &&
+      appMessageText('en', sLine7.events[0].data.text, sLine7.events[0].data.msgKey) ===
+        'Writing src/main.ts (7 lines generated)…',
+    JSON.stringify(sLine7.events),
+  )
+
+  // tool_execution_start → tool_execution_end 经 memo 保留 fileSummary
+  const execStart = mapper.map({
+    type: 'tool_execution_start',
+    toolCallId: 'call-edit-1',
+    toolName: 'edit',
+    args: {
+      path: '/work/src/main.ts',
+      edits: [{ oldText: 'a\nb\n', newText: 'a\nb1\nb2\n' }],
+    },
+  })
+  const execEnd = mapper.map({
+    type: 'tool_execution_end',
+    toolCallId: 'call-edit-1',
+    toolName: 'edit',
+    isError: false,
+    result: { content: [{ type: 'text', text: 'Updated src/main.ts' }] },
+  })
+  const startCard = execStart.events[0]
+  const endCard = execEnd.events[0]
+  check(
+    'tool_execution_start 与 tool_execution_end 均携带一致的 fileSummary（+2 / -1）',
+    startCard?.name === 'tool_call' &&
+      endCard?.name === 'tool_call' &&
+      startCard.data.fileSummary?.path === 'src/main.ts' &&
+      endCard.data.fileSummary?.linesAdded === 2 &&
+      endCard.data.fileSummary?.linesRemoved === 1 &&
+      execEnd.toolRecord?.fileSummary?.workspacePath === 'src/main.ts',
+    JSON.stringify({ startCard, endCard, toolRecord: execEnd.toolRecord }),
+  )
+}
+
 console.log('')
 console.log(`tool-text-offset-regression：${passed} 通过 / ${failed} 失败`)
 if (failed > 0) process.exitCode = 1

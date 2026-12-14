@@ -269,6 +269,10 @@ export interface AssistantMarkdownProps {
    * 而给整站加 `img-src` 会把一个预览的需求扩散成整个应用的约束（`子方案④` §五 2）。
    */
   components?: Components
+  /** Code 模式下点击文件类工具卡路径时跳转到右侧工作区 */
+  onOpenWorkspaceFile?: ((workspacePath: string) => void) | undefined
+  /** 当前工作区存活路径集合（经 ref 读，不改变 `renderers` 组件引用） */
+  existingWorkspacePaths?: ReadonlySet<string> | undefined
 }
 
 /**
@@ -292,6 +296,8 @@ export function AssistantMarkdown({
   streamingThinkingIndex,
   streaming = false,
   components,
+  onOpenWorkspaceFile,
+  existingWorkspacePaths,
 }: AssistantMarkdownProps) {
   const hasTools = tools !== undefined && tools.length > 0
   const hasThinking = thinkingSegments !== undefined && thinkingSegments.length > 0
@@ -299,6 +305,11 @@ export function AssistantMarkdown({
   /** 最新一份 `callId → 工具`（渲染期写入，闭包里读 —— 见上面的说明） */
   const toolByIdRef = useRef<Map<string, ToolCallView>>(new Map())
   toolByIdRef.current = new Map((tools ?? []).map((tool) => [tool.callId, tool]))
+  /** 工作区跳转回调与存活路径集同样走 ref 注入，确保 `renderers` 闭包引用恒定、不触发子树卸载重挂 */
+  const openWorkspaceFileRef = useRef<((workspacePath: string) => void) | undefined>(undefined)
+  openWorkspaceFileRef.current = onOpenWorkspaceFile
+  const existingWorkspacePathsRef = useRef<ReadonlySet<string> | undefined>(undefined)
+  existingWorkspacePathsRef.current = existingWorkspacePaths
   /** 最新一份思考段（同款：闭包里读 ref，保证 renderer 的 type 稳定） */
   const segmentsRef = useRef<readonly ThinkingSegmentView[]>([])
   segmentsRef.current = thinkingSegments ?? []
@@ -344,7 +355,22 @@ export function AssistantMarkdown({
         const toolId = node?.properties?.['dataToolId']
         if (toolId !== undefined) {
           const tool = toolByIdRef.current.get(String(toolId))
-          if (tool !== undefined) return <ToolCard tool={tool} />
+          if (tool !== undefined) {
+            const wsPaths = existingWorkspacePathsRef.current
+            const wsPath = tool.fileSummary?.workspacePath
+            const fileDeleted =
+              wsPaths !== undefined &&
+              wsPath !== undefined &&
+              tool.status !== 'RUNNING' &&
+              !wsPaths.has(wsPath)
+            return (
+              <ToolCard
+                tool={tool}
+                onOpenWorkspaceFile={openWorkspaceFileRef.current}
+                fileDeleted={fileDeleted}
+              />
+            )
+          }
         }
         const thinkIndex = node?.properties?.['dataThinkIndex']
         if (thinkIndex !== undefined) {

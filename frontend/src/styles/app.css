@@ -43,9 +43,37 @@
   background: var(--paper);
 }
 
-/* 会话栏**整体隐藏**（点击主区左上角那枚浮层按钮切换）：单列铺满，主区占全宽 */
+/* 会话栏外壳：展开时就是栅格的第一列，内部 ConvRail 撑满 */
+.app-shell__rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.app-shell__rail > .convrail { flex: 1 1 auto; min-height: 0; }
+
+/* 会话栏**整体隐藏**（点击主区左上角那枚浮层按钮切换）：单列铺满，主区占全宽。
+   收起后会话栏**不再卸载/display:none**，而是改成左侧悬浮覆盖层 —— 平时滑出视口（不占栅格、
+   不挡点击），悬停左上角开关时滑入预览（`.app-shell--rail-peek`），让用户不必整体展开。 */
 .app-shell--rail-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.app-shell--rail-hidden .convrail { display: none; }
+.app-shell--rail-hidden .app-shell__rail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--convrail-w);
+  z-index: 60;
+  transform: translateX(-100%);
+  pointer-events: none;
+  transition: transform 180ms ease-out;
+}
+.app-shell--rail-peek .app-shell__rail {
+  transform: translateX(0);
+  pointer-events: auto;
+  box-shadow: 14px 0 34px rgba(10, 24, 18, 0.18);
+}
+/* 预览时开关仍浮在左上角（`.app-shell__toggle` z-index 高于本层）——给品牌行让出左侧留白，避免压住图标 */
+.app-shell--rail-peek .convrail__head { padding-left: 52px; }
 
 /* 主区：一列 —— 聊天视图整块铺满（`.chat-home__main`），页面视图是「顶栏 + 可滚动的 `.page`」 */
 .app-shell__main {
@@ -68,7 +96,7 @@
   position: absolute;
   top: var(--sp-3);
   left: var(--sp-3);
-  z-index: 40;
+  z-index: 80;
   display: grid;
   place-items: center;
   width: 32px;
@@ -957,33 +985,6 @@
 .login-squad--shake {
   animation: login-squad-shake 420ms var(--ease-out);
 }
-/* 破格元素：大号描边版本号压住分栏线 */
-.auth__stamp {
-  position: absolute;
-  right: -18px;
-  bottom: var(--sp-7);
-  font-family: var(--font-display);
-  font-size: 112px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.06em;
-  color: transparent;
-  -webkit-text-stroke: 1px var(--rule-strong);
-  background: var(--paper);
-  pointer-events: none;
-}
-.auth__reads {
-  display: grid;
-  gap: var(--sp-3);
-  max-width: 46ch;
-}
-.auth__read {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: var(--sp-4);
-  padding-top: var(--sp-3);
-  border-top: 1px solid var(--rule);
-}
 .auth__panel {
   display: flex;
   flex-direction: column;
@@ -1003,8 +1004,6 @@
   .auth__ident { padding: var(--sp-6) var(--sp-6); border-right: 0; border-bottom: 1px solid var(--rule-strong); }
   .login-squad { min-height: 170px; }
   .login-squad__svg { max-width: 320px; }
-  .auth__reads { margin-top: var(--sp-4); }
-  .auth__stamp { display: none; }
   .auth__panel { padding: var(--sp-7) var(--sp-6) var(--sp-8); }
   .auth__form, .auth__form-wide { max-width: 100%; }
 }
@@ -1357,11 +1356,13 @@
   flex-direction: column;
   gap: 2px;
 }
+.convrail__nav-list > li { min-width: 0; }
 .convrail__nav-item {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
+  min-width: 0;
   min-height: 32px;
   padding: 0 var(--sp-2);
   border: 1px solid transparent;
@@ -1389,7 +1390,7 @@
 }
 .convrail__nav-icon { display: inline-flex; flex: 0 0 auto; color: var(--muted); }
 .convrail__nav-item[data-current='true'] .convrail__nav-icon { color: var(--rail-active-ink); }
-.convrail__nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convrail__nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 待审核数量徽标（Skill 更新建议）：贴在导航项尾部，不参与文案截断 */
 .convrail__nav-badge {
   flex: 0 0 auto;
@@ -1519,6 +1520,71 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
+}
+
+/* 小高度视口（≤ 820px，如 13/14 寸笔记本除去浏览器顶栏后的常见净高）：
+   大屏保持单列 7 行；小高度屏把上层 6 个直达入口切为 3×2 紧凑宫格 + 底部通栏「管理 ▸」（7 行 → 4 行），
+   并适度收紧固定区块留白，为下层会话列表腾出约 165~175px 高度（避免只能露出 2 条会话）。 */
+@media (max-height: 820px) {
+  /* 保持 ≥ 44px 总高（10 + 28 + 6），收起态悬停预览时左上角 32px 开关不会压到下方「新对话」按钮 */
+  .convrail__head {
+    padding-block: 10px 6px;
+  }
+  .convrail__new {
+    padding: 0 var(--sp-3) var(--sp-2);
+  }
+  .convrail__new-btn {
+    min-height: 30px;
+    font-size: var(--fs-sm);
+  }
+  .convrail__nav {
+    padding: var(--sp-1) var(--sp-2) var(--sp-2);
+  }
+  .convrail__nav-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px 4px;
+  }
+  .convrail__nav-manage {
+    grid-column: 1 / -1;
+  }
+  .convrail__nav .convrail__nav-item {
+    min-height: 28px;
+    padding: 0 6px;
+    gap: 6px;
+    font-size: var(--fs-xs);
+  }
+  .convrail__nav .convrail__nav-badge {
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 16px;
+  }
+  .convrail__convos {
+    padding: var(--sp-1) var(--sp-2);
+    gap: 2px;
+  }
+  .convrail__convos-head {
+    padding: var(--sp-1) var(--sp-2) 2px;
+  }
+  .convrail__convos-body {
+    gap: var(--sp-1);
+  }
+  .convrail__group {
+    padding: var(--sp-2) var(--sp-2) 2px;
+  }
+  .convrail .conv__open {
+    padding: var(--sp-2);
+  }
+  .convrail .conv[data-mode='compact'] .conv__open {
+    padding: 6px var(--sp-2);
+  }
+  .convrail .conv[data-mode='compact'] .conv__ops {
+    top: var(--sp-1);
+  }
+  .convrail__foot {
+    padding: 6px var(--sp-3);
+  }
 }
 /* ★ 会话栏的收起/展开已**移出会话栏**（P1-15 R3）：按钮是主区左上角的浮层 `.app-shell__toggle`，
    点击整体隐藏/唤回（`.app-shell--rail-hidden`）。故这里不再有图标条收起态。
@@ -1689,8 +1755,10 @@
 /* TaskAgent 的第三列（`design/styles/components.css` 的 `.chat--with-panel` 同款；P1-15 去掉侧栏列） */
 .chat--with-panel { grid-template-columns: minmax(0, 1fr) var(--panel-w); }
 
-/* Code 模式「专注」（P1-15 · §七 3）：工作区占主区、消息流收成窄条；或反过来收起工作区。 */
-.chat--focus-workspace { grid-template-columns: minmax(360px, 420px) minmax(0, 1fr); }
+/* Code 模式「专注」（P1-15 · §七 3）：工作区占主区、消息流收成窄条；或反过来收起工作区。
+   ⚠️ 2026-12：专注工作区也**由 `--panel-w` 驱动**（面板宽度大 ⇒ 对话自然收窄），这样该态下仍可继续拖拽；
+   宽度由 `ChatPage` 选「专注工作区」时预置成"对话 = 最小宽度"。专注对话仍是显式收起第三列。 */
+.chat--focus-workspace { grid-template-columns: minmax(0, 1fr) var(--panel-w); }
 .chat--focus-chat { grid-template-columns: minmax(0, 1fr); }
 .chat--focus-chat .panel { display: none; }
 /* 专注工作区：对话列被压到 360~420px ⇒ 标题栏 / 输入区收紧内边距，别让控件挤成一团 */
@@ -1923,17 +1991,30 @@
 /* 新会话态 Code 模式的空工作区占位（`WorkspacePanelPlaceholder`）：面板内居中一条说明 */
 .ws__empty { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }
 
-/* 资源管理器 */
+/* 资源管理器（宽度由 `--explorer-w` 驱动，右侧把手可拖拽；`max-width` 保证编辑器永远留出可读宽度） */
 .ws__explorer {
-  flex: 0 0 224px;
-  width: 224px;
+  flex: 0 0 var(--explorer-w, 224px);
+  width: var(--explorer-w, 224px);
+  max-width: calc(100% - 180px);
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--rule);
   background: var(--surface-2);
-  transition: width var(--dur-micro) ease-out, flex-basis var(--dur-micro) ease-out;
 }
+/* 资源管理器 ↔ 编辑器 的分隔把手（向右拖 = 文件树变宽） */
+.ws__explorer-resizer {
+  flex: 0 0 5px;
+  width: 5px;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 3;
+  background: transparent;
+  margin-left: -1px;
+}
+.ws__explorer-resizer:hover,
+.ws__explorer-resizer.is-active { background: var(--accent-rule); }
 /* 文件树行内尺寸（P1-15）：等宽、右对齐，与状态栏同口径 */
 .ws__tree-size { margin-left: auto; flex: 0 0 auto; color: var(--muted-2); font-size: var(--fs-2xs); }
 .ws__explorer-head {
@@ -1974,7 +2055,7 @@
 }
 .ws__tree-row:hover { background: var(--surface-3); }
 .ws__tree-row.is-active { background: var(--accent-wash); color: var(--accent-ink); }
-.ws__tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws__tree-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws__chevron { display: inline-flex; flex: 0 0 12px; width: 12px; align-items: center; justify-content: center; color: var(--muted-2); font-size: 10px; overflow: hidden; }
 .file-glyph { display: inline-flex; }
 /* 拖拽移动的落点高亮：拖到目录（整块子树）/ 拖到根空白区 */
@@ -2301,18 +2382,26 @@
    及其窄屏专属样式随抽屉一并删除。 */
 
 @media (max-width: 1280px) {
-  /* 第三列（Code 工作区 / 非 Code 产物面板）在窄屏一律**常驻并排**：按比例收窄，对话列仍可用 */
+  /* 非 Code 的产物面板在窄屏**常驻并排**：按比例收窄，对话列仍可用 */
   .chat--with-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 44%); }
   .chat--with-panel .panel { display: flex; }
-  /* 窄屏下宽度改由比例决定 ⇒ 横向拖拽把手没有意义，藏掉（避免"拖不动"的迷惑；仅 Code 有把手） */
-  .chat--with-panel .ws-resizer { display: none; }
+  /* ✳ 2026-12（用户反馈：小屏根本拖不动）：**Code 工作区在窄屏仍由 `--panel-w` 驱动**，
+     不再被上面的 44% 覆盖、也不再藏掉把手 —— 这样 Mac 小屏 / 窗口化时同样可以拖拽。
+     （夹具：JS 侧 `clampWorkspacePanelWidth` 保证对话区不小于最小宽度、面板不小于下限。） */
+  .chat--code.chat--with-panel,
+  .chat--code.chat--with-panel.chat--focus-workspace {
+    grid-template-columns: minmax(0, 1fr) var(--panel-w);
+  }
   /* 专注对话：显式收起第三列（特异度要压过上面的并排规则） */
   .chat--with-panel.chat--focus-chat { grid-template-columns: minmax(0, 1fr); }
   .chat--with-panel.chat--focus-chat .panel { display: none; }
-  /* 专注工作区：对话列压到窄条，工作区占主区（仅 Code 模式会出现该专注态） */
-  .chat--code.chat--with-panel.chat--focus-workspace {
-    grid-template-columns: minmax(260px, 38%) minmax(0, 1fr);
-  }
+}
+
+/* 手机（≤720）：并排两列太挤 ⇒ 第三列回到按比例收窄，且不做横向拖拽（触屏本就没有 hover 把手） */
+@media (max-width: 720px) {
+  .chat--code.chat--with-panel,
+  .chat--code.chat--with-panel.chat--focus-workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 44%); }
+  .chat--with-panel .ws-resizer { display: none; }
 }
 
 /* ── 会话侧栏（P0-1-34）───────────────────────────────────────────────────── */
@@ -2710,6 +2799,90 @@
   white-space: nowrap;
   flex: 1 1 auto;
   min-width: 0;
+}
+.tool__file-op {
+  flex: 0 0 auto;
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  color: var(--ink-2);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.tool__file-path {
+  color: var(--ink);
+  font-weight: 500;
+}
+.tool__file-path--deleted {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+.tool__file-deleted {
+  flex: 0 0 auto;
+  padding: 1px var(--sp-2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.tool__file-link {
+  display: inline;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.tool__file-link:hover {
+  text-decoration-color: var(--accent);
+}
+.tool__file-stats {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tool__diff-add {
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+}
+.tool__diff-del {
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+.tool__diff-lines {
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  color: var(--ink-2);
+  font-weight: 500;
 }
 .tool__head-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); flex: 0 0 auto; }
 .tool__body {

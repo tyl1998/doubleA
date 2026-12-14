@@ -59,6 +59,7 @@ import type {
   SseToolCallPayload,
   ToolCallKind,
   ToolCallStatus,
+  ToolFileSummary,
 } from '@doubulea/shared'
 
 /** 工具卡片的视图状态（`sseToolCallPayloadSchema` 的直译，`output` 在 `RUNNING` 时缺省） */
@@ -91,6 +92,8 @@ export interface ToolCallView {
   kind: ToolCallKind
   status: ToolCallStatus
   inputSummary: string
+  /** 沙箱文件工具（`write` / `edit` / `read`）的结构化路径与行数摘要（流式与落库历史共用） */
+  fileSummary?: ToolFileSummary
   /** 工具卡在助手正文中的 UTF-16 字符偏移；旧消息缺省时按正文前渲染。 */
   textOffset?: number
   /**
@@ -235,6 +238,8 @@ export interface ChatMessageView {
    * 只有流式助手消息有；一旦真实内容（正文/思考/工具卡）到达就被清掉。
    */
   statusText?: string
+  /** `statusText` 对应的结构化多语言 key（存在时按当前语言实时翻译，缺失时回退 `statusText`） */
+  statusMsgKey?: AppMessagePayload
   /**
    * 本轮开始的时刻（ISO 8601；只在**流式**助手消息上有，给"已用时 Ns"计时器用）。
    * 历史消息没有它（历史用 `createdAt`），故计时器只在流式中出现。
@@ -301,6 +306,7 @@ export function toolViewFromEvent(payload: SseToolCallPayload): ToolCallView {
     kind: payload.kind,
     status: payload.status,
     inputSummary: payload.inputSummary,
+    ...(payload.fileSummary === undefined ? {} : { fileSummary: payload.fileSummary }),
     ...(payload.textOffset === undefined ? {} : { textOffset: payload.textOffset }),
     // ⚠️ `seq` 必须带（2026-10-21 漏过一处）：内联时间线靠它定"同偏移时谁先谁后"。
     //    丢掉它 ⇒ 工具卡退化成"按数组下标"排序，而思考段用的是全局 seq ⇒ 流式中就能看到
@@ -380,6 +386,8 @@ function pickToolCalls(source: Record<string, unknown>): ToolCallView[] {
     const parsed = toolCallRecordSchema.safeParse(entry)
     if (!parsed.success) continue
     const record = parsed.data
+    const prev = byCallId.get(record.callId)
+    const fileSummary = record.fileSummary ?? prev?.fileSummary
     byCallId.set(record.callId, {
       callId: record.callId,
       toolName: record.toolName,
@@ -388,6 +396,7 @@ function pickToolCalls(source: Record<string, unknown>): ToolCallView[] {
       kind: record.kind,
       status: record.status,
       inputSummary: record.inputSummary,
+      ...(fileSummary === undefined ? {} : { fileSummary }),
       ...(record.textOffset === undefined ? {} : { textOffset: record.textOffset }),
       ...(record.seq === undefined ? {} : { seq: record.seq }),
       ...(record.output === undefined ? {} : { output: record.output }),
@@ -656,4 +665,145 @@ export function openingView(openingRemarks: string | null | undefined): ChatMess
     status: 'complete',
     plain: true,
   }
+}
+
+/**
+ * 会话流式 / 后台生成的已用时文案（满 1 分钟进位为"分 + 秒"）。
+ *
+ * - `< 60s`：` · 已用时 45 秒`（en：` · 45s elapsed`）
+ * - `≥ 60s`：` · 已用时 2 分 15 秒`（en：` · 2m 15s elapsed`）
+ */
+export function formatAssistantElapsed(totalSeconds: number, locale: Locale): string {
+  const safe = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0
+  if (safe < 60) {
+    return translate(locale, 'assistant.elapsed', { seconds: safe })
+  }
+  const minutes = Math.floor(safe / 60)
+  const seconds = safe % 60
+  return translate(locale, 'assistant.elapsedMinutesSeconds', { minutes, seconds })
+}
+
+function isJsonSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d
+}
+
+/**
+ * 从可能已被 `summarizeToolInput` 截断（末尾带 `…`）的 JSON 摘要里解出指定字符串字段。
+ * 既支持合法完整 JSON，也支持截断到半截的字符串字面量（自动处理转义序列与截断尾部）。
+ */
+function extractJsonStringFieldPreview(
+  summary: string,
+  fieldName: string,
+): { value: string; truncated: boolean } | null {
+  try {
+    const parsed: unknown = JSON.parse(summary)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const val = (parsed as Record<string, unknown>)[fieldName]
+      if (typeof val === 'string') return { value: val, truncated: false }
+    }
+  } catch {
+    // 摘要被截断为半截 JSON 时走下方字符级反转义提取
+  }
+
+  const trimmedEnd = summary.endsWith('…') ? summary.slice(0, -1) : summary
+  const needle = `"${fieldName}"`
+  let searchFrom = 0
+  while (searchFrom < trimmedEnd.length) {
+    const keyIdx = trimmedEnd.indexOf(needle, searchFrom)
+    if (keyIdx === -1) return null
+    let cursor = keyIdx + needle.length
+    while (cursor < trimmedEnd.length && isJsonSpace(trimmedEnd.charCodeAt(cursor))) {
+      cursor += 1
+    }
+    if (trimmedEnd[cursor] !== ':') {
+      searchFrom = keyIdx + needle.length
+      continue
+    }
+    cursor += 1
+    while (cursor < trimmedEnd.length && isJsonSpace(trimmedEnd.charCodeAt(cursor))) {
+      cursor += 1
+    }
+    if (trimmedEnd[cursor] !== '"') {
+      searchFrom = cursor
+      continue
+    }
+    cursor += 1
+
+    let out = ''
+    let closed = false
+    while (cursor < trimmedEnd.length) {
+      const ch = trimmedEnd[cursor]
+      if (ch === undefined) break
+      if (ch === '"') {
+        closed = true
+        break
+      }
+      if (ch === '\\') {
+        const next = trimmedEnd[cursor + 1]
+        if (next === undefined) break
+        if (next === '"' || next === '\\' || next === '/') {
+          out += next
+          cursor += 2
+          continue
+        }
+        if (next === 'n') {
+          out += '\n'
+          cursor += 2
+          continue
+        }
+        if (next === 'r') {
+          out += '\r'
+          cursor += 2
+          continue
+        }
+        if (next === 't') {
+          out += '\t'
+          cursor += 2
+          continue
+        }
+        if (next === 'b' || next === 'f') {
+          cursor += 2
+          continue
+        }
+        if (next === 'u') {
+          const hex = trimmedEnd.slice(cursor + 2, cursor + 6)
+          if (/^[0-9a-fA-F]{4}$/u.test(hex)) {
+            out += String.fromCharCode(Number.parseInt(hex, 16))
+            cursor += 6
+            continue
+          }
+          break
+        }
+        out += next
+        cursor += 2
+        continue
+      }
+      out += ch
+      cursor += 1
+    }
+    return { value: out, truncated: !closed }
+  }
+  return null
+}
+
+/**
+ * 为沙箱 `bash` 工具卡头部提取去噪后的单行命令预览：
+ * 剥除外层 `{"command":"..."}` JSON 包装与转义、收敛换行符为 ` ↵ `，并折叠容器 `/work/` 前缀。
+ * 非沙箱 `bash` 或无法提取时返回 `null`（调用方回退原始 `inputSummary`）。
+ */
+export function formatBashCommandSummary(tool: {
+  kind: ToolCallKind
+  toolName: string
+  inputSummary: string
+}): string | null {
+  if (tool.kind !== 'SANDBOX' || tool.toolName !== 'bash') return null
+  const extracted = extractJsonStringFieldPreview(tool.inputSummary, 'command')
+  if (extracted === null) return null
+
+  const cleaned = extracted.value
+    .replace(/(^|[\s"'=])\/work\//gu, '$1')
+    .replace(/\s*\r?\n\s*/gu, ' ↵ ')
+    .trim()
+  if (cleaned === '') return null
+  return extracted.truncated && !cleaned.endsWith('…') ? `${cleaned}…` : cleaned
 }

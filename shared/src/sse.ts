@@ -59,6 +59,8 @@
 
 import { z } from 'zod'
 
+import type { AppMessageParams } from './i18n/appMessage.js'
+import { translate, type MessageKey } from './i18n/index.js'
 import { validationMessage } from './i18n/validation.js'
 
 import {
@@ -335,8 +337,30 @@ export type SseQueuedPayload = z.infer<typeof sseQueuedPayloadSchema>
  * 不参与断线重连（`/active` 快照有自己的 `queuedPosition` / `currentTool`），
  * 断了重连靠历史补齐，历史里没有这条中间态是**刻意的**。
  */
-export const sseStatusPayloadSchema = z.object({ text: z.string() })
+export const sseStatusPayloadSchema = z.object({
+  text: z.string(),
+  /**
+   * 进度文案的结构化多语言形态（可选；与 `sseErrorPayloadSchema.msgKey` 同构）。
+   * 有它时前端按当前语言渲染，缺失时回退 `text`（中文正文）。
+   */
+  msgKey: z
+    .object({
+      key: z.string(),
+      params: z.record(z.union([z.string(), z.number()])).optional(),
+    })
+    .optional(),
+})
 export type SseStatusPayload = z.infer<typeof sseStatusPayloadSchema>
+
+/**
+ * 构造双写 `status` 载荷：`text` 按中文渲染供日志与旧客户端兜底，`msgKey` 供前端按当前语言实时翻译。
+ */
+export function sseStatusPayload(key: MessageKey, params?: AppMessageParams): SseStatusPayload {
+  return {
+    text: translate('zh', key, params),
+    msgKey: params === undefined ? { key } : { key, params },
+  }
+}
 
 /**
  * `steer`：一条**已投递给运行中 agent 的用户插话**（P1-9 · P4 · R1）。

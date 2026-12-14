@@ -69,7 +69,7 @@ import {
   type AgentItem,
 } from '@doubulea/shared'
 import { useState, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import { useAgent, useCreateAgent, useReplaceAgentComponents, useUpdateAgent } from '../../api/agents.js'
 import { describeError } from '../../api/client.js'
@@ -82,7 +82,7 @@ import { useAvailableChatModels } from '../../api/models.js'
 import { useFeedback } from '../../app/feedback.js'
 import { usePageCrumb } from '../../app/crumbContext.js'
 import { useT } from '../../app/i18n.js'
-import { AGENTS_PATH, chatPath, credentialsPath, credentialsSectionPath } from '../../app/paths.js'
+import { AGENTS_PATH, chatPath, credentialsPath, credentialsSectionPath, safeRedirectTarget } from '../../app/paths.js'
 import { AudiencePicker } from '../../components/AudiencePicker.js'
 import { ComponentPickList } from '../../components/ComponentPickList.js'
 import { ErrorState, TableSkeleton } from '../../components/ListStates.js'
@@ -237,8 +237,11 @@ function toFailures(sections: readonly AgentSectionKey[], error: unknown): SaveF
 /** `shared` 的 `GUIDE_QUESTION_MAX_CHARS` 之外，单条引导问题在这里没有额外约束 */
 function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const feedback = useFeedback()
   const { t, locale } = useT()
+  /** 从会话内进入编辑页时保存/取消后返回原会话；列表页或直接打开 URL 时兜底回智能体列表 */
+  const backTarget = safeRedirectTarget(location, AGENTS_PATH)
 
   const createAgent = useCreateAgent()
   const updateAgent = useUpdateAgent()
@@ -387,8 +390,11 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
             <Link to={chatPath(initialItem.id)}>
               <Button type="primary">{t('agentForm.openSession')}</Button>
             </Link>
-            <Link to={AGENTS_PATH}>
-              <Button>{t('agentForm.backToList')}</Button>
+            <Link
+              to={backTarget}
+              state={backTarget.startsWith('/c/') ? { agentId: initialItem.id } : undefined}
+            >
+              <Button>{backTarget === AGENTS_PATH ? t('agentForm.backToList') : t('common.back')}</Button>
             </Link>
           </div>
 
@@ -497,7 +503,10 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
     }
 
     feedback.ok(initialItem === undefined ? t('agentForm.created') : t('agentForm.saved'))
-    navigate(AGENTS_PATH)
+    const returnAgentId = currentId ?? item?.id
+    const backState =
+      returnAgentId !== undefined && backTarget.startsWith('/c/') ? { agentId: returnAgentId } : undefined
+    navigate(backTarget, backState === undefined ? undefined : { state: backState })
   }
 
   // ───────────────────────── 渲染 ─────────────────────────
@@ -1139,7 +1148,10 @@ function AgentForm({ initialItem }: { initialItem?: AgentItem }) {
                   })}
               </span>
               <div className="row u-right" style={{ gap: 'var(--sp-3)' }}>
-                <Link to={AGENTS_PATH}>
+                <Link
+                  to={backTarget}
+                  state={item !== undefined && backTarget.startsWith('/c/') ? { agentId: item.id } : undefined}
+                >
                   <Button type="text">{t('common.cancel')}</Button>
                 </Link>
                 <Button type="primary" htmlType="submit" loading={saving}>

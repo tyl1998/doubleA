@@ -83,9 +83,14 @@ import type {
   SseToolCallPayload,
   ToolCallKind,
   ToolCallRecord,
+  ToolFileSummary,
 } from '@doubulea/shared'
 
 import { summarizeToolInput, truncateToolResult } from '../orchestrator/chatContext.js'
+import {
+  createStreamingToolCallTracker,
+  summarizeSandboxFileTool,
+} from '../orchestrator/toolFileSummary.js'
 import type { PiSessionEvent } from './bridge.js'
 
 // ───────────────────────────── 常量 ─────────────────────────────
@@ -246,8 +251,10 @@ const ENGINE_TURN_END = 'turn_end'
 /** `message_update.assistantMessageEvent` 里我们真的要用的两个子类型 */
 const ASSISTANT_TEXT_DELTA = 'text_delta'
 const ASSISTANT_THINKING_DELTA = 'thinking_delta'
-/** 工具参数开始生成（只用来发一条进度 `status`，不发卡片 —— 见文件头 ②） */
+/** 工具参数生成期子事件（只发节流后的进度 `status`，不发卡片 —— 见文件头 ②） */
 const ASSISTANT_TOOLCALL_START = 'toolcall_start'
+const ASSISTANT_TOOLCALL_DELTA = 'toolcall_delta'
+const ASSISTANT_TOOLCALL_END = 'toolcall_end'
 
 
 // ───────────────────────────── 形状 ─────────────────────────────
@@ -415,8 +422,11 @@ export function engineTurnBoundaryOf(event: PiSessionEvent): 'start' | 'end' | n
  * @param options 见 {@link EngineEventMapperOptions} —— 唯一一项是 MCP 工具的反查解析器
  */
 export function createEngineEventMapper(options: EngineEventMapperOptions = {}): EngineEventMapper {
-  /** `callId → 卡片那一行摘要 + 完整入参`（end 帧要用回它） */
-  const memo = new Map<string, { inputSummary: string; args: string }>()
+  /** `callId → 卡片那一行摘要 + 完整入参 + 文件摘要`（end 帧要用回它） */
+  const memo = new Map<
+    string,
+    { inputSummary: string; args: string; fileSummary?: ToolFileSummary }
+  >()
   /** 已经见过 `turn_start` 没有（第一个 turn 的思考就是第 1 段，无需标 `newSegment`） */
   let seenTurnStart = false
   /**
@@ -464,7 +474,10 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
     return { toolName: engineToolName, serverName: SANDBOX_TOOL_SERVER_NAME }
   }
 
-  function remember(callId: string, entry: { inputSummary: string; args: string }): void {
+  function remember(
+    callId: string,
+    entry: { inputSummary: string; args: string; fileSummary?: ToolFileSummary },
+  ): void {
     // 先删后插：让 `Map` 的插入顺序表达"最近用过"，下面按它淘汰最旧的一条
     memo.delete(callId)
     memo.set(callId, entry)
@@ -474,6 +487,15 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
       memo.delete(oldest.value)
     }
   }
+
+  const streamingToolTracker = createStreamingToolCallTracker((engineToolName) => {
+    const identity = toolIdentity(engineToolName)
+    const face = toolFace(identity, engineToolName)
+    return {
+      displayToolName: face.toolName,
+      isSandboxNative: identity.kind === SANDBOX_TOOL_KIND,
+    }
+  })
 
   function mapMessageUpdate(event: PiSessionEvent): EngineEventMapping {
     const usage = readEngineUsage(event.usage)
@@ -496,22 +518,24 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
     if (innerType === ASSISTANT_TOOLCALL_START) {
       // 工具**参数生成期**的进度提示（不是卡片，见文件头 ②）：写文件的参数可能要流几十秒，
       // 这期间没有任何 delta / 卡片，界面唯一在动的就是 `status` 那一行。
-      const toolName = inner === null ? null : stringOf(inner.toolName)
+      const status = streamingToolTracker.onStart(inner, event.message)
       return {
-        events: [
-          {
-            name: 'status',
-            data: {
-              text:
-                toolName === null
-                  ? '模型正在生成工具调用参数…'
-                  : `模型正在生成 ${toolName} 的工具调用参数…`,
-            },
-          },
-        ],
+        events: [{ name: 'status', data: status }],
         usage,
         known: true,
       }
+    }
+    if (innerType === ASSISTANT_TOOLCALL_DELTA) {
+      const status = streamingToolTracker.onDelta(inner, event.message)
+      return {
+        events: status === null ? [] : [{ name: 'status', data: status }],
+        usage,
+        known: true,
+      }
+    }
+    if (innerType === ASSISTANT_TOOLCALL_END) {
+      streamingToolTracker.reset()
+      return { events: [], usage, known: true }
     }
     /**
      * 其余子类型：`*_start` / `*_end` / `toolcall_*` / provider 级的 `done`·`error`。
@@ -542,15 +566,22 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
       }
     }
 
+    streamingToolTracker.reset()
     const args = asRecord(event.args) ?? {}
     const inputSummary = summarizeToolInput(args)
-    // 完整入参落进记忆：`tool_execution_end` 要用它补 `arguments`（那一条事件不带 `args`）
-    const serialized = serializeArgs(args)
-    remember(callId, { inputSummary, args: serialized })
-
     // ★ 反查（P0-3-9b）：是"我们下发给容器的 MCP / 内置工具"就换成对应卡，否则照旧 SANDBOX
     const identity = toolIdentity(toolName)
     const face = toolFace(identity, toolName)
+    const fileSummary =
+      identity.kind === SANDBOX_TOOL_KIND ? summarizeSandboxFileTool(toolName, args) : undefined
+    // 完整入参 + 文件摘要落进记忆：`tool_execution_end` 不带 `args`，要用它补齐终态卡
+    const serialized = serializeArgs(args)
+    remember(callId, {
+      inputSummary,
+      args: serialized,
+      ...(fileSummary === undefined ? {} : { fileSummary }),
+    })
+
     const payload: SseToolCallPayload = {
       callId,
       toolName: face.toolName,
@@ -560,6 +591,7 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
       kind: identity.kind,
       status: 'RUNNING',
       inputSummary,
+      ...(fileSummary === undefined ? {} : { fileSummary }),
     }
     return {
       events: [{ name: 'tool_call', data: payload }],
@@ -633,6 +665,7 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
       // 摘要取**记忆**里的那一份：end 事件自己没有 `args`，而前端按 `callId` upsert
       // ⇒ 这里给空串会把 start 那帧已经显示出来的摘要抹掉（卡片上"参数"那一行突然空了）
       inputSummary: remembered?.inputSummary ?? '',
+      ...(remembered?.fileSummary === undefined ? {} : { fileSummary: remembered.fileSummary }),
       output,
     }
     return {
@@ -679,12 +712,16 @@ export function createEngineEventMapper(options: EngineEventMapperOptions = {}):
         case ENGINE_TOOL_EXECUTION_END:
           return mapToolExecutionEnd(event)
         case ENGINE_TURN_START: {
+          streamingToolTracker.reset()
           // 第一个 turn 的思考就是第 1 段；之后的 turn 等它的第一段思考到了再标（惰性，见字段注释）
           const first = !seenTurnStart
           seenTurnStart = true
           if (!first) pendingThinkingSegment = true
           return { events: [], usage: null, known: true }
         }
+        case ENGINE_TURN_END:
+          streamingToolTracker.reset()
+          return { events: [], usage: null, known: true }
         case ENGINE_QUEUE_UPDATE:
           return mapQueueUpdate(event)
         default:

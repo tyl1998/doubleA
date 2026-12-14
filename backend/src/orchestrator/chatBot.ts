@@ -89,6 +89,7 @@ import { appMsg,
   buildSkillOpenAiTools,
   pinnedMcpToolNamesFromConfig,
   skillVersionFromConfig,
+  sseStatusPayload,
   type CitationItem,
   type ErrorCode,
   type RetrievalHit,
@@ -708,7 +709,9 @@ export const chatBotProducer: ChatProducer = async (input) => {
         // 让占位/进度行有话说，而不是干等一个转圈。
         enqueue({
           name: 'status',
-          data: { text: toolRounds === 0 ? '模型正在思考…' : '模型正在根据工具结果继续…' },
+          data: sseStatusPayload(
+            toolRounds === 0 ? 'assistant.statusThinking' : 'assistant.statusContinuing',
+          ),
         })
         upstreamRounds += 1
         const round = await chatStream(

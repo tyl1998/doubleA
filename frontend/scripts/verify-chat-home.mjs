@@ -85,12 +85,15 @@ function notIncludes(haystack, needle, message) {
 
 // ───────────────────────────── 被测模块 ─────────────────────────────
 
-const { chatPath, conversationPath, newConversationPath, AGENTS_PATH, HOME_PATH } = await import('../src/app/paths.ts')
+const { chatPath, conversationPath, newConversationPath, AGENTS_PATH, HOME_PATH, safeRedirectTarget } =
+  await import('../src/app/paths.ts')
 const { isChatHomePath, conversationIdFromPath } = await import('../src/app/paths.ts')
 const { conversationItemView, groupConversationViews } = await import('../src/features/chat/conversationList.ts')
 const {
   WORKSPACE_PANEL_DEFAULT_W,
   WORKSPACE_PANEL_MIN_W,
+  WORKSPACE_PANEL_MAX_W,
+  WORKSPACE_CHAT_MIN_W,
   clampWorkspacePanelWidth,
 } = await import('../src/features/chat/workspaceModel.ts')
 const { formatBytes } = await import('../src/app/format.ts')
@@ -140,6 +143,44 @@ it('A5 `conversationIdFromPath` 从 `/c/:id` 还原会话 id（与 conversationP
   eq(conversationIdFromPath('/c/'), undefined, '空 id 视为没有')
 })
 
+it('A6 `safeRedirectTarget`：校验站内回跳路径，且主动登出仅同账号恢复原页、换号回默认页', () => {
+  const loc = (state) => ({ pathname: '/login', search: '', hash: '', key: 'k', state })
+  eq(safeRedirectTarget(undefined), HOME_PATH, '无 location ⇒ 默认首页')
+  eq(safeRedirectTarget(loc(null), AGENTS_PATH), AGENTS_PATH, '无 state ⇒ 指定 fallback')
+  eq(safeRedirectTarget(loc({ from: '//evil.example/x' })), HOME_PATH, '协议相对站外地址被拦下')
+  eq(safeRedirectTarget(loc({ from: 'https://evil.example' })), HOME_PATH, '完整站外 URL 被拦下')
+  // 页面内回跳（如会话进智能体编辑页）与 RequireAuth 被动拦截：不带 fromUserId ⇒ 直接恢复
+  eq(safeRedirectTarget(loc({ from: '/c/conv-9' }), AGENTS_PATH), '/c/conv-9', '会话进编辑页后回原会话')
+  eq(safeRedirectTarget(loc({ from: '/knowledge?q=1' }), HOME_PATH, 'user-b'), '/knowledge?q=1', '被动深链任意登录可回')
+  // 主动退出登录携带 fromUserId：同账号恢复原页，换账号回默认首页
+  eq(
+    safeRedirectTarget(loc({ from: '/c/conv-9', fromUserId: 'user-a' }), HOME_PATH, 'user-a'),
+    '/c/conv-9',
+    '同账号重登 ⇒ 回登出前页面',
+  )
+  eq(
+    safeRedirectTarget(loc({ from: '/c/conv-9', fromUserId: 'user-a' }), HOME_PATH, 'user-b'),
+    HOME_PATH,
+    '换账号重登 ⇒ 回默认首页（不跳前人私有页）',
+  )
+  eq(
+    safeRedirectTarget(loc({ from: '/admin/users', fromUserId: 'user-a' }), HOME_PATH),
+    HOME_PATH,
+    '携带 fromUserId 但未提供当前用户 ⇒ 回默认首页',
+  )
+})
+
+it('A7 会话进智能体编辑回跳 & 主动登出同账号恢复链路接线', () => {
+  const chatPage = read('../src/pages/chat/ChatPage.tsx')
+  includes(chatPage, 'from: chatPath(agent.id, conversationId)', '会话设置入口携带当前会话路径')
+  const agentForm = read('../src/pages/agents/AgentFormPage.tsx')
+  includes(agentForm, 'const backTarget = safeRedirectTarget(location, AGENTS_PATH)', '编辑页优先回来源会话、兜底回列表')
+  const userMenu = read('../src/app/UserMenu.tsx')
+  includes(userMenu, 'fromUserId: user.id', '主动登出记录当前账号与所在页面')
+  const loginPage = read('../src/pages/login/LoginPage.tsx')
+  includes(loginPage, 'safeRedirectTarget(location, HOME_PATH, authenticated.id)', '登录成功按当前账号匹配回跳')
+})
+
 // ───────────────────────────── B 跨智能体会话视图 ─────────────────────────────
 
 console.log(`\n${c.b}── B 跨智能体会话视图（ConvRail 的读数来源）──${c.x}`)
@@ -183,15 +224,16 @@ it('B2 分组契约不变：拼接各组 = 入参原序（一列都不动）', (
 
 console.log(`\n${c.b}── C Code 模式列宽 / 体积口径（§七）──${c.x}`)
 
-it('C1 面板默认 640 / 下限 560（编辑器有效宽度有下限）', () => {
+it('C1 面板默认 640 / 下限 300（可收窄以拉宽对话区）', () => {
   eq(WORKSPACE_PANEL_DEFAULT_W, 640, '默认宽度')
-  eq(WORKSPACE_PANEL_MIN_W, 560, '下限')
+  eq(WORKSPACE_PANEL_MIN_W, 300, '下限')
   assert(WORKSPACE_PANEL_DEFAULT_W >= WORKSPACE_PANEL_MIN_W, '默认不得低于下限')
 })
 
-it('C2 夹取区间仍自洽（拖到极小 ⇒ 抬到下限）', () => {
+it('C2 夹取区间仍自洽（拖到极小 ⇒ 抬到下限；拖到极宽 ⇒ 压到 视口−对话最小宽）', () => {
   eq(clampWorkspacePanelWidth(10, 1600), WORKSPACE_PANEL_MIN_W, '低于下限 → 抬到下限')
-  assert(clampWorkspacePanelWidth(2000, 1600) <= 900, '高过上限 → 压到上限')
+  eq(clampWorkspacePanelWidth(2000, 1600), 1600 - WORKSPACE_CHAT_MIN_W, '高过上限 → 压到 视口−对话最小宽')
+  assert(clampWorkspacePanelWidth(2000, 1600) <= WORKSPACE_PANEL_MAX_W, '不超过绝对上限')
 })
 
 it('C3 体积口径唯一：`formatBytes` 到 GB；全仓没有第二份 `formatSize`', () => {
@@ -422,12 +464,18 @@ it('G3 会话分组（今天 / 更早）标题可点击收缩', () => {
   includes(convRail, 'toggleGroup', '点标题切换收缩')
 })
 
-it('G4 平台功能按内容固定高（不出滑块）；会话为唯一伸缩轴', () => {
+it('G4 平台功能按内容固定高（不出滑块）；会话为唯一伸缩轴；小高度视口自动切 2 列宫格', () => {
   const css = read('../src/styles/app.css')
+  const convRail = read('../src/features/chat/ConvRail.tsx')
   // 上层固定：`flex: 0 0 auto` 且**不再**有滚动（用户口径"顶层功能区固定死，不要有滑块"）
   includes(css, '.convrail__nav {\n  flex: 0 0 auto;', '平台功能固定高')
   includes(css, '.convrail__convos {\n  flex: 1 1 auto;', '会话占满剩余高度')
   notIncludes(css, 'flex: 35 35 0;', '旧的 35% 伸缩比已删')
+  // 小高度视口（≤ 820px）：6 个直达项切 3×2 宫格，「管理 ▸」通栏占满两列以释放会话列表高度
+  includes(css, '@media (max-height: 820px)', '小高度视口响应式收紧')
+  includes(css, 'grid-template-columns: repeat(2, minmax(0, 1fr));', '小高度视口切换 2 列宫格')
+  includes(convRail, 'convrail__nav-manage', '管理项带通栏挂点类名')
+  includes(css, '.convrail__nav-manage {\n    grid-column: 1 / -1;', '管理项在 2 列宫格下通栏')
 })
 
 it('G5 会话历史：卡片样式切换 + 滑块仅 hover 显形', () => {

@@ -40,7 +40,7 @@
  * 3. **全局服务状态灯 / 用户菜单** —— 住在 `ConvRail` 底部（`ServiceLed` / `UserMenu`），单处口径。
  */
 
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 
@@ -50,6 +50,9 @@ import { PageCrumbContext } from './crumbContext.js'
 import { useT } from './i18n.js'
 import { crumbBaseForPath, matchNavItem } from './nav.js'
 import { conversationIdFromPath, isChatHomePath } from './paths.js'
+
+/** 会话栏收起状态的 `localStorage` 键（刷新后保持收起 / 展开） */
+const RAIL_HIDDEN_STORAGE_KEY = 'doubulea.railHidden'
 
 /**
  * 顶栏的「快捷页面导航」（面包屑）。
@@ -99,8 +102,55 @@ export function AppShell() {
    * 会话栏是否**整体隐藏**（默认显示）。P1-15 修订 R3：收起/展开按钮从会话栏内部搬到**主区左上角浮层**
    * （见下面的 `.app-shell__toggle`），点击即在"显示 / 完全隐藏"之间切换（不再收成图标条）。
    * 本组件跨路由常驻，故状态天然保持 —— 切聊天/管理页都不复位。
+   * ⚠️ 2026-12：用户要求**刷新后保持收起态** ⇒ 写进 `localStorage`（`doubulea.railHidden`）。
    */
-  const [railHidden, setRailHidden] = useState(false)
+  const [railHidden, setRailHidden] = useState(() => {
+    try {
+      return window.localStorage.getItem(RAIL_HIDDEN_STORAGE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RAIL_HIDDEN_STORAGE_KEY, railHidden ? '1' : '0')
+    } catch {
+      // 隐私模式 / 存储被禁用：忽略（记忆是锦上添花）
+    }
+  }, [railHidden])
+  /**
+   * 会话栏**收起后的悬停预览**：收起时把鼠标移到左上角的开关按钮上，会话栏从左侧悬浮滑入，
+   * 让用户不用整体展开也能看到 / 点选历史（移开即滑出）。仅在 `railHidden` 时生效。
+   */
+  const [railPeek, setRailPeek] = useState(false)
+  const peekCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 取消"延迟收起"（移入开关或预览面板时调用） */
+  const cancelPeekClose = (): void => {
+    if (peekCloseTimer.current !== null) {
+      clearTimeout(peekCloseTimer.current)
+      peekCloseTimer.current = null
+    }
+  }
+  /** 打开预览（仅收起态生效）：移入即滑入 */
+  const openRailPeek = (): void => {
+    cancelPeekClose()
+    if (railHidden) setRailPeek(true)
+  }
+  /** 延迟收起预览：留一点余量给"从开关滑入面板"的过渡，避免闪一下 */
+  const scheduleRailPeekClose = (): void => {
+    if (!railHidden) return
+    cancelPeekClose()
+    peekCloseTimer.current = setTimeout(() => {
+      setRailPeek(false)
+      peekCloseTimer.current = null
+    }, 160)
+  }
+  useEffect(
+    () => () => {
+      if (peekCloseTimer.current !== null) clearTimeout(peekCloseTimer.current)
+    },
+    [],
+  )
   /** 二级页上报给顶栏面包屑的**细节段**（见 `crumbContext.ts`） */
   const [crumbDetail, setCrumbDetail] = useState<string | null>(null)
   // 退出登录后 queryClient 被 clear，本组件可能在卸载前再渲染一次 ⇒ 兜一下 undefined
@@ -112,18 +162,37 @@ export function AppShell() {
 
   return (
     <PageCrumbContext.Provider value={setCrumbDetail}>
-      <div className={`app-shell${railHidden ? ' app-shell--rail-hidden' : ''}`}>
-        <ConvRail conversationId={conversationIdFromPath(pathname)} />
+      <div
+        className={`app-shell${railHidden ? ' app-shell--rail-hidden' : ''}${
+          railHidden && railPeek ? ' app-shell--rail-peek' : ''
+        }`}
+      >
+        {/* 会话栏外壳：展开时占一列；收起时变成左侧悬浮覆盖层（见 app.css `--rail-hidden`），
+            悬停左上角开关或本层即可滑入预览（`--rail-peek`）。 */}
+        <div
+          className="app-shell__rail"
+          onMouseEnter={openRailPeek}
+          onMouseLeave={scheduleRailPeekClose}
+        >
+          <ConvRail conversationId={conversationIdFromPath(pathname)} />
+        </div>
 
         <div className="app-shell__main">
           {/* 会话栏开关（浮层，不占布局）：低调常驻、悬停/聚焦时显形；点击整体隐藏 / 唤回会话栏。
-              它是**唯一**的收起入口（会话栏内部那枚旧按钮已删，见 `ConvRail`）。 */}
+              它是**唯一**的收起入口（会话栏内部那枚旧按钮已删，见 `ConvRail`）。
+              ⚠️ 收起态下悬停它即滑入会话栏预览（`openRailPeek`），不用先整体展开。 */}
           <button
             className="app-shell__toggle"
             type="button"
             onClick={() => {
-              setRailHidden((value) => !value)
+              setRailHidden((value) => {
+                const next = !value
+                if (!next) setRailPeek(false)
+                return next
+              })
             }}
+            onMouseEnter={openRailPeek}
+            onMouseLeave={scheduleRailPeekClose}
             aria-label={railHidden ? t('shell.railExpand') : t('shell.railCollapse')}
             aria-expanded={!railHidden}
             title={railHidden ? t('shell.railExpand') : t('shell.railCollapse')}

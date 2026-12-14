@@ -627,29 +627,56 @@ export function workspaceLanguageLabel(language: WorkspaceEditorLanguage, locale
 /**
  * 第三列（IDE 面板）宽度下限（px）。
  *
- * ⚠️ **P1-15 从 420 抬到 560**：Code 模式的最小可用宽度是"资源管理器（224px）+ 编辑器"，
- * 420 − 资源管理器之后编辑器只剩 ~196px，长代码必须横向滚（用户原话："展示的内容文件显示
- * 大小不符合预期"）。抬到 560 后即便资源管理器不折叠，编辑器也有 ~336px。
+ * ⚠️ **2026-12（用户反馈「拖动范围有限」）从 560 降到 300**：560 的下限让面板无法收窄，
+ * 对话区就永远拉不到"专注对话"那种宽屏效果。降到 300 后，用户可以把工作区拉窄、把对话区拉宽。
+ * 编辑器太窄时资源管理器自己也能再收窄（见 `WORKSPACE_EXPLORER_*`），不至于不可用。
  */
-export const WORKSPACE_PANEL_MIN_W = 560
-/** 第三列宽度上限（px；再宽就把消息流挤没了） */
-export const WORKSPACE_PANEL_MAX_W = 900
+export const WORKSPACE_PANEL_MIN_W = 300
+/** 第三列宽度上限（px；兜底，实际上限还受视口与对话区最小宽度约束） */
+export const WORKSPACE_PANEL_MAX_W = 1400
 /**
- * 第三列默认宽度（px；开 Code 模式时的初始值）。
+ * 对话区（消息流）允许收到的最小宽度（px）。
  *
- * ⚠️ **P1-15 从 560 抬到 640**：默认值必须 ≥ 下限（见 `clampWorkspacePanelWidth`），
- * 且这里给的是"资源管理器展开 + 编辑器仍可读"的舒适值。
+ * 面板越宽 ⇒ 对话越窄。用户口径：对话最窄约到"专注工作区"的窄条（≈360px），
+ * 所以面板上限 = 视口 − 该值，天然把"专注工作区"纳入拖拽范围。
+ */
+export const WORKSPACE_CHAT_MIN_W = 360
+/**
+ * 第三列默认宽度（px；开 Code 模式时的初始值）。默认值须落在夹取区间内（见 `clampWorkspacePanelWidth`）。
  */
 export const WORKSPACE_PANEL_DEFAULT_W = 640
 
 /**
- * 把拖拽出来的面板宽度夹到合法区间（纯函数；视口很窄时上限跟着收）。
+ * 把拖拽出来的面板宽度夹到合法区间（纯函数）。
  *
- * 上限 = `min(900, 视口 × 0.72)`，且**永不低于下限**（否则夹取区间会翻转、`Math.min/max` 打架）。
+ * 上限 = `min(1400, 视口 − 对话区最小宽)`，且**永不低于下限**（否则夹取区间会翻转、`Math.min/max` 打架）。
+ * 这样：往宽拉 → 对话收窄到最小（≈专注工作区）；往窄拉 → 对话变宽（趋近专注对话）。
  */
 export function clampWorkspacePanelWidth(width: number, viewportWidth: number): number {
-  const upper = Math.max(WORKSPACE_PANEL_MIN_W, Math.min(WORKSPACE_PANEL_MAX_W, Math.floor(viewportWidth * 0.72)))
+  const upper = Math.max(
+    WORKSPACE_PANEL_MIN_W,
+    Math.min(WORKSPACE_PANEL_MAX_W, Math.floor(viewportWidth - WORKSPACE_CHAT_MIN_W)),
+  )
   return Math.round(Math.min(Math.max(width, WORKSPACE_PANEL_MIN_W), upper))
+}
+
+/** 「专注工作区」时给面板预置的宽度（让对话收窄到最小宽度） */
+export function workspaceFocusWorkspaceWidth(viewportWidth: number): number {
+  return clampWorkspacePanelWidth(viewportWidth - WORKSPACE_CHAT_MIN_W, viewportWidth)
+}
+
+/* ── 资源管理器（文件树）宽度：与编辑器之间的分隔可拖拽 ───────────────────────── */
+export const WORKSPACE_EXPLORER_DEFAULT_W = 224
+export const WORKSPACE_EXPLORER_MIN_W = 160
+export const WORKSPACE_EXPLORER_MAX_W = 480
+
+/** 把资源管理器宽度夹到合法区间（纯函数；视口很窄时上限跟着收） */
+export function clampWorkspaceExplorerWidth(width: number, viewportWidth: number): number {
+  const upper = Math.max(
+    WORKSPACE_EXPLORER_MIN_W,
+    Math.min(WORKSPACE_EXPLORER_MAX_W, Math.floor(viewportWidth * 0.5)),
+  )
+  return Math.round(Math.min(Math.max(width, WORKSPACE_EXPLORER_MIN_W), upper))
 }
 
 /** 变更类型 → antd Tag 颜色（纯展示；`claim`/`release` 用中性色） */

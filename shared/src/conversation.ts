@@ -638,6 +638,35 @@ export type ToolCallStatus = (typeof TOOL_CALL_STATUSES)[number]
  * `arguments` **不在事件里**、只在库里（`06` P0-2-8 的原文："完整入参留在库里"）：
  * 卡片要的是**摘要**（`inputSummary`），完整入参是排查"模型为什么这么调"的唯一线索。
  */
+/**
+ * 沙箱文件类工具的操作枚举（`ToolCard` 结构化文件头 + 右侧工作区跳转用）。
+ *
+ * 只涵盖沙箱内置的三个文件原语（`write` / `edit` / `read`）；`bash` 与 MCP/Skill 工具
+ * 不带 {@link toolFileSummarySchema}，继续按既有通用工具卡展示。
+ */
+export const TOOL_FILE_OPS = ['write', 'edit', 'read'] as const
+export type ToolFileOp = (typeof TOOL_FILE_OPS)[number]
+
+/**
+ * 文件工具的结构化摘要（挂在 {@link toolCallRecordSchema} 上，流式帧与落库记录同构）。
+ *
+ * 设计口径：
+ *   · `path` 是面向人的展示路径（容器内 `/work/src/a.ts` 归一化为 `src/a.ts`；外部路径保留原样）；
+ *   · `workspacePath` **仅当目标落在会话工作区 `/work` 内且通过 `normalizeWorkspacePath` 校验时**才填，
+ *     前端据此精确决定 Code 模式下是否允许点击跳到右侧工作区（如 `$HOME/.skills/...` 或 `/etc/...`
+ *     只展示 `path`，不给点击态）；
+ *   · `edit` 带 `linesAdded` / `linesRemoved`（`+N / -M`）；`write` 带 `totalLines`（共 N 行）。
+ */
+export const toolFileSummarySchema = z.object({
+  op: z.enum(TOOL_FILE_OPS),
+  path: z.string().min(1),
+  workspacePath: z.string().min(1).optional(),
+  linesAdded: z.number().int().min(0).optional(),
+  linesRemoved: z.number().int().min(0).optional(),
+  totalLines: z.number().int().min(0).optional(),
+})
+export type ToolFileSummary = z.infer<typeof toolFileSummarySchema>
+
 export const toolCallRecordSchema = z.object({
   /** 上游给的调用 id（同一 id 的多次推送 = 状态机流转；前端按它 upsert） */
   callId: z.string().min(1),
@@ -662,6 +691,11 @@ export const toolCallRecordSchema = z.object({
   status: z.enum(TOOL_CALL_STATUSES),
   /** 给用户看的**参数摘要**（截断过；凭据值已抹除，见 `chatContext#summarizeToolInput`） */
   inputSummary: z.string(),
+  /**
+   * 沙箱文件工具（`write` / `edit` / `read`）的结构化摘要（可选；非文件工具与旧历史消息无此键）。
+   * 随 `sseToolCallPayloadSchema` 同步下发，前后端流式帧与落库历史共用同一套渲染。
+   */
+  fileSummary: toolFileSummarySchema.optional(),
   /**
    * 工具卡在助手正文中的位置（正文 UTF-16 字符偏移）。
    * 省略时兼容旧消息，前端按历史口径将其放在正文前。

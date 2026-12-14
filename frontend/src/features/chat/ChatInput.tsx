@@ -24,7 +24,7 @@
 
 import { ArrowRightOutlined, PaperClipOutlined } from '@ant-design/icons'
 import { Button } from 'antd'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
 
 import { CHAT_ATTACHMENT_MAX_COUNT } from '@doubulea/shared'
@@ -69,6 +69,9 @@ const ACCEPT_ATTACHMENT = [
   'image/gif',
   'image/bmp',
 ].join(',')
+
+/** 输入框宽度低于该值（px）时，placeholder 换成短单行文案，避免长句在窄栏换行/裁切 */
+const COMPACT_PLACEHOLDER_MAX_W = 320
 
 export interface ChatInputProps {
   /** 当前会话进行中的那一轮（`null` = 空闲） */
@@ -122,6 +125,11 @@ export interface ChatInputProps {
    * 由页面（`ConversationSettings`）给，本组件只负责摆到 `.composer__box` 正下方。
    */
   controls?: ReactNode
+  /**
+   * 输入框被压窄时（如专注工作区的对话列）用**短**的空态 placeholder（"输入消息…"），
+   * 避免长 placeholder 在窄栏里被裁切。非空 / 其它状态仍用状态机给的文案。
+   */
+  compactPlaceholder?: boolean
 }
 
 export function ChatInput({
@@ -143,18 +151,43 @@ export function ChatInput({
   onSteer,
   steerPending,
   controls,
+  compactPlaceholder = false,
 }: ChatInputProps) {
   const { t, locale } = useT()
   const view = composeState({ round, sending, stopping, draft, steerable, serverRunning }, locale)
+  /**
+   * 输入框是否**偏窄**（按实测宽度自动判定，不依赖专注模式）：窄到放不下完整 placeholder 时，
+   * placeholder 换用**短单行文案**（不换行、不被裁成半句）。宽度由下方 ResizeObserver 回填。
+   */
+  const [narrow, setNarrow] = useState(false)
+  /** 窄栏时按状态挑一句短 placeholder；宽栏用状态机给的完整文案 */
+  const placeholderText = (() => {
+    if (!(narrow || compactPlaceholder)) return view.placeholder
+    switch (view.state) {
+      case 'idle':
+        return t('composer.placeholderIdleShort')
+      case 'sending':
+        return t('composer.placeholderSendingShort')
+      case 'streaming':
+        return t('composer.placeholderStreamingShort')
+      case 'stopping':
+        return t('composer.placeholderStoppingShort')
+      case 'confirm':
+        return t('composer.placeholderConfirmShort')
+      default:
+        return view.placeholder
+    }
+  })()
 
   /**
    * 输入框高度**跟着正文走**（`app.css` 里 `.composer textarea` 的 `min-height`/`max-height`）。
    *
    * ⚠️ 原生 `<textarea>` **不会**因为内容变多而自己长高：`rows={1}` 把它钉在一行，超出部分
-   * 只能在框内滚 —— 用户看到的就是"写多了后面的字被挡住"。`max-height`（180px）是**上限**
-   * 而不是替代品：超过它才该内滚。所以这里每帧把 `height` 先归零再读 `scrollHeight`（不归零
-   * 读到的是当前被撑开的高度，缩不回短内容；清空草稿时也靠这一步回到一行）。
-   * `max-height` 仍由 CSS 兜底 ⇒ 这里不必再判上限。
+     * 只能在框内滚 —— 用户看到的就是"写多了后面的字被挡住"。`max-height`（180px）是**上限**
+     * 而不是替代品：超过它才该内滚。所以这里每帧把 `height` 先归零再读 `scrollHeight`（不归零
+     * 读到的是当前被撑开的高度，缩不回短内容；清空草稿时也靠这一步回到一行）。
+     * ⚠️ 只在**真的超过上限**时才放开 `overflow-y`；否则一律 `hidden`、并关掉横向滚动 ——
+     * 空态 / 长占位在窄栏（专注工作区）里不该出现滚动条（见下方 `resize`）。
    *
    * ⚠️ **只在 `draft` 变化时重算是不够的**：进入 / 退出「专注工作区」会把对话列压窄 / 放宽
    * （`app.css` 的 `.chat--focus-workspace`），**同样的文字**在新宽度下换行成更多 / 更少行，
@@ -168,8 +201,22 @@ export function ChatInput({
     const textarea = textareaRef.current
     if (textarea === null) return
     const resize = (): void => {
+      // 横向一律不滚（软换行已负责折行），避免长占位 / 长 token 冒横向滚动条
+      textarea.style.overflowX = 'hidden'
+      if (draft === '') {
+        // 空态：固定成**一行**高度（不按被窄栏挤换行的 placeholder 撑高）
+        // ⇒ 大屏与专注工作区（窄栏）的初始输入高度一致，也不会出现滚动条。
+        textarea.style.height = ''
+        textarea.style.overflowY = 'hidden'
+        return
+      }
       textarea.style.height = 'auto'
-      textarea.style.height = `${textarea.scrollHeight}px`
+      const maxHeight = Number.parseFloat(window.getComputedStyle(textarea).maxHeight)
+      const limit = Number.isFinite(maxHeight) ? maxHeight : 180
+      const needed = textarea.scrollHeight
+      textarea.style.height = `${Math.min(needed, limit)}px`
+      // 只有正文真的超过上限（`max-height`）时才允许框内滚动，避免亚像素/占位造成的多余滚动条。
+      textarea.style.overflowY = needed > limit ? 'auto' : 'hidden'
     }
     resize()
     const observer = new ResizeObserver((entries) => {
@@ -177,6 +224,8 @@ export function ChatInput({
       // 只在**宽度**变化时重算：设 `height` 也会触发本回调，宽度不变就跳过（否则反复读 layout）
       if (Math.abs(width - widthRef.current) < 0.5) return
       widthRef.current = width
+      // 宽度回填 ⇒ 决定 placeholder 用长句还是短句（窄栏切短单行，不换行/不裁半句）
+      setNarrow(width > 0 && width < COMPACT_PLACEHOLDER_MAX_W)
       resize()
     })
     observer.observe(textarea)
@@ -298,7 +347,7 @@ export function ChatInput({
             ref={textareaRef}
             value={draft}
             disabled={!view.canType}
-            placeholder={view.placeholder}
+            placeholder={placeholderText}
             aria-label={t('chatInput.ariaLabel')}
             data-testid="composer-input"
             onChange={(event) => {
@@ -357,24 +406,14 @@ export function ChatInput({
         {/* 输入框下方的会话控件（R4）：模型 / 自动审批 / 记忆 / Code 模式 / 专注 / 产物入口 */}
         {controls === undefined ? null : <div className="composer__controls">{controls}</div>}
 
-        <div className="composer__hint">
-          <span>
-            <kbd>Enter</kbd> {t('chatInput.kbdSend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('chatInput.kbdNewline')}
-          </span>
-          {/* 提示文案与按钮同源（`composerState.ts` 的 TEXT）：不会出现"按钮说停止、提示说发送"。
-              ⚠️ `idle` 的文案（"Enter 发送 · Shift+Enter 换行"）与左边那行键盘约定**逐字相同**
-              ⇒ 这一档不渲染它（否则同一句话连出两遍）；只有进入别的状态才用得着。 */}
-          {view.state === 'idle' ? null : <span data-testid="composer-hint">{view.hint}</span>}
-          {/* 状态名（端测/截图时的可读锚点）。⚠️ 用 `data-composer-led` 而不是复用 `.led--run`
-              那套类：那几个类只设 `background`，加在一段**文字**上会把文字底色涂成色块 */}
-          <span
-            className="composer__state num"
-            data-composer-led={view.led}
-            data-testid="composer-state"
-          >
-            state: {view.label}
-          </span>
-        </div>
+        {/* 只在**非空闲**态给一行运行状态（"流式中仍可输入 / 正在停止…"）。
+            ⚠️ 空闲态的键盘约定（"Enter 发送 · Shift+Enter 换行"）与输入框 placeholder 重复，
+            且原来还有一行 `state: idle` 调试锚点 —— 都属冗余，用户要求删掉，故这里不再渲染。 */}
+        {view.state === 'idle' ? null : (
+          <div className="composer__hint">
+            <span data-testid="composer-hint">{view.hint}</span>
+          </div>
+        )}
       </div>
     </form>
   )

@@ -21,12 +21,13 @@ import { Button, Tag } from 'antd'
 import { memo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { MessageKey } from '@doubulea/shared'
+import type { MessageKey, ToolFileOp } from '@doubulea/shared'
 
 import { useT } from '../../app/i18n.js'
 import {
   canConfigureCredential,
   errorCodeLabel,
+  formatBashCommandSummary,
   toolErrorHint,
   type ToolCallView,
 } from './messageModel.js'
@@ -50,8 +51,18 @@ const KIND_LABEL_KEY: Record<ToolCallView['kind'], MessageKey> = {
   BUILTIN: 'toolCard.kindBuiltin',
 }
 
+const FILE_OP_LABEL_KEY: Record<ToolFileOp, MessageKey> = {
+  write: 'toolCard.fileOpWrite',
+  edit: 'toolCard.fileOpEdit',
+  read: 'toolCard.fileOpRead',
+}
+
 export interface ToolCardProps {
   tool: ToolCallView
+  /** Code 模式且已有会话工作区时传入：点击文件工具卡路径直接在右侧工作区打开该文件 */
+  onOpenWorkspaceFile?: ((workspacePath: string) => void) | undefined
+  /** 该文件在当前工作区中已被后续步骤删除或移走（为真时取消链接态并显示「已删除」标记） */
+  fileDeleted?: boolean
 }
 
 /**
@@ -59,7 +70,11 @@ export interface ToolCardProps {
  * （`roundReducer` 按 `callId` upsert，只有被更新的那一张换了对象）⇒ memo 让其余卡片整块跳过，
  * 展开/收起状态与滚动位置都不会被无谓刷新。
  */
-export const ToolCard = memo(function ToolCard({ tool }: ToolCardProps) {
+export const ToolCard = memo(function ToolCard({
+  tool,
+  onOpenWorkspaceFile,
+  fileDeleted = false,
+}: ToolCardProps) {
   const { t, locale } = useT()
   const presentation = STATUS_PRESENTATION[tool.status]
   // 运行中的卡默认展开（用户此刻最想知道它在干什么）；终态默认折叠，把空间还给正文
@@ -73,6 +88,7 @@ export const ToolCard = memo(function ToolCard({ tool }: ToolCardProps) {
   const needsCredential = canConfigureCredential(tool)
   const hint = toolErrorHint(tool.errorCode, locale)
   const codeLabel = tool.errorCode === undefined ? null : errorCodeLabel(tool.errorCode)
+  const bashPreview = tool.fileSummary === undefined ? formatBashCommandSummary(tool) : null
 
   return (
     <details className={`tool ${presentation.className}`} open={open} data-testid="tool-card">
@@ -84,6 +100,11 @@ export const ToolCard = memo(function ToolCard({ tool }: ToolCardProps) {
         }}
       >
         <span className="tool__name">{tool.toolName}</span>
+        {tool.fileSummary === undefined ? null : (
+          <span className="tool__file-op" data-testid="tool-card-file-op">
+            {t(FILE_OP_LABEL_KEY[tool.fileSummary.op])}
+          </span>
+        )}
         {tool.serverName === '' ? null : <span className="ratio">{tool.serverName}</span>}
         {/* P1-24a-4：读的是哪一版 Skill（历史卡永远显示**当时**的版本 —— 审计字段落库，回放不重算） */}
         {tool.skillVersion === undefined ? null : (
@@ -94,7 +115,69 @@ export const ToolCard = memo(function ToolCard({ tool }: ToolCardProps) {
               : ` · ${t('toolCard.overrideRevision', { revision: tool.overrideRevision })}`}
           </span>
         )}
-        <span className="tool__arg">{tool.inputSummary}</span>
+        {tool.fileSummary === undefined ? (
+          <span
+            className="tool__arg"
+            {...(bashPreview === null ? {} : { 'data-testid': 'tool-card-bash-cmd', title: bashPreview })}
+          >
+            {bashPreview ?? tool.inputSummary}
+          </span>
+        ) : (
+          <>
+            <span className="tool__arg">
+              {onOpenWorkspaceFile !== undefined &&
+              tool.fileSummary.workspacePath !== undefined &&
+              !fileDeleted ? (
+                <button
+                  type="button"
+                  className="tool__file-link"
+                  data-testid="tool-card-file-link"
+                  title={t('toolCard.openInWorkspace', { path: tool.fileSummary.path })}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (tool.fileSummary?.workspacePath !== undefined) {
+                      onOpenWorkspaceFile(tool.fileSummary.workspacePath)
+                    }
+                  }}
+                >
+                  {tool.fileSummary.path}
+                </button>
+              ) : (
+                <span
+                  className={`tool__file-path${fileDeleted ? ' tool__file-path--deleted' : ''}`}
+                  data-testid="tool-card-file-path"
+                  title={fileDeleted ? t('toolCard.fileDeletedTip') : tool.fileSummary.path}
+                >
+                  {tool.fileSummary.path}
+                </span>
+              )}
+            </span>
+            {fileDeleted ? (
+              <span
+                className="tool__file-deleted"
+                data-testid="tool-card-file-deleted"
+                title={t('toolCard.fileDeletedTip')}
+              >
+                {t('toolCard.fileDeletedBadge')}
+              </span>
+            ) : null}
+            {tool.fileSummary.op === 'edit' &&
+            (tool.fileSummary.linesAdded !== undefined ||
+              tool.fileSummary.linesRemoved !== undefined) ? (
+              <span className="tool__file-stats num" data-testid="tool-card-file-stats">
+                <span className="tool__diff-add">+{tool.fileSummary.linesAdded ?? 0}</span>
+                <span className="tool__diff-del">-{tool.fileSummary.linesRemoved ?? 0}</span>
+              </span>
+            ) : tool.fileSummary.op === 'write' && tool.fileSummary.totalLines !== undefined ? (
+              <span className="tool__file-stats num" data-testid="tool-card-file-stats">
+                <span className="tool__diff-lines">
+                  {t('toolCard.fileLinesWritten', { lines: tool.fileSummary.totalLines })}
+                </span>
+              </span>
+            ) : null}
+          </>
+        )}
         <span className="tool__head-right">
           {tool.status === 'RUNNING' ? (
             <span className="row" style={{ gap: 'var(--sp-2)' }}>

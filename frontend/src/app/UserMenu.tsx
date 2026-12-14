@@ -23,14 +23,22 @@ import { CheckOutlined } from '@ant-design/icons'
 import { Dropdown, type MenuProps } from 'antd'
 import type { AuthUser, MessageKey } from '@doubulea/shared'
 
+import { useRef } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+
 import { useLogout } from '../api/auth.js'
 import { useFeedback } from './feedback.js'
-import { useNavigate } from 'react-router-dom'
 import { useT } from './i18n.js'
 import { localeToggleLabel } from './locale.js'
 import { useLocaleStore } from '../stores/locale.js'
 import { UI_THEME_MODES, type UiThemeMode, useUiStore } from '../stores/ui.js'
-import { ADMIN_MODELS_PATH, ADMIN_USERS_PATH, PASSWORD_PATH, loginPath } from './paths.js'
+import {
+  ADMIN_MODELS_PATH,
+  ADMIN_USERS_PATH,
+  PASSWORD_PATH,
+  loginPath,
+  type RedirectLocationState,
+} from './paths.js'
 
 const THEME_LABEL_KEYS: Record<UiThemeMode, MessageKey> = {
   light: 'rail.themeLight',
@@ -49,8 +57,18 @@ export function initialsOf(user: AuthUser): string {
 
 export function UserMenu({ user }: { user: AuthUser }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const feedback = useFeedback()
-  const logout = useLogout()
+  const logoutRedirectRef = useRef<RedirectLocationState | null>(null)
+  const logout = useLogout({
+    // 无论成败都在清缓存置 `user = null` 的同一同步拍内先切去登录页并带上登出前位置与账号 id，
+    // 避免 `RequireAuth` 先读到 `null` 用无 `fromUserId` 的 `<Navigate>` 覆盖掉路由状态。
+    onBeforeClear: () => {
+      const targetState = logoutRedirectRef.current
+      logoutRedirectRef.current = null
+      navigate(loginPath(), targetState === null ? { replace: true } : { replace: true, state: targetState })
+    },
+  })
   const { t } = useT()
   const locale = useLocaleStore((state) => state.locale)
   const toggleLocale = useLocaleStore((state) => state.toggleLocale)
@@ -103,14 +121,13 @@ export function UserMenu({ user }: { user: AuthUser }) {
     if (key === 'admin-users') navigate(ADMIN_USERS_PATH)
     if (key === 'admin-models') navigate(ADMIN_MODELS_PATH)
     if (key === 'logout') {
+      logoutRedirectRef.current = {
+        from: `${location.pathname}${location.search}`,
+        fromUserId: user.id,
+      }
       logout.mutate(undefined, {
         onSuccess: () => {
           feedback.ok(t('user.loggedOut'))
-        },
-        // 无论成败都回登录页：登出失败（网络不通）时把用户留在"看着还登录着"的界面上，
-        // 比清掉本地状态更糟 —— 服务端会话迟早会过期，而他会以为刚才那下成功了。
-        onSettled: () => {
-          navigate(loginPath(), { replace: true })
         },
       })
     }

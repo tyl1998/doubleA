@@ -86,12 +86,17 @@ export function useChangePassword() {
  *
  * `queryClient.clear()` 是必须的：下一个人登进来若看到上一个人的列表缓存，
  * 那是**A 的数据以 B 的身份展示**，比"白屏一下"严重得多。
+ *
+ * `onBeforeClear` 在同一同步拍内、清缓存把当前用户置 `null` **之前**执行（供调用方先把路由切到 `/login`
+ * 并写入带 `fromUserId` 的 `location.state`，避免 `RequireAuth` 抢先看到 `user === null` 用无账号归属的
+ * `<Navigate>` 覆盖掉路由状态）。
  */
-export function useLogout() {
+export function useLogout(options?: { onBeforeClear?: () => void }) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () => request<null>('/api/auth/logout', { method: 'POST' }),
     onSettled: () => {
+      options?.onBeforeClear?.()
       queryClient.clear()
       queryClient.setQueryData(CURRENT_USER_QUERY_KEY, null)
     },

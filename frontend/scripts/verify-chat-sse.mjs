@@ -2578,6 +2578,136 @@ await it('L2 ChatBot 也发 `status`；前端进度行 = statusText + 已用时�
   if (!reducer.includes('startedAt: round.startedAt')) throw new Error('roundToViews 未把 startedAt 带给视图')
 })
 
+await it('L3 会话已用时格式：不满 1 分钟显示秒，满 1 分钟进位为"分 + 秒"（中英双语）', async () => {
+  const { formatAssistantElapsed } = await import('../src/features/chat/messageModel.ts')
+  if (formatAssistantElapsed(0, 'zh') !== ' · 已用时 0 秒') throw new Error('zh 0 秒格式不对')
+  if (formatAssistantElapsed(45, 'zh') !== ' · 已用时 45 秒') throw new Error('zh 45 秒格式不对')
+  if (formatAssistantElapsed(60, 'zh') !== ' · 已用时 1 分 0 秒') throw new Error('zh 60 秒进位不对')
+  if (formatAssistantElapsed(135, 'zh') !== ' · 已用时 2 分 15 秒') throw new Error('zh 135 秒分+秒不对')
+  if (formatAssistantElapsed(45, 'en') !== ' · 45s elapsed') throw new Error('en 45s 格式不对')
+  if (formatAssistantElapsed(135, 'en') !== ' · 2m 15s elapsed') throw new Error('en 135s 分+秒不对')
+})
+
+await it('L4 文件工具卡结构化摘要与流式进度双语化：流式 upsert、历史恢复与 status msgKey 一致', async () => {
+  const { appMessageText, sseStatusPayload } = await import('@doubulea/shared')
+  const { beginRound, reduceRound, roundToViews } = await import('../src/features/chat/roundReducer.ts')
+  const { messageToView } = await import('../src/features/chat/messageModel.ts')
+
+  let r = beginRound('帮我改一下 App.tsx', STARTED_AT)
+  const statusPayload = sseStatusPayload('assistant.statusEditingFileLines', {
+    path: 'src/App.tsx',
+    lines: 6,
+  })
+  r = reduceRound(r, { name: 'status', data: statusPayload }, 'en')
+  const viewsDuringStatus = roundToViews(r)
+  const assistantStatusView = viewsDuringStatus[1]
+  assertEqual(
+    appMessageText('en', assistantStatusView.statusText ?? '', assistantStatusView.statusMsgKey),
+    'Editing src/App.tsx (6 changed lines generated)…',
+    'status 事件在英文界面下按 msgKey 翻译',
+  )
+
+  const fileSummary = {
+    op: 'edit',
+    path: 'src/App.tsx',
+    workspacePath: 'src/App.tsx',
+    linesAdded: 6,
+    linesRemoved: 2,
+  }
+  r = reduceRound(
+    r,
+    {
+      name: 'tool_call',
+      data: {
+        callId: 'fc-1',
+        toolName: 'edit',
+        serverName: '',
+        kind: 'SANDBOX',
+        status: 'RUNNING',
+        inputSummary: '{"path":"src/App.tsx"}',
+        fileSummary,
+      },
+    },
+    'zh',
+  )
+  assertEqual(r.statusText, null, 'tool_call 到达后清空 statusText')
+  assertEqual(r.statusMsgKey, null, 'tool_call 到达后同步清空 statusMsgKey')
+
+  // 终态帧即便省略 fileSummary 也从 RUNNING 帧继承
+  r = reduceRound(
+    r,
+    {
+      name: 'tool_call',
+      data: {
+        callId: 'fc-1',
+        toolName: 'edit',
+        serverName: '',
+        kind: 'SANDBOX',
+        status: 'SUCCESS',
+        inputSummary: '{"path":"src/App.tsx"}',
+        output: 'Updated src/App.tsx',
+      },
+    },
+    'zh',
+  )
+  assertDeepEqual(r.assistant.tools[0]?.fileSummary, fileSummary, '流式终态保留 fileSummary')
+
+  const fromHistory = messageToView({
+    id: 'msg-file-1',
+    role: 'ASSISTANT',
+    createdAt: STARTED_AT,
+    tokensIn: 10,
+    tokensOut: 20,
+    content: {
+      text: '已修改完成',
+      tool_calls: [
+        {
+          callId: 'fc-1',
+          toolName: 'edit',
+          serverName: '',
+          kind: 'SANDBOX',
+          status: 'SUCCESS',
+          inputSummary: '{"path":"src/App.tsx"}',
+          fileSummary,
+          output: 'Updated src/App.tsx',
+        },
+      ],
+    },
+  })
+  assertDeepEqual(fromHistory.tools[0]?.fileSummary, fileSummary, '落库历史恢复出同一份 fileSummary')
+
+  const { formatBashCommandSummary } = await import('../src/features/chat/messageModel.ts')
+  assertEqual(
+    formatBashCommandSummary({
+      kind: 'SANDBOX',
+      toolName: 'bash',
+      inputSummary:
+        '{"command":"rm \\"/work/拆文库/全球死考/_analysis_cache/输入-RAW-145-147.md\\" && cd /work && echo OK"}',
+    }),
+    'rm "拆文库/全球死考/_analysis_cache/输入-RAW-145-147.md" && cd /work && echo OK',
+    'bash 完整 JSON 反转义并剥除 /work/ 前缀（保留单独的 /work 词）',
+  )
+  assertEqual(
+    formatBashCommandSummary({
+      kind: 'SANDBOX',
+      toolName: 'bash',
+      inputSummary:
+        '{"command":"cd \\"/work/拆文库\\" && python3 - <<\'EOF\'\\nimport re\\nprint(1)…',
+    }),
+    'cd "拆文库" && python3 - <<\'EOF\' ↵ import re ↵ print(1)…',
+    'bash 截断 JSON 仍可提取单行命令预览并收敛多行换行',
+  )
+  assertEqual(
+    formatBashCommandSummary({
+      kind: 'MCP',
+      toolName: 'bash',
+      inputSummary: '{"command":"ls"}',
+    }),
+    null,
+    '非沙箱工具不误套用 bash 预览规则',
+  )
+})
+
 console.log(`\n${c.d}── 本档验不到的（别当全批验收）──`)
 console.log(`  · React 渲染与交互（七种卡片、黄条、状态灯长什么样、侧栏布局）⇒ 浏览器端测（` + '`README` ㉖~㊲）')
 console.log(`  · 真后端那一侧（响应头禁用缓冲 / 互斥锁 / 心跳 / done 时序 / stop 端点的服务端行为）⇒ ` + '`pnpm verify:chat-stream`、`verify:chatbot`')

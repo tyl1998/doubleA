@@ -52,7 +52,7 @@ import {
 import { Alert, App, Button, Dropdown, Empty, Input, Modal, Space, Spin, Switch, Tag, Tooltip, Typography } from 'antd'
 import type { MenuProps } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import {
   WORKSPACE_ACTOR_KEY,
   isWorkspaceHiddenPath,
@@ -69,6 +69,7 @@ import {
 
 import { ApiError } from '../../api/client.js'
 import { WorkspaceXmindPreview } from './WorkspaceXmindPreview.js'
+import { useWorkspaceExplorerResize } from './useWorkspacePanelResize.js'
 import { RuntimeSelect } from './RuntimeSelect.js'
 import type { CodeFocus } from './ConversationSettings.js'
 import {
@@ -335,6 +336,8 @@ export function WorkspacePanel({
   const closeFile = useWorkspaceStore((state) => state.closeFile)
   const renameFile = useWorkspaceStore((state) => state.renameFile)
   const expandDirs = useWorkspaceStore((state) => state.expandDirs)
+  /** 资源管理器 ↔ 编辑器 之间的宽度拖拽（按会话持久化） */
+  const explorerResize = useWorkspaceExplorerResize(codeMode, conversationId)
 
   const [showHidden, setShowHidden] = useState(true)
   const [recentOpen, setRecentOpen] = useState(false)
@@ -1194,7 +1197,7 @@ export function WorkspacePanel({
         </div>
       )}
 
-      <div className="ws__body">
+      <div className="ws__body" style={{ '--explorer-w': `${explorerResize.width}px` } as CSSProperties}>
         {/* 资源管理器：**常驻整宽**（不再折叠成 44px 图标条 —— 折叠态形态别扭，用户反馈去掉）；
             树行右键出菜单、可拖拽移动到目录；空白区右键 = 根目录级的新建 / 上传 */}
         <div className="ws__explorer">
@@ -1441,6 +1444,15 @@ export function WorkspacePanel({
               </div>
             )}
           </div>
+
+        {/* 资源管理器 ↔ 编辑器 分隔把手（可拖拽调整文件树宽度，解决文件名看不全） */}
+        <div
+          className={`ws__explorer-resizer${explorerResize.dragging ? ' is-active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('workspace.explorerResizeAria')}
+          onPointerDown={explorerResize.onPointerDown}
+        />
 
         <div className="ws__editor">
           {openPaths.length > 0 && (
@@ -2410,6 +2422,7 @@ function WorkspaceTree(props: {
                       className="ws__tree-row ws__tree-row--dir"
                       data-ws-path={row.node.path}
                       data-ws-kind="dir"
+                      title={row.node.path}
                       style={indent}
                       onClick={() => toggle(row.node.path)}
                       onDragOver={(event) => {

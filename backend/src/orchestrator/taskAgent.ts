@@ -124,6 +124,7 @@ import { appMsg,
   SKILL_TOOL_SERVER_NAME,
   isSkillRequestToolName,
   isSkillToolName,
+  sseStatusPayload,
   type ArtifactItem,
   type ConversationActiveSnapshot,
   type SkillManifest,
@@ -465,7 +466,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       enqueue([
         {
           name: 'status',
-          data: { text: `上游模型已 ${waitedSec}s 无响应，仍在等待（连接超时后会自动重试）…` },
+          data: sseStatusPayload('assistant.statusModelSilence', { seconds: waitedSec }),
         },
       ])
     }, MODEL_SILENCE_NOTICE_MS)
@@ -559,7 +560,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     enqueue([], { queuedPosition: null })
     // 中间态（P0-3-13）：接下来是无输出的引擎启动期，先让前端知道"在干什么"。
     // 这些事件不落库、不进 `/active` 快照（`shared#sseStatusPayloadSchema` 文件头写明）。
-    enqueue([{ name: 'status', data: { text: '沙箱已就绪，正在启动引擎…' } }])
+    enqueue([{ name: 'status', data: sseStatusPayload('assistant.statusSandboxStartingEngine') }])
 
     /**
      * ★ P1-24b-1：**先把技能目录补齐，再建桥派活**。
@@ -637,7 +638,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       // ═════════════════════════════════════════════════════════════
       bridge = await getSandboxRpc(conversationId, handle.containerId)
       // 桥建立返回 = 引擎已就绪（`openSandboxRpc` 内部那条预热命令已经确认它能对话）
-      enqueue([{ name: 'status', data: { text: '引擎已就绪，正在准备…' } }])
+      enqueue([{ name: 'status', data: sseStatusPayload('assistant.statusEnginePreparing') }])
 
       // ═════════════════════════════════════════════════════════════
       // ②.5 中途插话（P1-9 · P4 · R1）—— 运行中向引擎投递消息（pi RPC `steer`）
@@ -1008,7 +1009,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       roundStartedAt = new Date()
       await recordWorkspaceRoundStart(conversationId, roundStartedAt)
       engineStarted = true // 计量判据（见收尾处）：从这一行起，token 就已经可能花出去了
-      enqueue([{ name: 'status', data: { text: '任务运行中…' } }])
+      enqueue([{ name: 'status', data: sseStatusPayload('assistant.statusTaskRunning') }])
       // 图片附件（P1-4）：走 pi RPC `prompt.images` 原生字段（引擎模型需支持图片输入，闸门已拦）。
       // 与"写进容器"并存：容器里是原文件（可被工具处理），这里是让**模型**直接看到。
       const imageParts = input.attachments

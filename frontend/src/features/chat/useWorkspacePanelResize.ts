@@ -14,7 +14,12 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 
-import { clampWorkspacePanelWidth, WORKSPACE_PANEL_DEFAULT_W } from './workspaceModel.js'
+import {
+  clampWorkspaceExplorerWidth,
+  clampWorkspacePanelWidth,
+  WORKSPACE_EXPLORER_DEFAULT_W,
+  WORKSPACE_PANEL_DEFAULT_W,
+} from './workspaceModel.js'
 
 export interface WorkspacePanelResize {
   /** 当前面板宽度（px） */
@@ -23,10 +28,21 @@ export interface WorkspacePanelResize {
   dragging: boolean
   /** 绑在左侧把手上的 `onPointerDown` */
   onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
+  /** 预设宽度（专注态切换时用；内部会夹到合法区间并持久化） */
+  setWidth: (width: number) => void
 }
 
 function viewportWidth(): number {
   return typeof window === 'undefined' ? 1440 : window.innerWidth
+}
+
+/**
+ * 计算夹取用的"可用宽度"：优先用**实测的聊天主区容器宽度**（`ChatPage` 用 ResizeObserver 量出来），
+ * 否则退回视口宽度。⚠️ 必须用容器宽度而不是视口宽度 —— 聊天主区左侧还有会话栏，
+ * 用视口宽度会把面板上限估大、把对话区挤到比最小宽度还窄。
+ */
+function boxWidthOf(containerWidth: number | undefined): number {
+  return containerWidth !== undefined && containerWidth > 0 ? containerWidth : viewportWidth()
 }
 
 /** `localStorage` 键前缀（按会话存；改前缀 = 所有人的宽度记忆作废一次，故固定） */
@@ -37,14 +53,14 @@ function storageKeyOf(key: string | undefined): string | null {
 }
 
 /** 读回记忆宽度（读不到 / 解析失败 / 越界 ⇒ `null`，由调用方回落到默认值） */
-function readStoredWidth(key: string): number | null {
+function readStoredWidth(key: string, boxWidth: number): number | null {
   if (typeof window === 'undefined') return null
   try {
     const raw = window.localStorage.getItem(key)
     if (raw === null) return null
     const value = Number.parseInt(raw, 10)
     if (!Number.isFinite(value)) return null
-    return clampWorkspacePanelWidth(value, viewportWidth())
+    return clampWorkspacePanelWidth(value, boxWidth)
   } catch {
     // 隐私模式 / 存储被禁用：读不到就当没有记忆（不抛、不影响对话）
     return null
@@ -60,11 +76,16 @@ function writeStoredWidth(key: string, width: number): void {
   }
 }
 
-export function useWorkspacePanelResize(enabled: boolean, storageKey?: string): WorkspacePanelResize {
+export function useWorkspacePanelResize(
+  enabled: boolean,
+  storageKey?: string,
+  containerWidth?: number,
+): WorkspacePanelResize {
   const key = storageKeyOf(storageKey)
+  const boxWidth = boxWidthOf(containerWidth)
   const [width, setWidth] = useState(() => {
-    const stored = key === null ? null : readStoredWidth(key)
-    return stored ?? clampWorkspacePanelWidth(WORKSPACE_PANEL_DEFAULT_W, viewportWidth())
+    const stored = key === null ? null : readStoredWidth(key, boxWidth)
+    return stored ?? clampWorkspacePanelWidth(WORKSPACE_PANEL_DEFAULT_W, boxWidth)
   })
   const [dragging, setDragging] = useState(false)
   const startRef = useRef({ x: 0, width: 0 })
@@ -72,9 +93,119 @@ export function useWorkspacePanelResize(enabled: boolean, storageKey?: string): 
   // 换会话 ⇒ 换记忆键，把该会话记下的宽度读回来（没有则回默认）
   useEffect(() => {
     if (key === null) return
-    const stored = readStoredWidth(key)
+    const stored = readStoredWidth(key, boxWidth)
     if (stored !== null) setWidth(stored)
     // 只在键变化时重读：拖拽期间的 setWidth 不该被这条 effect 覆盖
+  }, [key])
+
+  // 容器变窄 / 变宽 ⇒ 把当前宽度重新夹回合法区间（否则面板会吃掉对话区，或宽度越界）
+  useEffect(() => {
+    setWidth((current) => clampWorkspacePanelWidth(current, boxWidth))
+  }, [boxWidth])
+
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (!enabled) return
+      event.preventDefault()
+      startRef.current = { x: event.clientX, width }
+      setDragging(true)
+    },
+    [enabled, width],
+  )
+
+  /** 预设宽度（专注态切换时调用）：夹到合法区间后写入，随后的持久化 effect 会记住它 */
+  const setWidthClamped = useCallback(
+    (next: number) => {
+      setWidth(clampWorkspacePanelWidth(next, boxWidth))
+    },
+    [boxWidth],
+  )
+
+  // 拖拽期间：向左拖 ⇒ 变宽（把手在面板左缘）
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (event: PointerEvent): void => {
+      const delta = startRef.current.x - event.clientX
+      setWidth(clampWorkspacePanelWidth(startRef.current.width + delta, boxWidth))
+    }
+    const onUp = (): void => setDragging(false)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+  }, [dragging, boxWidth])
+
+  // 拖拽结束 ⇒ 记下这次宽度（按会话）
+  useEffect(() => {
+    if (dragging || key === null) return
+    writeStoredWidth(key, width)
+  }, [dragging, key, width])
+
+  return { width, dragging, onPointerDown, setWidth: setWidthClamped }
+}
+
+export interface ExplorerResize {
+  /** 当前资源管理器宽度（px） */
+  width: number
+  /** 正在拖拽（把手高亮用） */
+  dragging: boolean
+  /** 绑在资源管理器右侧把手上的 `onPointerDown` */
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
+}
+
+/** `localStorage` 键前缀（按会话存资源管理器宽度；改前缀 = 记忆作废一次，故固定） */
+const EXPLORER_STORAGE_PREFIX = 'doubulea.wsExplorerW:'
+
+function explorerKeyOf(key: string | undefined): string | null {
+  return key === undefined || key === '' ? null : `${EXPLORER_STORAGE_PREFIX}${key}`
+}
+
+function readStoredExplorerWidth(key: string): number | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw === null) return null
+    const value = Number.parseInt(raw, 10)
+    if (!Number.isFinite(value)) return null
+    return clampWorkspaceExplorerWidth(value, viewportWidth())
+  } catch {
+    return null
+  }
+}
+
+function writeStoredExplorerWidth(key: string, width: number): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, String(width))
+  } catch {
+    // 写不进去就算了（记忆锦上添花）
+  }
+}
+
+/**
+ * 工作区内「资源管理器 ↔ 编辑器」分隔的拖拽宽度（按会话持久化）。
+ *
+ * 与第三列面板宽度同款纪律：只是客户端选择，不进 store / 不落库，但要能刷新恢复。
+ * 把手在资源管理器**右缘** ⇒ 向右拖 = 变宽（与面板把手方向相反）。
+ */
+export function useWorkspaceExplorerResize(enabled: boolean, storageKey?: string): ExplorerResize {
+  const key = explorerKeyOf(storageKey)
+  const [width, setWidth] = useState(() => {
+    const stored = key === null ? null : readStoredExplorerWidth(key)
+    return stored ?? clampWorkspaceExplorerWidth(WORKSPACE_EXPLORER_DEFAULT_W, viewportWidth())
+  })
+  const [dragging, setDragging] = useState(false)
+  const startRef = useRef({ x: 0, width: 0 })
+
+  // 换会话 ⇒ 换记忆键，把该会话记下的宽度读回来（没有则回默认）
+  useEffect(() => {
+    if (key === null) return
+    const stored = readStoredExplorerWidth(key)
+    if (stored !== null) setWidth(stored)
   }, [key])
 
   const onPointerDown = useCallback(
@@ -87,12 +218,12 @@ export function useWorkspacePanelResize(enabled: boolean, storageKey?: string): 
     [enabled, width],
   )
 
-  // 拖拽期间：向左拖 ⇒ 变宽（把手在面板左缘）
+  // 拖拽期间：向右拖 ⇒ 变宽（把手在资源管理器右缘）
   useEffect(() => {
     if (!dragging) return
     const onMove = (event: PointerEvent): void => {
-      const delta = startRef.current.x - event.clientX
-      setWidth(clampWorkspacePanelWidth(startRef.current.width + delta, viewportWidth()))
+      const delta = event.clientX - startRef.current.x
+      setWidth(clampWorkspaceExplorerWidth(startRef.current.width + delta, viewportWidth()))
     }
     const onUp = (): void => setDragging(false)
     window.addEventListener('pointermove', onMove)
@@ -108,12 +239,12 @@ export function useWorkspacePanelResize(enabled: boolean, storageKey?: string): 
   // 拖拽结束 ⇒ 记下这次宽度（按会话）
   useEffect(() => {
     if (dragging || key === null) return
-    writeStoredWidth(key, width)
+    writeStoredExplorerWidth(key, width)
   }, [dragging, key, width])
 
-  // 视口变窄时把当前宽度重新夹回合法区间（否则面板会吃掉整条消息流）
+  // 视口变窄时把当前宽度重新夹回合法区间
   useEffect(() => {
-    const onResize = (): void => setWidth((current) => clampWorkspacePanelWidth(current, viewportWidth()))
+    const onResize = (): void => setWidth((current) => clampWorkspaceExplorerWidth(current, viewportWidth()))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])

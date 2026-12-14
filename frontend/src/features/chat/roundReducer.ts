@@ -167,6 +167,8 @@ export interface StreamRound {
    * `delta` / `thinking` / `tool_call` 一到达就清掉（真实进度已经可见）。
    */
   statusText: string | null
+  /** `status` 事件携带的结构化多语言 key；与 `statusText` 同步设置、同步清空 */
+  statusMsgKey: AppMessagePayload | null
   /**
    * 本轮内联时间线的**下一个兜底序号**（2026-10-21）。
    *
@@ -224,6 +226,7 @@ export function beginRound(
     confirm: null,
     queuedPosition: null,
     statusText: null,
+    statusMsgKey: null,
     interjections: [],
   }
 }
@@ -336,11 +339,14 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
       //    返回同一引用就一次重渲染都不会发生。上游偶尔会发 `delta{text:''}`（心跳式的保活帧），
       //    早先它会让整棵消息列表白重渲染一次 —— 长会话里这类白帧是纯浪费。
       if (event.data.text === '') {
-        return round.statusText === null ? round : { ...round, statusText: null }
+        return round.statusText === null && round.statusMsgKey === null
+          ? round
+          : { ...round, statusText: null, statusMsgKey: null }
       }
       return {
         ...round,
         statusText: null,
+        statusMsgKey: null,
         assistant: { ...round.assistant, text: round.assistant.text + event.data.text },
       }
 
@@ -368,6 +374,7 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
       return {
         ...round,
         statusText: null,
+        statusMsgKey: null,
         nextInlineSeq,
         assistant: { ...round.assistant, thinkingSegments: next },
       }
@@ -383,6 +390,7 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
         return {
           ...round,
           statusText: null,
+          statusMsgKey: null,
           nextInlineSeq: Math.max(round.nextInlineSeq, seq + 1),
           assistant: {
             ...round.assistant,
@@ -394,7 +402,7 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
       const previous = tools[index]
       // ⚠️ 内联位置**只增不减**（2026-10-21）：`textOffset` / `seq` 在首次出现时定死，
       //    后续帧（RUNNING → SUCCESS）若没带或带了不同的值，都不能让卡片"跳位置"
-      //    —— 这正是流式中看到"卡一下跑到上面去"的来源之一。`output` 同款：可省。
+      //    —— 这正是流式中看到"卡一下跑到上面去"的来源之一。`output` / `fileSummary` 同款：可省。
       tools[index] = {
         ...next,
         ...(next.textOffset === undefined && previous?.textOffset !== undefined
@@ -404,8 +412,11 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
         ...(next.output === undefined && previous?.output !== undefined
           ? { output: previous.output }
           : {}),
+        ...(next.fileSummary === undefined && previous?.fileSummary !== undefined
+          ? { fileSummary: previous.fileSummary }
+          : {}),
       }
-      return { ...round, statusText: null, assistant: { ...round.assistant, tools } }
+      return { ...round, statusText: null, statusMsgKey: null, assistant: { ...round.assistant, tools } }
     }
 
     case 'tool_output': {
@@ -461,7 +472,11 @@ export function reduceRound(round: StreamRound, event: SseEvent, locale: Locale)
       return { ...round, queuedPosition: event.data.position }
 
     case 'status':
-      return { ...round, statusText: event.data.text }
+      return {
+        ...round,
+        statusText: event.data.text,
+        statusMsgKey: event.data.msgKey ?? null,
+      }
 
     case 'steer':
       // 中途插话（P1-20）：**追加**一条用户插入（不清 `statusText`、不动助手内容）——
@@ -616,6 +631,7 @@ export function interjectionViews(
             partial: true,
             status: 'complete' as const,
             statusText: undefined,
+            statusMsgKey: undefined,
             citations: null,
             artifacts: [],
             usage: undefined,
@@ -671,6 +687,7 @@ export function roundToViews(round: StreamRound): ChatMessageView[] {
     startedAt: round.startedAt,
     status: round.status,
     ...(round.statusText === null ? {} : { statusText: round.statusText }),
+    ...(round.statusMsgKey === null ? {} : { statusMsgKey: round.statusMsgKey }),
     ...(round.finishReason === null ? {} : { finishReason: round.finishReason }),
     ...(round.usage === null ? {} : { usage: round.usage }),
     ...(round.error === null ? {} : { error: round.error }),

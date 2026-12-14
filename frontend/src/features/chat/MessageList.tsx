@@ -114,6 +114,10 @@ export interface MessageListProps {
   serverRunOrigin?: ConversationRunOrigin | null
   /** 服务端那条流的开始时刻（ISO；`null` ⇒ 只显示"仍在生成"，不算已用时） */
   serverStartedAt?: string | null
+  /** Code 模式下点击文件工具卡路径时跳转到右侧工作区 */
+  onOpenWorkspaceFile?: ((workspacePath: string) => void) | undefined
+  /** 当前工作区存活路径集合（用于将已被后续步骤删除的文件置为非链接态） */
+  existingWorkspacePaths?: ReadonlySet<string> | undefined
 }
 
 /** 用户消息头部的时刻：`09-22 17:41`（流式消息没有 `createdAt`，那一行就不显示时刻） */
@@ -244,6 +248,8 @@ export function MessageList({
   serverRunning = false,
   serverStartedAt = null,
   serverRunOrigin = null,
+  onOpenWorkspaceFile,
+  existingWorkspacePaths,
 }: MessageListProps) {
   // ⚠️ **不在这里包 `.stream` / `.stream__inner`**：滚动容器与居中列由页面的 `StreamFrame`
   // （`ChatPage.tsx`）持有，三态（骨架 / 错误 / 空态）与消息流共用同一个外框。
@@ -273,6 +279,8 @@ export function MessageList({
             key={view.key}
             view={view}
             agentName={agentName}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            existingWorkspacePaths={existingWorkspacePaths}
             {...(regenerable?.key === view.key && onRegenerate !== undefined ? { onRegenerate } : {})}
             {...(serverRunning && index === messages.length - 1
               ? { serverRunning: true, serverStartedAt, serverRunOrigin }

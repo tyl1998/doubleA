@@ -60,6 +60,7 @@ const {
   clampWorkspacePanelWidth,
   WORKSPACE_PANEL_MIN_W,
   WORKSPACE_PANEL_MAX_W,
+  WORKSPACE_CHAT_MIN_W,
   workspaceParentDir,
   joinWorkspacePath,
   workspaceNewFolderPlaceholderPath,
@@ -303,11 +304,12 @@ it('W21 workspaceLanguageLabel：语言 id → 人读文案', () => {
 })
 
 console.log('── W10 面板宽度夹取（P1-9 · R12）──')
-it('W22 clampWorkspacePanelWidth：下限 / 上限 / 视口收窄', () => {
+it('W22 clampWorkspacePanelWidth：下限 / 上限 / 视口收窄（上限 = 视口−对话最小宽）', () => {
   eq(clampWorkspacePanelWidth(100, 1600), WORKSPACE_PANEL_MIN_W, '低于下限 → 抬到下限')
-  eq(clampWorkspacePanelWidth(5000, 1600), WORKSPACE_PANEL_MAX_W, '高过上限 → 压到上限')
+  eq(clampWorkspacePanelWidth(5000, 1600), 1600 - WORKSPACE_CHAT_MIN_W, '高过上限 → 压到 视口−对话最小宽')
+  assert(clampWorkspacePanelWidth(5000, 1600) <= WORKSPACE_PANEL_MAX_W, '不超过绝对上限')
   eq(clampWorkspacePanelWidth(600, 1600), 600, '区间内原样')
-  eq(clampWorkspacePanelWidth(900, 800), Math.floor(800 * 0.72), '视口窄 → 上限收到 72%')
+  eq(clampWorkspacePanelWidth(900, 800), 800 - WORKSPACE_CHAT_MIN_W, '视口窄 → 上限收到 视口−对话最小宽')
 })
 
 console.log('── W11 路径工具（右键新建 / 拖拽移动用）──')

@@ -137,6 +137,9 @@ export function upsertToolRecord(
     ...(next.arguments === undefined && previous?.arguments !== undefined
       ? { arguments: previous.arguments }
       : {}),
+    ...(next.fileSummary === undefined && previous?.fileSummary !== undefined
+      ? { fileSummary: previous.fileSummary }
+      : {}),
   }
   return merged
 }

@@ -20,8 +20,8 @@
  */
 
 import { memo, useEffect, useState } from 'react'
-import type { ConversationRunOrigin, Locale, MessageKey } from '@doubulea/shared'
-import { translate } from '@doubulea/shared'
+import type { AppMessagePayload, ConversationRunOrigin, Locale, MessageKey } from '@doubulea/shared'
+import { appMessageText, translate } from '@doubulea/shared'
 
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
@@ -29,7 +29,7 @@ import { ArtifactCard } from './ArtifactCard.js'
 import { AssistantMarkdown } from './AssistantMarkdown.js'
 import { CitationCard } from './CitationCard.js'
 import { ErrorCard } from './ErrorCard.js'
-import { isAssistantEmpty, type ChatMessageView } from './messageModel.js'
+import { formatAssistantElapsed, isAssistantEmpty, type ChatMessageView } from './messageModel.js'
 
 export interface AssistantMessageProps {
   view: ChatMessageView
@@ -55,6 +55,10 @@ export interface AssistantMessageProps {
    * 另一个窗口。这一行是用户唯一能看到"它从哪来"的地方，**不许**再写死成定时任务。
    */
   serverRunOrigin?: ConversationRunOrigin | null
+  /** Code 模式下点击文件工具卡路径时在右侧工作区打开该文件 */
+  onOpenWorkspaceFile?: ((workspacePath: string) => void) | undefined
+  /** 当前工作区存活文件路径集合（已加载完成时传入，识别已被后续步骤清理的临时文件） */
+  existingWorkspacePaths?: ReadonlySet<string> | undefined
 }
 
 /** token 用量 → 一行文案；两个数各自可空（`usage.tokensIn` 是 `number | null`） */
@@ -108,6 +112,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   serverRunning = false,
   serverStartedAt = null,
   serverRunOrigin = null,
+  onOpenWorkspaceFile,
+  existingWorkspacePaths,
 }: AssistantMessageProps) {
   const feedback = useFeedback()
   const { t, locale } = useT()
@@ -164,6 +170,8 @@ export const AssistantMessage = memo(function AssistantMessage({
               text={view.text}
               tools={view.tools}
               thinkingSegments={view.thinkingSegments}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+              existingWorkspacePaths={existingWorkspacePaths}
               // 2026-10-29：Mermaid 图流式期间不渲染（半截语法 / 每帧重排），结束后再渲染
               streaming={view.status === 'streaming'}
               {...(view.status === 'streaming'
@@ -191,7 +199,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               放在开头时，回答一长就把这一行顶出视口，"正在生成 / 已用时 50s"用户看不到；
               贴底则始终可见（流式期间视口也是贴底跟随的，见 `ChatPage` 的 `pinnedRef`）。 */}
       {view.status === 'streaming' && !partial ? (
-        <StreamingStatusLine statusText={view.statusText} startedAt={view.startedAt} />
+        <StreamingStatusLine
+          statusText={view.statusText}
+          statusMsgKey={view.statusMsgKey}
+          startedAt={view.startedAt}
+        />
       ) : null}
 
       {/* 服务端侧仍在生成（本页没有这一轮的事件流）—— 同上，贴在本轮末尾，最先被看到。
@@ -272,26 +284,32 @@ function serverRunStatusText(origin: ConversationRunOrigin | null, locale: Local
  */
 const StreamingStatusLine = memo(function StreamingStatusLine({
   statusText,
+  statusMsgKey,
   startedAt,
 }: {
   statusText?: string
+  statusMsgKey?: AppMessagePayload
   startedAt?: string
 }) {
-  const { t } = useT()
+  const { t, locale } = useT()
+  const resolvedText =
+    statusText === undefined
+      ? t('assistant.generating')
+      : appMessageText(locale, statusText, statusMsgKey)
   return (
     <p className="msg__streaming ratio" data-testid="streaming-status">
-      {statusText ?? t('assistant.generating')}
+      {resolvedText}
       <Elapsed startedAt={startedAt} />
     </p>
   )
 })
 
 /**
- * 「 · 已用时 Ns」（每秒自增）。`startedAt` 缺省 / 不是合法时刻 ⇒ 什么都不显示
- * （**不知道就不说**：编一个 0s 会让用户以为刚发出）。
+ * 「 · 已用时 N 秒 / M 分 N 秒」（每秒自增）。`startedAt` 缺省 / 不是合法时刻 ⇒ 什么都不显示
+ * （**不知道就不说**：编一个 0 秒会让用户以为刚发出）。
  */
 function Elapsed({ startedAt }: { startedAt?: string | null }) {
-  const { t } = useT()
+  const { locale } = useT()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000)
@@ -299,7 +317,7 @@ function Elapsed({ startedAt }: { startedAt?: string | null }) {
   }, [])
   const start = startedAt === undefined || startedAt === null ? Number.NaN : Date.parse(startedAt)
   if (Number.isNaN(start)) return null
-  return <>{t('assistant.elapsed', { seconds: Math.max(0, Math.floor((now - start) / 1000)) })}</>
+  return <>{formatAssistantElapsed(Math.max(0, Math.floor((now - start) / 1000)), locale)}</>
 }
 
 /**
