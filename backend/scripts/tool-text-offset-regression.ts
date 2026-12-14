@@ -271,6 +271,38 @@ function toolRecord(callId: string, status: 'RUNNING' | 'SUCCESS'): ToolCallReco
     JSON.stringify(sLine7.events),
   )
 
+  // 模型先输出 content、最后才输出 path（如 mimo 按字母序排 JSON 键）时仍实时推进已生成行数
+  mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_end' },
+  })
+  mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_start', toolName: 'write' },
+  })
+  const cFirst1 = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: '{"content":"l1\\nl2\\nl3' },
+  })
+  check(
+    'content 先于 path 流式到达时：立即显示无路径已生成行数（不卡在准备写入）',
+    cFirst1.events[0]?.name === 'status' &&
+      cFirst1.events[0].data.text === '正在写入文件（已生成 3 行）…' &&
+      appMessageText('en', cFirst1.events[0].data.text, cFirst1.events[0].data.msgKey) ===
+        'Writing file (3 lines generated)…',
+    JSON.stringify(cFirst1.events),
+  )
+  const cFirstPath = mapper.map({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', delta: '","path":"/work/src/late.ts"}' },
+  })
+  check(
+    '末尾 path 闭合到达时升级为带文件名的写入进度',
+    cFirstPath.events[0]?.name === 'status' &&
+      cFirstPath.events[0].data.text === '正在写入 src/late.ts（已生成 3 行）…',
+    JSON.stringify(cFirstPath.events),
+  )
+
   // tool_execution_start → tool_execution_end 经 memo 保留 fileSummary
   const execStart = mapper.map({
     type: 'tool_execution_start',

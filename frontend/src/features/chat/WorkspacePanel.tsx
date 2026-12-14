@@ -68,6 +68,8 @@ import {
 } from '@doubulea/shared'
 
 import { ApiError } from '../../api/client.js'
+import { CsvPreview } from '../../components/ArtifactPreview/CsvPreview.js'
+import { MarkdownPreview } from '../../components/ArtifactPreview/MarkdownPreview.js'
 import { WorkspaceXmindPreview } from './WorkspaceXmindPreview.js'
 import { useWorkspaceExplorerResize } from './useWorkspacePanelResize.js'
 import { RuntimeSelect } from './RuntimeSelect.js'
@@ -121,6 +123,7 @@ import {
   revertActionLabel,
   revertSummaryText,
   toggleExpandedDir,
+  workspaceEditablePreviewOf,
   workspacePreviewKindOf,
   workspaceAncestorDirs,
   workspaceBaseName,
@@ -419,6 +422,10 @@ export function WorkspacePanel({
 
   // ── 按路径的编辑态 ──
   const [docs, setDocs] = useState<Record<string, WorkspaceDoc>>({})
+  /** 可编辑文件的视图态（按路径记，未点过一律默认 `'edit'`；关标签时随 `docs` 一起释放） */
+  const [viewModes, setViewModes] = useState<Record<string, 'edit' | 'preview'>>({})
+  /** 手动「重新加载」递增序号，驱动 iframe / XMind 等只读或外部字节预览刷新 */
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [savingPath, setSavingPath] = useState<string | null>(null)
   /** 正在「上传至平台」的路径（按钮态；同一时刻只允许一个，避免重复点产生两份产物行） */
   const [uploadingArtifact, setUploadingArtifact] = useState<string | null>(null)
@@ -441,6 +448,17 @@ export function WorkspacePanel({
       for (const path of keys) {
         const doc = prev[path]
         if (alive.has(path) && doc !== undefined) next[path] = doc
+      }
+      return next
+    })
+    setViewModes((prev) => {
+      const alive = new Set(openPaths)
+      const keys = Object.keys(prev)
+      if (keys.every((path) => alive.has(path))) return prev
+      const next: Record<string, 'edit' | 'preview'> = {}
+      for (const path of keys) {
+        const mode = prev[path]
+        if (alive.has(path) && mode !== undefined) next[path] = mode
       }
       return next
     })
@@ -468,9 +486,17 @@ export function WorkspacePanel({
 
   const activeDoc = activePath === null ? undefined : docs[activePath]
   const editable = fileQuery.data !== undefined && isEditableRead(fileQuery.data)
+  /** 可编辑文件的在线预览形态（`md` / `csv`·`tsv` / `html`）；其余纯代码为 `null` */
+  const editablePreview =
+    editable && activePath !== null
+      ? workspaceEditablePreviewOf(fileQuery.data?.mime ?? null, activePath)
+      : null
+  /** 默认进入编辑态；仅当当前文件支持预览且用户显式切到 `'preview'` 时走预览渲染 */
+  const activeViewMode: 'edit' | 'preview' =
+    editablePreview !== null && activePath !== null ? (viewModes[activePath] ?? 'edit') : 'edit'
   /**
    * 只读文件的预览形态（`null` = 没有在线预览，只给下载占位）。
-   * ⚠️ 可编辑的一律走 CodeMirror，不经过它（判据只在 `workspacePreviewKindOf` 一处）。
+   * ⚠️ 可编辑的一律默认走 CodeMirror（判据分见 `workspaceEditablePreviewOf` 与 `workspacePreviewKindOf`）。
    */
   const previewKind = editable || fileQuery.data === undefined ? null : workspacePreviewKindOf(fileQuery.data.mime)
   const dirty = activeDoc !== undefined && activeDoc.text !== activeDoc.baseText
@@ -501,6 +527,7 @@ export function WorkspacePanel({
         [path]: { text, baseText: text, version: data.version, conflict: null },
       }))
     }
+    setReloadNonce((n) => n + 1)
     void fileQuery.refetch()
   }
 
@@ -691,6 +718,13 @@ export function WorkspacePanel({
         if (!(from in prev)) return prev
         const next = { ...prev }
         next[to] = next[from] as WorkspaceDoc
+        delete next[from]
+        return next
+      })
+      setViewModes((prev) => {
+        if (!(from in prev)) return prev
+        const next = { ...prev }
+        next[to] = prev[from] as 'edit' | 'preview'
         delete next[from]
         return next
       })
@@ -1540,6 +1574,29 @@ export function WorkspacePanel({
                   </span>
                 )}
                 <Space size="small" className="u-right">
+                  {editablePreview !== null && (
+                    <div
+                      className="seg ws__mode-seg"
+                      role="group"
+                      aria-label={t('workspace.viewModeLabel')}
+                      data-testid="workspace-view-mode"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={activeViewMode === 'edit'}
+                        onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'edit' }))}
+                      >
+                        {t('workspace.modeEdit')}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={activeViewMode === 'preview'}
+                        onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'preview' }))}
+                      >
+                        {t('workspace.modePreview')}
+                      </button>
+                    </div>
+                  )}
                   <Tooltip title={t('workspace.reloadTooltip')}>
                     <Button size="small" type="text" icon={<ReloadOutlined />} onClick={reloadActive} />
                   </Tooltip>
@@ -1583,11 +1640,44 @@ export function WorkspacePanel({
                       />
                     </div>
                   )}
+                  {editablePreview?.kind === 'html' && activeViewMode === 'preview' && dirty && (
+                    <div className="ws__banner">
+                      <Alert
+                        type="info"
+                        showIcon
+                        message={t('workspace.htmlPreviewUnsaved', { version: activeDoc.version })}
+                      />
+                    </div>
+                  )}
                   <div className="ws__editor-main">
                     {fileQuery.isLoading ? (
                       <div className="ws__loading">
                         <Spin />
                       </div>
+                    ) : editable && activeViewMode === 'preview' && editablePreview !== null ? (
+                      editablePreview.kind === 'markdown' ? (
+                        activeDoc.text.trim() === '' ? (
+                          <div className="ws__placeholder">
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.previewEmpty')} />
+                          </div>
+                        ) : (
+                          <div className="ws__preview-scroll" data-testid="workspace-editable-preview">
+                            <MarkdownPreview text={activeDoc.text} />
+                          </div>
+                        )
+                      ) : editablePreview.kind === 'csv' ? (
+                        <div className="ws__preview-scroll" data-testid="workspace-editable-preview">
+                          <CsvPreview text={activeDoc.text} delimiter={editablePreview.delimiter} />
+                        </div>
+                      ) : (
+                        <WorkspaceFilePreview
+                          key={`${activePath}:${activeDoc.version}:${reloadNonce}`}
+                          kind="html"
+                          rawUrl={workspaceRawUrl(conversationId, activePath)}
+                          renderUrl={workspaceRenderUrl(conversationId, activePath)}
+                          name={activePath}
+                        />
+                      )
                     ) : editable ? (
                       <CodeMirrorEditor
                         value={activeDoc.text}
@@ -1600,7 +1690,11 @@ export function WorkspacePanel({
                       />
                     ) : previewKind === 'xmind' ? (
                       // XMind 不走 HTML：大纲出口回结构化 JSON，这里画"左树 + 右阅读区"
-                      <WorkspaceXmindPreview conversationId={conversationId} path={activePath} />
+                      <WorkspaceXmindPreview
+                        key={`${activePath}:${reloadNonce}`}
+                        conversationId={conversationId}
+                        path={activePath}
+                      />
                     ) : previewKind !== null ? (
                       /*
                         ★ 2026-10-30（用户反馈「Code 模式下图片 / docx 不能预览」）：只读文件不再一律
@@ -1609,6 +1703,7 @@ export function WorkspacePanel({
                         ⚠️ SVG 是 `image/*` 但归 html 一族（能带脚本），绝不能丢进 `<img>`。
                       */
                       <WorkspaceFilePreview
+                        key={`${activePath}:${activeDoc.version}:${reloadNonce}`}
                         kind={previewKind}
                         rawUrl={workspaceRawUrl(conversationId, activePath)}
                         renderUrl={workspaceRenderUrl(conversationId, activePath)}

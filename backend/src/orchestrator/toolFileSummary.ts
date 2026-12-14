@@ -552,17 +552,14 @@ export function createStreamingToolCallTracker(
     const resolvedPath = resolveToolFilePaths(rawPathFromJson ?? rawPathFromPartial)
     const displayPath = resolvedPath?.path ?? null
 
-    if (displayPath === null) {
-      if (isStart || !emittedGenericFileOp) {
-        emittedGenericFileOp = true
-        if (fileOp === 'write') return sseStatusPayload('assistant.statusWritingFileGeneric')
-        if (fileOp === 'edit') return sseStatusPayload('assistant.statusEditingFileGeneric')
-        return sseStatusPayload('assistant.statusReadingFileGeneric')
-      }
-      return null
-    }
-
     if (fileOp === 'read') {
+      if (displayPath === null) {
+        if (isStart || !emittedGenericFileOp) {
+          emittedGenericFileOp = true
+          return sseStatusPayload('assistant.statusReadingFileGeneric')
+        }
+        return null
+      }
       if (emittedPath !== displayPath) {
         emittedPath = displayPath
         return sseStatusPayload('assistant.statusReadingFile', { path: displayPath })
@@ -579,6 +576,30 @@ export function createStreamingToolCallTracker(
         : 0
     const linesFromPartial = countLinesFromPartialArgs(fileOp, partialCall?.arguments ?? null)
     const lines = Math.max(linesFromJson, linesFromPartial)
+
+    // 部分模型（如 mimo 按字母序输出 JSON 键）会先流数百行 `"content"` / `"edits"`、最后才吐 `"path"`：
+    // 此时 `displayPath` 尚未出现，但仍必须按步长实时反馈已生成行数，不能一直卡在「正在准备写入文件…」。
+    if (displayPath === null) {
+      if (lines > 0 && (emittedLines === 0 || lines - emittedLines >= STREAMING_FILE_LINE_STEP)) {
+        emittedGenericFileOp = true
+        emittedLines = lines
+        return sseStatusPayload(
+          fileOp === 'write'
+            ? 'assistant.statusWritingFileGenericLines'
+            : 'assistant.statusEditingFileGenericLines',
+          { lines },
+        )
+      }
+      if (isStart || !emittedGenericFileOp) {
+        emittedGenericFileOp = true
+        return sseStatusPayload(
+          fileOp === 'write'
+            ? 'assistant.statusWritingFileGeneric'
+            : 'assistant.statusEditingFileGeneric',
+        )
+      }
+      return null
+    }
 
     if (lines === 0) {
       if (emittedPath !== displayPath) {

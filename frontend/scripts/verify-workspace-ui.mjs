@@ -55,6 +55,7 @@ const {
   flattenWorkspaceTree,
   fileIconKind,
   isImageMime,
+  workspaceEditablePreviewOf,
   workspacePreviewKindOf,
   workspaceLanguageLabel,
   clampWorkspacePanelWidth,
@@ -297,6 +298,23 @@ it('W20b workspacePreviewKindOf：只读文件该用哪个渲染器（2026-10-30
   eq(workspacePreviewKindOf('text/plain'), null, '文本走编辑器，不走预览')
   eq(workspacePreviewKindOf('application/octet-stream'), null, '未知类型只能下载')
   eq(workspacePreviewKindOf(null), null, '空安全')
+})
+it('W20c workspaceEditablePreviewOf：可编辑文本文件的「编辑 / 预览」形态分派', () => {
+  eq(workspaceEditablePreviewOf('text/markdown', 'README.md')?.kind, 'markdown', 'md → MarkdownPreview')
+  eq(workspaceEditablePreviewOf('text/x-markdown; charset=utf-8', 'doc.markdown')?.kind, 'markdown', 'x-markdown 含参数也认')
+  const csv = workspaceEditablePreviewOf('text/csv', 'out/report.csv')
+  eq(csv?.kind, 'csv', 'csv → CsvPreview')
+  eq(csv?.kind === 'csv' ? csv.delimiter : '', ',', 'csv 分隔符为逗号')
+  const tsv = workspaceEditablePreviewOf('text/tab-separated-values', 'out/report.tsv')
+  eq(tsv?.kind, 'csv', 'tsv → CsvPreview')
+  eq(tsv?.kind === 'csv' ? tsv.delimiter : '', '\t', 'tsv 分隔符为制表符')
+  eq(workspaceEditablePreviewOf('text/html', 'index.html')?.kind, 'html', 'html → 沙箱 iframe')
+  eq(workspaceEditablePreviewOf('application/xhtml+xml', 'page.xhtml')?.kind, 'html', 'xhtml → 沙箱 iframe')
+  eq(workspaceEditablePreviewOf('text/html', 'src/App.vue'), null, '.vue 单文件组件不当独立 HTML 预览')
+  eq(workspaceEditablePreviewOf('text/html', 'src/Comp.svelte'), null, '.svelte 单文件组件不当独立 HTML 预览')
+  eq(workspaceEditablePreviewOf('text/typescript', 'src/index.ts'), null, '普通代码文件不出现预览切换')
+  eq(workspaceEditablePreviewOf('text/plain', 'notes.html'), null, '判据看 mime 不盲信扩展名')
+  eq(workspaceEditablePreviewOf(null, 'README.md'), null, '空安全')
 })
 it('W21 workspaceLanguageLabel：语言 id → 人读文案', () => {
   eq(workspaceLanguageLabel('typescript', ZH), 'TypeScript', 'ts')

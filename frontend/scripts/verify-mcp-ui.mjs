@@ -942,6 +942,15 @@ await it('I9 「测试」按钮也归入 canEdit 门禁（2026-10-16：测试用
   assertIncludes(translate(ZH, 'mcpServers.noEditPermTitle'), '测试 / 编辑 / 删除都需要', '字典那句要涵盖测试')
 })
 
+await it('I10 MCP 工具卡头部的服务名称（`serverName`）禁止被长摘要挤成竖排单字列', () => {
+  const card = sourceFiles().find(({ name }) => name === 'features/chat/ToolCard.tsx')
+  assert(card !== undefined, '找不到工具卡')
+  assertIncludes(card.source, 'tool__meta', 'serverName / skillVersion 必须挂不收缩单行类 tool__meta')
+  const css = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8')
+  assertIncludes(css, '.tool__meta {', 'app.css 定义 .tool__meta')
+  assertIncludes(css, 'word-break: normal;', '.tool__head 重置外层 .md 继承的 word-break: break-word')
+})
+
 // ───────────────────────────── 汇总 ─────────────────────────────
 
 console.log(`\n${c.b}── 分组小结 ──${c.x}`)

@@ -2307,8 +2307,24 @@
 }
 .ws__range-segment { font-weight: 600; color: var(--accent-ink); }
 .ws__range-version { font-variant-numeric: tabular-nums; }
+/* 编辑器工具栏「编辑 / 预览」紧凑分段：与右侧 size="small" 按钮（24px 高）齐平 */
+.ws__mode-seg.seg {
+  padding: 2px;
+  flex-shrink: 0;
+}
+.ws__mode-seg.seg button {
+  min-height: 20px;
+  padding: 0 8px;
+  font-size: var(--fs-2xs);
+}
 .ws__banner { flex: 0 0 auto; padding: var(--sp-2) var(--sp-3); }
 .ws__editor-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ws__preview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4);
+}
 
 /* ★ CodeMirror 内置搜索面板（⌘F / Ctrl+F，`@codemirror/search` 的 `searchKeymap`）：
    它的默认字号只有编辑器的 ~0.85em —— 编辑器本身是 12px ⇒ 面板 ≈10px，输入框也窄得看不清
@@ -2777,8 +2793,10 @@
   border: 0;
   text-align: left;
   cursor: pointer;
-  /* 标题永远单行：命令类工具的名字 / 摘要很长，换行会把卡撑高、也难扫读 */
+  /* 标题永远单行：命令类工具的名字 / 摘要很长，换行会把卡撑高、也难扫读；
+     同时重置外层 `.md` 继承下来的 `word-break: break-word`，防止子项被挤成单字符竖排 */
   flex-wrap: nowrap;
+  word-break: normal;
 }
 .tool__name {
   font-family: var(--font-mono);
@@ -2790,6 +2808,14 @@
   flex: 0 0 auto;
   white-space: nowrap;
 }
+/* MCP 服务名（如 `apitest`）与 Skill 版本标签：单行不收缩，避免被右侧超长 JSON 摘要挤成逐字母竖排 */
+.tool__meta {
+  flex: 0 0 auto;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tool__arg {
   font-family: var(--font-mono);
   font-size: var(--fs-2xs);
@@ -2797,7 +2823,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
 }
 .tool__file-op {
@@ -2884,7 +2910,7 @@
   color: var(--ink-2);
   font-weight: 500;
 }
-.tool__head-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); flex: 0 0 auto; }
+.tool__head-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-3); flex: 0 0 auto; white-space: nowrap; }
 .tool__body {
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
   border-top: 1px solid var(--rule);

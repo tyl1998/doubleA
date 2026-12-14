@@ -105,10 +105,14 @@ export const ToolCard = memo(function ToolCard({
             {t(FILE_OP_LABEL_KEY[tool.fileSummary.op])}
           </span>
         )}
-        {tool.serverName === '' ? null : <span className="ratio">{tool.serverName}</span>}
+        {tool.serverName === '' ? null : (
+          <span className="ratio tool__meta" data-testid="tool-card-server-name" title={tool.serverName}>
+            {tool.serverName}
+          </span>
+        )}
         {/* P1-24a-4：读的是哪一版 Skill（历史卡永远显示**当时**的版本 —— 审计字段落库，回放不重算） */}
         {tool.skillVersion === undefined ? null : (
-          <span className="ratio" data-testid="tool-card-skill-version">
+          <span className="ratio tool__meta" data-testid="tool-card-skill-version">
             {t('toolCard.skillVersion', { version: tool.skillVersion })}
             {tool.overrideRevision === undefined
               ? ''

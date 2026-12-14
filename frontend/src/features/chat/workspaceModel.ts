@@ -26,6 +26,7 @@ import {
   type WorkspaceRevertAction,
   type WorkspaceRevertResult,
 } from '@doubulea/shared'
+import { csvDelimiterOf, isMarkdownMime } from '../../components/ArtifactPreview/artifactPreview.js'
 
 /** 文件树节点（目录从 `path` 的 `/` 段**派生** —— DB 索引里只有文件，空目录不是内容） */
 export type WorkspaceTreeNode =
@@ -599,6 +600,36 @@ export function workspacePreviewKindOf(mime: string | null | undefined): Preview
   const kind = previewKindOf(mime)
   if (kind === 'none' || kind === 'text') return null
   return kind
+}
+
+/**
+ * **可编辑文本文件**同时支持的在线预览形态（默认进 `'edit'`，工具栏给「编辑 / 预览」切换）。
+ *
+ * 与 {@link workspacePreviewKindOf}（只读二进制 / OOXML / XMind 直出预览）互补：
+ *   · `markdown` → `MarkdownPreview`（实时预览当前草稿 `text`）
+ *   · `csv` → `CsvPreview`（实时预览当前草稿 `text`，分隔符复用 `csvDelimiterOf`）
+ *   · `html` → 沙箱 `<iframe>` 打 `/workspace/file/raw`（守后端 `HTML_PREVIEW_CSP` 第一道防线；
+ *     ⚠️ 排除 `.vue` / `.svelte`：它们借 `text/html` 进文本编辑通道，但不是独立 HTML 文档）
+ */
+export type WorkspaceEditablePreview =
+  | { kind: 'markdown' }
+  | { kind: 'csv'; delimiter: ',' | '\t' }
+  | { kind: 'html' }
+
+export function workspaceEditablePreviewOf(
+  mime: string | null | undefined,
+  path = '',
+): WorkspaceEditablePreview | null {
+  if (typeof mime !== 'string' || mime.trim() === '') return null
+  if (isMarkdownMime(mime)) return { kind: 'markdown' }
+  const delimiter = csvDelimiterOf(mime)
+  if (delimiter === ',' || delimiter === '\t') return { kind: 'csv', delimiter }
+  if (previewKindOf(mime) === 'html') {
+    const ext = fileExtension(path)
+    if (ext === 'vue' || ext === 'svelte') return null
+    return { kind: 'html' }
+  }
+  return null
 }
 
 /** 编辑器语言 id → 状态栏人读文案（纯展示） */
