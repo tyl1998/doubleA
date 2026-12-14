@@ -1828,6 +1828,7 @@
 .ws-focus-group {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 2px;
   border-radius: var(--r-sm);
   background: var(--surface-2);
@@ -2284,6 +2285,7 @@
   border-bottom: 1px solid var(--rule);
 }
 .ws__crumb {
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-2xs);
   color: var(--muted);
@@ -2291,6 +2293,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ws__toolbar-actions { flex-shrink: 0; }
 /* 版本范围胶囊（「最近变更」点开文件后展示）：同路径两条变更时，点开后才知道自己看的是哪一段。
    刻意不放进列表行 —— 那里会把文件名遮住（2026-10-28 用户定案）。 */
 .ws__range-chip {
@@ -2307,16 +2310,6 @@
 }
 .ws__range-segment { font-weight: 600; color: var(--accent-ink); }
 .ws__range-version { font-variant-numeric: tabular-nums; }
-/* 编辑器工具栏「编辑 / 预览」紧凑分段：与右侧 size="small" 按钮（24px 高）齐平 */
-.ws__mode-seg.seg {
-  padding: 2px;
-  flex-shrink: 0;
-}
-.ws__mode-seg.seg button {
-  min-height: 20px;
-  padding: 0 8px;
-  font-size: var(--fs-2xs);
-}
 .ws__banner { flex: 0 0 auto; padding: var(--sp-2) var(--sp-3); }
 .ws__editor-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ws__preview-scroll {

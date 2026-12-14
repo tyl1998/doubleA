@@ -1573,28 +1573,36 @@ export function WorkspacePanel({
                     </span>
                   </span>
                 )}
-                <Space size="small" className="u-right">
+                <Space size="small" className="u-right ws__toolbar-actions">
                   {editablePreview !== null && (
                     <div
-                      className="seg ws__mode-seg"
+                      className="ws-focus-group"
                       role="group"
                       aria-label={t('workspace.viewModeLabel')}
                       data-testid="workspace-view-mode"
                     >
-                      <button
-                        type="button"
-                        aria-pressed={activeViewMode === 'edit'}
-                        onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'edit' }))}
-                      >
-                        {t('workspace.modeEdit')}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={activeViewMode === 'preview'}
-                        onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'preview' }))}
-                      >
-                        {t('workspace.modePreview')}
-                      </button>
+                      <Tooltip title={t('workspace.modeEdit')}>
+                        <button
+                          type="button"
+                          className={`ws__icon-btn${activeViewMode === 'edit' ? ' is-on' : ''}`}
+                          aria-label={t('workspace.modeEdit')}
+                          aria-pressed={activeViewMode === 'edit'}
+                          onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'edit' }))}
+                        >
+                          <EditOutlined />
+                        </button>
+                      </Tooltip>
+                      <Tooltip title={t('workspace.modePreview')}>
+                        <button
+                          type="button"
+                          className={`ws__icon-btn${activeViewMode === 'preview' ? ' is-on' : ''}`}
+                          aria-label={t('workspace.modePreview')}
+                          aria-pressed={activeViewMode === 'preview'}
+                          onClick={() => setViewModes((prev) => ({ ...prev, [activePath]: 'preview' }))}
+                        >
+                          <EyeOutlined />
+                        </button>
+                      </Tooltip>
                     </div>
                   )}
                   <Tooltip title={t('workspace.reloadTooltip')}>
