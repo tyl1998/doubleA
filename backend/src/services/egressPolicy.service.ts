@@ -25,6 +25,7 @@ import {
 
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
+import { SANDBOX_HOST_DOCKER_INTERNAL } from '../sandbox/spec.js'
 
 /**
  * 模型池主机（**纯函数**；P1-25b-5 起由控制面解析、随策略下发 —— v1 是 `egress-up.sh` 用 psql 读）。
@@ -32,8 +33,9 @@ import { getPrisma } from '../infra/prisma.js'
  * 与 v1 脚本的 `db_model_hosts` 逐条同口径：
  *   · 只取 `enabled` 的 provider（调用方按 where 过滤，这里不再判）；
  *   · `base_url` 取主机名（去掉 scheme / 端口 / 路径）；
- *   · **指到回环的跳过**（沙箱经代理到不了宿主回环；v1 会打一条告警，这里静默丢弃 —— 告警在
- *     `listEnabledModelHosts` 的日志里）；
+ *   · **指到回环的映射成 `host.docker.internal`**（沙箱容器到不了宿主回环；但沙箱注入 LLM baseUrl 时同样把
+ *     回环改写成 `host.docker.internal`，egress 代理容器够得着宿主 —— 见 `sandbox/spec.ts#sandboxBaseUrlFor`。
+ *     若不在这里并入，`NONE` / `REGISTRY` 范围下模型主机不在放行集里，容器照样连不通）；
  *   · 去重保序。
  */
 export function modelHostsOfProviders(rows: ReadonlyArray<{ baseUrl: string; customUrl?: boolean }>): string[] {
@@ -41,8 +43,10 @@ export function modelHostsOfProviders(rows: ReadonlyArray<{ baseUrl: string; cus
   for (const row of rows) {
     const host = hostOfUrl(row.baseUrl)
     if (host === undefined) continue
-    if (['127.0.0.1', 'localhost', '::1', '0.0.0.0', '[::1]'].includes(host)) continue
-    if (!out.includes(host)) out.push(host)
+    const mapped = ['127.0.0.1', 'localhost', '::1', '0.0.0.0', '[::1]'].includes(host)
+      ? SANDBOX_HOST_DOCKER_INTERNAL
+      : host
+    if (!out.includes(mapped)) out.push(mapped)
   }
   return out
 }

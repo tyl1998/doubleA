@@ -797,5 +797,7 @@ export const APP_MESSAGES: Readonly<Record<string, AppMessageEntry>> = {
   // P1-26e：环境空间只对任务型智能体（TaskAgent）有意义（ChatBot 无沙箱 / 已装环境）
   "只有任务型智能体（TaskAgent）的会话可以使用环境空间": { key: "app.m372", names: [] },
   // P1-26e：环境空间绑定了某个智能体 ⇒ 只有该智能体能使用
-  "该环境空间已绑定其他智能体，只有绑定的智能体能使用它": { key: "app.m373", names: [] }
+  "该环境空间已绑定其他智能体，只有绑定的智能体能使用它": { key: "app.m373", names: [] },
+  // P1-26e（2026-12-16）：沙箱内引擎调模型失败且整轮零正文 ⇒ 按故障抛给用户（此前被静默吞掉）
+  "沙箱内引擎调用模型失败（未产出任何回复）：{0}": { key: "app.m374", names: ["p0"] }
 }

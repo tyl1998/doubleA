@@ -102,6 +102,14 @@ export interface AcquireSandboxOptions {
   signal?: AbortSignal
   /** 位次变化时回调。前端那张 `queued` 卡靠它更新（`shared` 里"1 = 下一个"） */
   onQueued?: (position: number) => void
+  /**
+   * **本轮指定模型**（模型池特性；省略 = 用 `agents.model_id` 默认模型）。
+   *
+   * ⚠️ 为什么由调用方给：聊天页允许**每一轮换模型**，`assertConversationSendable` 已按请求解析出
+   * 本轮的 `target`；沙箱（TaskAgent）的模型是**建容器时烘焙进 env** 的，必须用**本轮**模型来解析，
+   * 否则页面上换了模型、容器却仍按 `agents.model_id` 建（用户实测：换模型无效）。
+   */
+  modelId?: string
 }
 
 // ───────────────────────────── 对外：拿沙箱 ─────────────────────────────
@@ -146,7 +154,10 @@ export async function ensureSandbox(
   if (conversation === null) return fail('CONVERSATION_NOT_FOUND', appMsg('app.m001').text)
   if (conversation.status !== 'ACTIVE') return fail('CONVERSATION_NOT_FOUND', '会话已结束（只读）')
 
-  const llm = await resolveSandboxLlm(conversation.agent.modelId, conversation.userId)
+  // 本轮模型：调用方显式给了（聊天页每轮换模型）就用它，否则回落到智能体默认模型。
+  // ⚠️ 这与容器 env / `doubulea.model` 复用判据同源 ⇒ 换模型会触发容器重建（用新模型 env）。
+  const chosenModelId = options.modelId ?? conversation.agent.modelId
+  const llm = await resolveSandboxLlm(chosenModelId, conversation.userId)
   if (!llm.ok) return fail(llm.code, llm.message)
 
   const catalogLoaded = await loadSandboxCatalog()

@@ -11,7 +11,7 @@
  * 分组：
  *   A 契约形状      `hostEgressPolicySchema` / `hostEgressPolicyResultSchema` / `hostSidecars` / health 附加字段
  *   B 解析口径      `buildHostPolicyPayload` 与 `shared#resolveEgressPolicy` 逐档一致（ALL / NONE / REGISTRY / 空兜底）
- *   C 模型池主机    `modelHostsOfProviders`（去 scheme/端口、跳回环、去重）
+ *   C 模型池主机    `modelHostsOfProviders`（去 scheme/端口、回环→host.docker.internal、去重）
  *   D host 落盘     `createEgressPolicyManager`：原子写、单调守门（旧 revision 不覆盖）、同 revision 幂等重写、写失败
  *   E 下发          `pushEgressPolicy`（注入 fetch）：签名信封、成功/失败/无密钥、revision 单调递增
  *   F 侧车          `egressCreateArgv` 两条腿 + label 身份判据；`ensureEgress` 的 digest 一致 ⇒ 不动容器
@@ -163,8 +163,8 @@ section('C 模型池主机（v1 `db_model_hosts` 的同口径）')
     { baseUrl: 'http://[::1]:8080/v1' },
     { baseUrl: 'https://b.example:9000/v1' },
   ])
-  check('C5 跳回环（127.0.0.1 / localhost / ::1）', !hosts.includes('127.0.0.1') && !hosts.includes('localhost') && !hosts.includes('::1') && !hosts.includes('[::1]'), hosts)
-  check('C6 去重保序', JSON.stringify(hosts) === '["a.example","b.example"]', hosts)
+  check('C5 回环（127.0.0.1 / localhost / ::1）映射成 host.docker.internal，不放回环本身', !hosts.includes('127.0.0.1') && !hosts.includes('localhost') && !hosts.includes('::1') && !hosts.includes('[::1]') && hosts.includes('host.docker.internal'), hosts)
+  check('C6 去重保序', JSON.stringify(hosts) === '["a.example","host.docker.internal","b.example"]', hosts)
 }
 
 // ═════════════════════════════ D host 落盘 ═════════════════════════════

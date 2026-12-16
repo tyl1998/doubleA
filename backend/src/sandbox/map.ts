@@ -410,6 +410,54 @@ export function engineTurnBoundaryOf(event: PiSessionEvent): 'start' | 'end' | n
 }
 
 /**
+ * 从一条引擎事件里读"模型/上游错误"（P1-26e，2026-12-16）。
+ *
+ * ⚠️ 为什么需要它：pi 的模型调用失败**不会**让 stdio 桥断（容器与引擎都还活着），而是每个 turn
+ * 以 `message.stopReason = 'error'` + `errorMessage` 收尾、再自动重试 3 次、最后以 `auto_retry_end
+ * {success:false, finalError}` 放弃 —— 全程 **`agent_settled` 照常到达**。于是桥按"这一轮成功"
+ * 结账、`taskAgent` 落一条**空的**助手消息、`finishReason=COMPLETE`：用户只看到"没有回复"，
+ * 日志里连一条 warn 都没有（`map.ts` 把这些错误子事件投成了"认识但不发"）。
+ *
+ * 本函数把那条错误**取出来**（供 `taskAgent` 落一条 warn + 在整轮零正文时抛 `AppError` ⇒ 前端
+ * `error` 帧）。**纯函数**：不认识的事件 / 正常事件一律 `null`。
+ */
+export function readEngineError(event: PiSessionEvent): string | null {
+  const messageError = (raw: unknown): string | null => {
+    const message = asRecord(raw)
+    if (message === null) return null
+    if (message.stopReason !== 'error') return null
+    return stringOf(message.errorMessage) ?? 'error'
+  }
+  switch (event.type) {
+    case 'message_end':
+    case 'turn_end':
+      return messageError(event.message)
+    case 'auto_retry_end':
+      if (event.success === false) {
+        return stringOf(event.finalError) ?? stringOf(event.errorMessage) ?? 'error'
+      }
+      return null
+    case 'agent_end': {
+      const messages = Array.isArray(event.messages) ? event.messages : []
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const text = messageError(messages[i])
+        if (text !== null) return text
+      }
+      return null
+    }
+    case 'message_update': {
+      const inner = asRecord(event.assistantMessageEvent)
+      if (inner !== null && inner.type === 'error') {
+        return stringOf(inner.errorMessage) ?? stringOf(asRecord(inner.error)?.message) ?? 'error'
+      }
+      return null
+    }
+    default:
+      return null
+  }
+}
+
+/**
  * 造一个映射器。
  *
  * 之所以是**工厂**而不是一个裸的纯函数：`tool_execution_end` 不带 `args`

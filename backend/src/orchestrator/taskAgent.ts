@@ -105,10 +105,10 @@
  *     同一容器，已装依赖与引擎会话都还在；卡死不响应中断的引擎由宽限后的"在跑"检查与
  *     空闲回收兜底，不再 `force` 删除。
  *
- * 📌 `input.target` 在本层**刻意不用**（也不是"忘了"）：容器里的 pi 用的是**注入进容器的那一份**
- * 目标（P0-3-4，`ensureSandbox` 内部自己解析 `agents.model_id`），后端这边一次 LLM 调用都不发。
- * 路由的闸门仍会解析一次 —— 那不是浪费：它把"缺凭据"在**流开始之前**变成一个 424 信封
- * （`02` §五 的前置失败口径），比流内 `error{NEED_CREDENTIAL}` 对用户更清楚。
+ * 📌 `input.target` 在本层**不直接发起 LLM 调用**（容器里的 pi 用**注入进容器的那一份**目标），
+ * 但它的 **`modelId` 会传给 `ensureSandbox`**（P1-26e 修订）：聊天页允许每轮换模型，若沙箱仍按
+ * `agents.model_id` 建容器，页面上换的模型就不生效（容器复用旧模型 env）。路由闸门解析出的
+ * `target` 同时把"缺凭据"在**流开始之前**变成一个 424 信封（`02` §五 的前置失败口径）。
  */
 
 import { appMsg,
@@ -168,6 +168,7 @@ import {
 import {
   createEngineEventMapper,
   engineTurnBoundaryOf,
+  readEngineError,
   type EngineBuiltinToolCard,
   type EngineMcpToolCard,
   type EngineUsage,
@@ -360,6 +361,12 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     unknownEventTypes: new Set<string>(),
     /** 认识、但载荷用不了（缺必填字段）的次数 —— 每一条都当场 warn，见下面的处理 */
     anomalies: 0,
+    /**
+     * 引擎报的**模型/上游错误**（`map.ts#readEngineError`；`null` = 至今没有未消解的错误）。
+     * 收到一条正文 `delta` 即视为"模型已响应" ⇒ 清空（自动重试恢复的不该算失败）。
+     * 整轮跑完仍非空 ⇒ 这一轮以模型错误收尾（见收尾处的 `throw`）。
+     */
+    lastEngineError: null as string | null,
   }
 
   /**
@@ -479,6 +486,9 @@ export const taskAgentProducer: ChatProducer = async (input) => {
   // ═══════════════════════════════════════════════════════════════════
   const acquired = await ensureSandbox(conversationId, {
     signal,
+    // 本轮模型（聊天页每轮可换）：沙箱模型烘焙在容器 env 里，必须用本轮模型解析/建容器，
+    // 否则换了模型仍按 `agents.model_id` 复用旧容器（P1-26e）
+    modelId: input.target.modelId,
     // 位次变化 ⇒ `queued` 帧 + `/active` 的 `queuedPosition`。两个出口**必须一起**更新：
     // `queued` 卡是"现在看得到"的，快照是"断线重连之后还看得到"的（`02` §5.2）。
     onQueued: (position) => {
@@ -885,6 +895,21 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       unsubscribe = bridge.onEvent((event) => {
         // ★ 先记相位与静默看门狗（只读这一条事件的类型/角色，不影响下面的映射）
         noteEnginePhase(event)
+        // 模型/上游错误（每 turn 的 stopReason=error / auto_retry_end 失败 / agent_end）：
+        // 先记下来，收尾处决定是否抛给用户 —— 这类错误**不会**断桥，桥仍会收到 agent_settled（P1-26e）
+        const engineError = readEngineError(event)
+        if (engineError !== null) {
+          round.lastEngineError = engineError
+          logger.warn({ conversationId, agentId, engineEvent: event.type, engineError }, '引擎报告模型/上游错误')
+        } else if (
+          event.type === 'message_end' ||
+          event.type === 'turn_end' ||
+          event.type === 'auto_retry_end' ||
+          event.type === 'agent_end'
+        ) {
+          // 这一条正常收尾 ⇒ 此前那条错误（多为一次已恢复的自动重试）不再算作本轮失败
+          round.lastEngineError = null
+        }
         // 插话队列快照（2026-10-21）：撤回时用它区分"还在排队"与"已被模型读走"
         //（`map.ts` 把同一条事件映射成 `steer_queue` 给前端；这里留一份原文给落库清单用）
         if (event.type === 'queue_update') {
@@ -927,6 +952,8 @@ export const taskAgentProducer: ChatProducer = async (input) => {
           if (frame.name === 'delta') {
             round.assistantText += frame.data.text
             round.deltaCount += 1
+            // 模型确实产出了正文 ⇒ 之前那条错误（多为一次已恢复的自动重试）不再算作本轮失败
+            if (frame.data.text !== '') round.lastEngineError = null
             // 只有第一条记日志（一次回答有成百上千条增量）
             if (round.deltaCount === 1) {
               logger.info(
@@ -1168,15 +1195,49 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     )
   }
 
-  /** 故障：过程里抛的，或引擎如实回的失败结局。⚠️ 与中断可能同时成立 ⇒ **以故障为准** */
-  const fatalError: unknown =
-    failure ?? (engineFailure === null ? null : engineFailureError(engineFailure.reason, engineFailure.message))
   /**
    * 中断：信号里记了原因（用户停止 / 锁丢失；**刷新 / 关页已不再中断**）、排队时就被取消、或引擎如实回 `aborted`。
    * ⚠️ 用户**排队时**点停止也算中断（`acquired` 那一段已把 `ABORTED` 排除在失败之外）。
    */
   const interrupted =
     stopReason !== undefined || (outcome !== null && !outcome.ok && outcome.reason === 'aborted')
+
+  /**
+   * 模型/上游错误（P1-26e，2026-12-16）：桥按 `agent_settled` 回的是"成功"，但引擎在事件流里
+   * 报过模型错误、且这一轮**一字正文都没产出** ⇒ 实际是失败。此前这种轮次落一条空的助手消息、
+   * `finishReason=COMPLETE`，用户完全看不到原因（只有容器 stderr 里那句 `Connection error.`）。
+   *
+   * ⚠️ 判据刻意保守：只有"**没有中断** + 引擎没给失败结局 + 仍留着未消解的模型错误"才命中；
+   * 收到过正文就清空（自动重试恢复的轮次不误报）。抛 `UPSTREAM_ERROR`（502，与 engineFailure 同族），
+   * 由出口层落成 `error` 帧；已产出的部分内容仍先落库（见下方 persist）。
+   */
+  const modelFailure: AppError | null =
+    !interrupted && engineFailure === null && round.lastEngineError !== null
+      ? AppError.upstreamError(appMsg('app.m374', { p0: round.lastEngineError }))
+      : null
+  if (modelFailure !== null) {
+    logger.warn(
+      {
+        conversationId,
+        agentId,
+        sandboxId: sandbox?.sandboxId ?? null,
+        containerId: sandbox?.containerId ?? null,
+        engineError: round.lastEngineError,
+        generatedChars: round.assistantText.length,
+        toolCalls: round.toolRecords.length,
+      },
+      '本轮模型调用失败（容器内引擎无正文产出，已按故障收尾）',
+    )
+  }
+
+  /**
+   * 故障：过程里抛的，或引擎如实回的失败结局，或"模型错误且零正文"。
+   * ⚠️ 与中断可能同时成立 ⇒ **以故障为准**
+   */
+  const fatalError: unknown =
+    failure ??
+    (engineFailure === null ? null : engineFailureError(engineFailure.reason, engineFailure.message)) ??
+    modelFailure
 
   /**
    * 本轮的墙钟耗时（`startedAt` → 现在）。取**一次**、三处共用（计量行、结束日志、`usage_records`）

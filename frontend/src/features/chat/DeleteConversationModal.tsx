@@ -102,13 +102,6 @@ export function DeleteConversationModal({
           <strong>{t('deleteConversation.bodyAllStrong')}</strong>
           {t('deleteConversation.bodyAllSuffix')}
         </p>
-        <p className="ratio">
-          {t('deleteConversation.bodyScopePrefix')}
-          <strong>{t('deleteConversation.bodyScopeStrong')}</strong>
-          {t('deleteConversation.bodyScopeMid')}
-          <strong>{t('deleteConversation.bodyScopeStrong2')}</strong>
-          {t('deleteConversation.bodyScopeSuffix')}
-        </p>
 
         {streaming && (
           <Alert

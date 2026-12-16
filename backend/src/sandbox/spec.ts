@@ -414,7 +414,7 @@ export function workspaceMediationEnv(codeMode: boolean): Record<string, string>
  * | 变量 | 谁用 | 说明 |
  * |------|------|------|
  * | `DOUBULEA_LLM_API_KEY` | 只被 `models.json` 以 `${...}` **引用** | ★ 明文只在容器环境里，**绝不落盘**（见下） |
- * | `DOUBULEA_LLM_BASE_URL` | `models.json` 的 `baseUrl` | 已按 pi 的语义归一（见 {@link piBaseUrlFor}） |
+ * | `DOUBULEA_LLM_BASE_URL` | `models.json` 的 `baseUrl` | 已按 pi 语义归一，并把回环 host 改写成 `host.docker.internal`（见 {@link sandboxBaseUrlFor}） |
  * | `DOUBULEA_LLM_API` | `models.json` 的 `api` | pi 的 api 名（见 {@link piApiForProtocol}） |
  * | `DOUBULEA_LLM_MODEL` | `models.json` 的 `models[].id` | 上游 model id |
  * | `DOUBULEA_LLM_PROVIDER` | `models.json` 的 provider 键 | P0-3-5 用它拼 `--model <provider>/<model>` |
@@ -601,6 +601,52 @@ export function piBaseUrlFor(protocol: UpstreamProtocol | null | undefined, base
   return trimmed.replace(/\/v1$/u, '')
 }
 
+/**
+ * 沙箱容器里"宿主自己"的地址（`--add-host` 由 Docker 提供的固定别名）。
+ *
+ * 为什么需要它（2026-12-16 排查结论）：Provider 的 baseUrl 常配成宿主回环（`http://localhost:3065/v1`
+ * —— 本地 / 内网模型服务），宿主侧的 ChatBot 用它是通的；但**容器里的 `localhost` 是容器自己**，
+ * pi 的模型请求要么直连（连到容器自身）、要么经 `HTTP_PROXY`（egress 代理容器，`localhost` 也是它自己）
+ * ⇒ 一律 `Connection error.`（每轮重试 3 次后空回答，用户侧看起来像"没起来"）。
+ *
+ * 容器到**宿主**的合法出口是 egress 代理容器 → `host.docker.internal`（见 `infra/scripts/egress-up.sh`
+ * 对宿主假 LLM 的同款口径）。故沙箱注入时把回环 host 改写成它；宿主侧（ChatBot）的 baseUrl 不动。
+ */
+export const SANDBOX_HOST_DOCKER_INTERNAL = 'host.docker.internal'
+
+/** 需要被改写成 {@link SANDBOX_HOST_DOCKER_INTERNAL} 的回环主机名 */
+const SANDBOX_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  '::1',
+  '[::1]',
+])
+
+/**
+ * **沙箱专用**的 baseUrl 归一：先按 pi 语义归一（{@link piBaseUrlFor}），再把回环 host 改写成
+ * {@link SANDBOX_HOST_DOCKER_INTERNAL}（端口 / 路径 / 版本段原样保留）。
+ *
+ * ⚠️ 只在**注入容器**这一侧用（{@link sandboxLlmEnv}）；宿主侧 ChatBot 的 baseUrl 仍走原值。
+ * 无法解析成 URL 的（极少见的手写串）原样返回 —— 改写失败不该把配置错误伪装成连接错误。
+ */
+export function sandboxBaseUrlFor(
+  protocol: UpstreamProtocol | null | undefined,
+  baseUrl: string,
+  rewriteHost: string = SANDBOX_HOST_DOCKER_INTERNAL,
+): string {
+  const normalized = piBaseUrlFor(protocol, baseUrl)
+  let url: URL
+  try {
+    url = new URL(normalized)
+  } catch {
+    return normalized
+  }
+  if (!SANDBOX_LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return normalized
+  url.hostname = rewriteHost
+  return url.toString().replace(/\/+$/u, '')
+}
+
 /** {@link sandboxLlmEnv} 的输入（结构化的最小集：刻意不收 `LlmTarget`，免得纯函数文件依赖上层类型） */
 export interface SandboxLlmInput {
   /** 上游 model id（进 `models[].id`） */
@@ -634,7 +680,7 @@ export interface SandboxLlmInput {
 export function sandboxLlmEnv(input: SandboxLlmInput): Record<string, string> {
   const env: Record<string, string> = {
     [SANDBOX_LLM_ENV.apiKey]: input.apiKey,
-    [SANDBOX_LLM_ENV.baseUrl]: piBaseUrlFor(input.protocol, input.baseUrl),
+    [SANDBOX_LLM_ENV.baseUrl]: sandboxBaseUrlFor(input.protocol, input.baseUrl),
     [SANDBOX_LLM_ENV.api]: piApiForProtocol(input.protocol),
     [SANDBOX_LLM_ENV.model]: input.modelName,
     [SANDBOX_LLM_ENV.provider]: SANDBOX_PI_PROVIDER_ID,

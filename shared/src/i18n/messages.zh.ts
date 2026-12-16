@@ -1446,11 +1446,6 @@ export const zh = {
   'deleteConversation.bodyAllPrefix': '将删除该会话的',
   'deleteConversation.bodyAllStrong': '全部消息',
   'deleteConversation.bodyAllSuffix': '（含其中的引用卡与工具调用记录）。',
-  'deleteConversation.bodyScopePrefix': '删除会话',
-  'deleteConversation.bodyScopeStrong': '不影响',
-  'deleteConversation.bodyScopeMid': '智能体与知识库；这一轮的回答与消息',
-  'deleteConversation.bodyScopeStrong2': '无法恢复',
-  'deleteConversation.bodyScopeSuffix': '，P0-1 没有回收站。',
   'deleteConversation.warnTitle': '删除的是一个正在生成的会话',
   'deleteConversation.warnDescription':
     '删除会同时收掉界面上这一轮的回答；服务端那条流随后也会结束，它已经生成的正文不会落库。',
@@ -4048,6 +4043,7 @@ export const zh = {
   'app.m371': '定时任务绑定的环境空间已被删除或不可用，本轮未执行',
   'app.m372': '只有任务型智能体（TaskAgent）的会话可以使用环境空间',
   'app.m373': '该环境空间已绑定其他智能体，只有绑定的智能体能使用它',
+  'app.m374': '沙箱内引擎调用模型失败（未产出任何回复）：{0}',
   // Skill 草稿审核页（P1-24c-1）
   'skillList.draftDefaultName': "未命名 Skill",
   'skillList.draftDefaultDescription': "请填写：什么时候用这个 Skill",

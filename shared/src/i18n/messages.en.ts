@@ -1747,11 +1747,6 @@ export const en: Record<MessageKey, string> = {
   'deleteConversation.bodyAllPrefix': 'This deletes ',
   'deleteConversation.bodyAllStrong': 'all messages',
   'deleteConversation.bodyAllSuffix': ' of the chat (including its citation cards and tool-call records).',
-  'deleteConversation.bodyScopePrefix': 'Deleting the chat ',
-  'deleteConversation.bodyScopeStrong': 'does not affect',
-  'deleteConversation.bodyScopeMid': ' the agent or knowledge base; this turn’s answer and messages are ',
-  'deleteConversation.bodyScopeStrong2': 'unrecoverable',
-  'deleteConversation.bodyScopeSuffix': ' — P0-1 has no recycle bin.',
   'deleteConversation.warnTitle': 'You are deleting a chat that is currently generating',
   'deleteConversation.warnDescription':
     'Deleting also discards this turn’s answer on screen; the server-side stream will then end too, and its already-generated text will not be persisted.',
@@ -3940,6 +3935,7 @@ export const en: Record<MessageKey, string> = {
   'app.m371': 'The space bound to this scheduled task has been deleted or is unavailable; this run was skipped',
   'app.m372': 'Only task agents (TaskAgent) can use a space',
   'app.m373': 'This space is bound to another agent; only the bound agent can use it',
+  'app.m374': 'The in-sandbox engine failed to call the model (no reply produced): {0}',
   // Skill draft review page (P1-24c-1)
   'skillList.draftDefaultName': "Untitled skill",
   'skillList.draftDefaultDescription': "Fill in: when should this skill be used",

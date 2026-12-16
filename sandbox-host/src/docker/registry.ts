@@ -236,7 +236,7 @@ export function containerReusableBy(container: RegisteredContainer, spec: Sandbo
 }
 
 /**
- * 四维的"差异描述"（日志用：只说哪一维不一样，**不回显** label 全表 —— 值里可能有模型 id 等）
+ * 各维的"差异描述"（日志用：只说哪一维不一样，**不回显** label 全表 —— 值里可能有模型 id 等）
  */
 export function reuseMismatch(container: RegisteredContainer, spec: SandboxSpec): string[] {
   const wanted = sandboxSpecReuseLabels(spec)
@@ -247,5 +247,6 @@ export function reuseMismatch(container: RegisteredContainer, spec: SandboxSpec)
   if (existing.imageDigest !== wanted.imageDigest) out.push('image')
   if (existing.toolboxDigest !== wanted.toolboxDigest) out.push('toolbox')
   if (existing.agentDigest !== wanted.agentDigest) out.push('agent')
+  if (existing.modelId !== wanted.modelId) out.push('model')
   return out
 }

@@ -422,7 +422,7 @@ it('G2 label 单一构造函数：四维 + role + conversation 齐全，agent �
   assert(labels[SANDBOX_SPEC_LABEL.agent]?.includes(dig(18)) === true, 'agent 标签含 seed')
   assert(labels[SANDBOX_SPEC_LABEL.agent]?.includes(dig(19)) === true, 'agent 标签含 tools')
   eq(labels[SANDBOX_SPEC_LABEL.model], 'm1', 'model（不带 = 省略）')
-  const noModel = sandboxSpecLabels({ conversationId: CID, startedAt: new Date(1), reuse: readSandboxSpecLabels(labels)!.reuse })
+  const noModel = sandboxSpecLabels({ conversationId: CID, startedAt: new Date(1), reuse: { ...readSandboxSpecLabels(labels)!.reuse, modelId: '' } })
   eq(noModel[SANDBOX_SPEC_LABEL.model], undefined, '无 modelId ⇒ 无 model 标签')
 })
 it('G3 读回 ⇄ 构造是镜像：四维逐字相等，且 startedAt 可读', () => {
@@ -447,6 +447,8 @@ it('G4 复用判据：全维相等才复用；任一维不同 / 缺 label ⇒ �
     false,
     'agent tools 变 ⇒ 重建',
   )
+  eq(sandboxSpecReusable(labels, { ...spec, modelId: 'm2' }), false, 'model 变 ⇒ 重建')
+  eq(sandboxSpecReusable({ ...labels, [SANDBOX_SPEC_LABEL.model]: undefined as unknown as string }, spec), false, '缺 model label ⇒ 重建')
   eq(sandboxSpecReusable({ ...labels, [SANDBOX_SPEC_LABEL.agent]: undefined as unknown as string }, spec), false, '缺 agent label ⇒ 重建')
   eq(sandboxSpecReusable({ ...labels, [SANDBOX_SPEC_LABEL.role]: 'other' }, spec), false, '不是沙箱容器 ⇒ 不复用')
   eq(sandboxSpecReusable(undefined, spec), false, '没有 label ⇒ 不复用')

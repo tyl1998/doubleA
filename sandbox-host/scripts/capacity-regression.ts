@@ -622,6 +622,7 @@ async function main(): Promise<void> {
         'doubulea.image': D_IMAGE_NONE,
         'doubulea.toolbox': D_TOOLBOX,
         'doubulea.agent': `${D_SEED}:${D_TOOLS}`,
+        'doubulea.model': 'm1',
       },
       running: true,
       status: 'running',

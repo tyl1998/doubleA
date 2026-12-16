@@ -158,7 +158,7 @@ export const SANDBOX_SPEC_ROLE_VALUE = 'sandbox'
 /**
  * 四维复用判据（设计稿 §5.3「容器 label 至少记录」）。
  *
- * ⚠️ 复用前**逐维比对**：`image / runtime / toolbox / agent` 任一不同 ⇒ 回收重建；
+ * ⚠️ 复用前**逐维比对**：`image / runtime / toolbox / agent / model` 任一不同 ⇒ 回收重建；
  * 缺任一维（老容器 / 手工起的容器）⇒ **也重建**（判据读不出来时"重建"是唯一安全的选择）。
  */
 export const sandboxReuseLabelsSchema = z.object({
@@ -170,6 +170,15 @@ export const sandboxReuseLabelsSchema = z.object({
   toolboxDigest: containerDigestSchema,
   /** agent 的 digest（seed + tools 合成后的一份身份，见 {@link sandboxSpecLabels}） */
   agentDigest: containerDigestSchema,
+  /**
+   * 会话这一轮用的模型 id（空串 = 没有 model 标签 / 老容器）。
+   *
+   * ⚠️ **必须参与复用判定**：模型（= pi 的 `models.json`：baseUrl / 模型名 / Key）只写进容器
+   * **env**、建容器时一次性烘焙；换模型若不触发回收，下一轮会**复用旧容器**、继续用旧模型 / 旧
+   * baseUrl（症状：界面"换了模型"但仍报同一个模型错误）。所以模型和 image/runtime 一样是
+   * "换了就重建"的一维。
+   */
+  modelId: z.string().trim().max(120),
 })
 export type SandboxReuseLabels = z.infer<typeof sandboxReuseLabelsSchema>
 
@@ -177,7 +186,8 @@ export type SandboxReuseLabels = z.infer<typeof sandboxReuseLabelsSchema>
  * 构造容器 label 表（**纯函数、单一来源**）。
  *
  * `agent` 标签的取值 = seed digest 与 tools digest 两段拼成的身份串（两段都要比：只比 seed 会让"tools 换了
- * 而 seed 没换"的升级被静默复用）。`model` 与 `runtime` 沿用 v1 语义（模型 / 运行时变了 ⇒ 重建）。
+ * 而 seed 没换"的升级被静默复用）。`model` 与 `runtime` 沿用 v1 语义（模型 / 运行时变了 ⇒ 重建）——
+ * `model` 优先取 {@link SandboxReuseLabels.modelId}（读回 / 复用比对同一来源），无则回退入参 `modelId`。
  */
 export function sandboxSpecLabels(input: {
   conversationId: string
@@ -194,7 +204,8 @@ export function sandboxSpecLabels(input: {
     [SANDBOX_SPEC_LABEL.toolbox]: input.reuse.toolboxDigest,
     [SANDBOX_SPEC_LABEL.agent]: `${input.reuse.agentDigest}`,
   }
-  if (input.modelId !== undefined && input.modelId !== '') labels[SANDBOX_SPEC_LABEL.model] = input.modelId
+  const modelId = input.reuse.modelId !== '' ? input.reuse.modelId : input.modelId
+  if (modelId !== undefined && modelId !== '') labels[SANDBOX_SPEC_LABEL.model] = modelId
   return labels
 }
 
@@ -241,7 +252,13 @@ export function readSandboxSpecLabels(
   if (!isContainerDigest(agentParts.seed) || !isContainerDigest(agentParts.tools)) return undefined
   return {
     conversationId,
-    reuse: { runtime, imageDigest, toolboxDigest, agentDigest: agentDigestLabel },
+    reuse: {
+      runtime,
+      imageDigest,
+      toolboxDigest,
+      agentDigest: agentDigestLabel,
+      modelId: labels[SANDBOX_SPEC_LABEL.model]?.trim() ?? '',
+    },
     startedAt: labels[SANDBOX_SPEC_LABEL.startedAt],
   }
 }
@@ -452,14 +469,20 @@ export const sandboxSpecSchema = z.object({
 export type SandboxSpec = z.infer<typeof sandboxSpecSchema>
 
 /**
- * 规格 → 四维复用判据（**单一推导**：host 比对与目录回填都用它，不许各算一遍）。
+ * 规格 → 复用判据（**单一推导**：host 比对与目录回填都用它，不许各算一遍）。
+ *
+ * 维度 = `runtime / image / toolbox / agent / model`（P1-26e 起把 `model` 纳入：模型换了要重建，
+ * 否则容器复用会继续用旧模型 env）。
  */
-export function sandboxSpecReuseLabels(spec: Pick<SandboxSpec, 'runtime' | 'image' | 'toolbox' | 'agent'>): SandboxReuseLabels {
+export function sandboxSpecReuseLabels(
+  spec: Pick<SandboxSpec, 'runtime' | 'image' | 'toolbox' | 'agent' | 'modelId'>,
+): SandboxReuseLabels {
   return {
     runtime: spec.runtime,
     imageDigest: spec.image.digest,
     toolboxDigest: spec.toolbox.digest,
     agentDigest: sandboxAgentLabelValue(spec.agent),
+    modelId: spec.modelId ?? '',
   }
 }
 
@@ -478,7 +501,7 @@ export function sandboxSpecToLabels(spec: SandboxSpec): Record<string, string> {
 /**
  * 已有容器能不能**直接复用**这条规格（设计稿 §3.3 的"label 全维匹配即复用"）。
  *
- * @returns `true` 仅当四维 label 与会话 id 全部逐字相等；任何一维缺失/不同 ⇒ `false`（重建）
+ * @returns `true` 仅当每一维 label 与会话 id 全部逐字相等；任何一维缺失/不同 ⇒ `false`（重建）
  */
 export function sandboxSpecReusable(
   labels: Readonly<Record<string, string>> | undefined,
@@ -492,7 +515,8 @@ export function sandboxSpecReusable(
     existing.reuse.runtime === wanted.runtime &&
     existing.reuse.imageDigest === wanted.imageDigest &&
     existing.reuse.toolboxDigest === wanted.toolboxDigest &&
-    existing.reuse.agentDigest === wanted.agentDigest
+    existing.reuse.agentDigest === wanted.agentDigest &&
+    existing.reuse.modelId === wanted.modelId
   )
 }
 // ───────────────────────────── 不变量（纯函数，回归可断言）─────────────────────────────
@@ -512,6 +536,7 @@ export function sandboxLabelsRoundTrip(reuse: SandboxReuseLabels, conversationId
     read.reuse.runtime === reuse.runtime &&
     read.reuse.imageDigest === reuse.imageDigest &&
     read.reuse.toolboxDigest === reuse.toolboxDigest &&
-    read.reuse.agentDigest === reuse.agentDigest
+    read.reuse.agentDigest === reuse.agentDigest &&
+    read.reuse.modelId === reuse.modelId
   )
 }
