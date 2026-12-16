@@ -123,6 +123,7 @@ const {
   artifactExtendUrl,
   artifactOutlineUrl,
   artifactRenderUrl,
+  artifactsCollectionUrl,
   csvDelimiterOf,
   decodeUtf8Text,
   isMarkdownMime,
@@ -389,6 +390,16 @@ await it('E1 路径里带上 artifactId，且**没有** query', () => {
 await it('E2 id 走 `encodeURIComponent`（产物 id 是 uuid，但拼串那处不该信任输入形态）', () => {
   assertEqual(artifactContentUrl("a b&c"), '/api/artifacts/a%20b%26c/content', '特殊字符已编码')
   assertEqual(artifactRenderUrl("a b&c"), '/api/artifacts/a%20b%26c/render', '渲染 URL 同样编码')
+})
+
+await it('E3 会话产物集合 URL 支持分页与可选按名称搜索关键词 `q`（空白自动忽略）', () => {
+  assertEqual(artifactsCollectionUrl(0, 100), '/api/artifacts?offset=0&limit=100', '无搜索词时不带 q')
+  assertEqual(artifactsCollectionUrl(0, 100, '   '), '/api/artifacts?offset=0&limit=100', '纯空白不带 q')
+  assertEqual(
+    artifactsCollectionUrl(100, 100, '  报表 2026.xlsx  '),
+    '/api/artifacts?offset=100&limit=100&q=%E6%8A%A5%E8%A1%A8+2026.xlsx',
+    '关键词 trim 后写入 q 参数',
+  )
 })
 
 // ───────────────────────────── F 源码级守门 ─────────────────────────────

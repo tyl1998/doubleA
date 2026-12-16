@@ -15,19 +15,18 @@
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
 import { flushWorkspaceOnHost, resolveHostTarget } from '../sandbox/hostClient.js'
+import { readWorkspaceOwner } from '../sandbox/owner.js'
+import { workspaceIdOfConversation } from './service.js'
 
-/** 轮末 / 停容器：把一个会话的去抖队列排空（host） */
+/** 轮末 / 停容器：把一个工作区的去抖队列排空（host） */
 export async function flushWorkspaceBackupsForConversation(conversationId: string): Promise<void> {
   try {
-    const row = await getPrisma().sandbox.findFirst({
-      where: { conversationId, status: { in: ['CREATING', 'RUNNING'] } },
-      orderBy: { createdAt: 'desc' },
-      select: { instanceId: true },
-    })
-    if (row === null) return
-    const host = await resolveHostTarget(row.instanceId)
+    const workspaceId = await workspaceIdOfConversation(conversationId)
+    const owner = await readWorkspaceOwner(workspaceId).catch(() => undefined)
+    if (owner === undefined) return
+    const host = await resolveHostTarget(owner)
     if (host === undefined) return
-    await flushWorkspaceOnHost({ host, conversationId, timeoutMs: 5 * 60_000 })
+    await flushWorkspaceOnHost({ host, workspaceId, timeoutMs: 5 * 60_000 })
   } catch (error) {
     getLogger().warn({ err: error, conversationId }, 'host 工作区冷备 flush 失败（已忽略；host 退出前还会再 flush）')
   }
@@ -42,13 +41,22 @@ export async function flushHostWorkspaceBackups(hostId: string): Promise<{ conve
     select: { conversationId: true },
     distinct: ['conversationId'],
   })
+  const conversations = await getPrisma().conversation.findMany({
+    where: { id: { in: rows.map((row) => row.conversationId) } },
+    select: { id: true, workspaceId: true },
+  })
+  const workspaceIds = new Map<string, string>()
+  for (const conversation of conversations) {
+    workspaceIds.set(conversation.id, conversation.workspaceId ?? conversation.id)
+  }
   let failed = 0
   for (const row of rows) {
+    const workspaceId = workspaceIds.get(row.conversationId) ?? row.conversationId
     try {
-      await flushWorkspaceOnHost({ host, conversationId: row.conversationId, timeoutMs: 5 * 60_000 })
+      await flushWorkspaceOnHost({ host, workspaceId, timeoutMs: 5 * 60_000 })
     } catch (error) {
       failed += 1
-      getLogger().warn({ err: error, hostId, conversationId: row.conversationId }, 'drain 前 flush 工作区冷备失败（继续其余会话）')
+      getLogger().warn({ err: error, hostId, conversationId: row.conversationId, workspaceId }, 'drain 前 flush 工作区冷备失败（继续其余会话）')
     }
   }
   return { conversations: rows.length, failed }

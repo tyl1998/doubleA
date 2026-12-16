@@ -13,8 +13,8 @@
  * 三个必须记住的边界
  * ─────────────────────────────────────────────────────────────────────
  *   ① **host 不碰 PG / Redis / 控制面业务表**（§3.2）；归属 / 配额策略 / 审计都在控制面。
- *   ② **字节只有一个落点**：`{WORKSPACE_ROOT}/{conversationId}`（宿主 bind 目录，不是 Docker 卷）；
- *      历史字节在 `{WORKSPACE_ROOT}/.blobs/{conversationId}/{sha256}`（内容寻址）。
+ *   ② **字节只有一个落点**：`{WORKSPACE_ROOT}/{workspaceId}`（宿主 bind 目录，不是 Docker 卷）；
+ *      历史字节在 `{WORKSPACE_ROOT}/.blobs/{workspaceId}/{sha256}`（内容寻址）。
  *   ③ **写入先写临时文件再 rename**：读侧要么看到旧整份、要么看到新整份，绝不看到半截；
  *      临时文件以 `WORKSPACE_TMP_PREFIX` 开头，列举 / 配额 / zip 一律排除。
  *
@@ -58,7 +58,7 @@ import {
   type HostSkillOperationInput,
 } from '@doubulea/shared'
 
-import { WorkspacePathError, assertConversationId, resolveWorkspacePath, workspaceDirOf } from './paths.js'
+import { WorkspacePathError, assertConversationId, assertWorkspaceId, resolveWorkspacePath, workspaceDirOf } from './paths.js'
 import { countWorkspaceBlobs, putWorkspaceBlob, readWorkspaceBlob, workspaceBlobExists } from './blobs.js'
 import { buildZip, type ZipEntry } from './zip.js'
 import type { WorkspaceBackup } from './backup.js'
@@ -195,45 +195,53 @@ export class WorkspaceService {
     return this.root
   }
 
-  conversationRoot(conversationId: string): string {
-    return workspaceDirOf(this.root, conversationId)
+  workspaceDir(workspaceId: string): string {
+    return workspaceDirOf(this.root, workspaceId)
   }
 
-  async ensureConversation(conversationId: string): Promise<string> {
-    const dir = this.conversationRoot(conversationId)
+  async ensureWorkspaceDir(workspaceId: string): Promise<string> {
+    const dir = this.workspaceDir(workspaceId)
     await mkdir(dir, { recursive: true, mode: WORKSPACE_DIR_MODE })
     await alignAgentOwnership(dir)
     return dir
   }
 
   /**
-   * `POST /host/workspace/root`（P1-25d-3）：宿主根 / 本会话目录 / 是否为空。
+   * `POST /host/workspace/root`（P1-25d-3）：宿主根 / 本工作区目录 / 是否为空。
    *
+   * `kind=workspace` 用 `workspaceId`；`kind=skill` 仍按**会话**用 `conversationId`（P1-26b 定案）。
    * `empty` 的判据与 v1 `workspaceDirIsEmpty` 同口径（缺失或只有临时文件）；控制面据此决定要不要
    * 下发冷备恢复计划。查询本身会建目录（bind 源必须先存在，否则 Docker 会静默建 root:root 目录）。
    */
-  async rootInfo(input: { conversationId: string; kind: 'workspace' | 'skill' }): Promise<HostWorkspaceRootResult> {
-    assertConversationId(input.conversationId)
+  async rootInfo(input: {
+    workspaceId?: string | undefined
+    conversationId?: string | undefined
+    kind: 'workspace' | 'skill'
+  }): Promise<HostWorkspaceRootResult> {
     const rootPath = input.kind === 'skill' ? this.skillRoot : this.root
+    const id =
+      input.kind === 'skill'
+        ? assertConversationId(input.conversationId ?? '')
+        : assertWorkspaceId(input.workspaceId ?? '')
     await mkdir(rootPath, { recursive: true, mode: WORKSPACE_DIR_MODE })
     await alignAgentOwnership(rootPath)
-    const conversationRoot = workspaceDirOf(rootPath, input.conversationId)
-    const entries = await readdirOrEmpty(conversationRoot)
+    const targetRoot = workspaceDirOf(rootPath, id)
+    const entries = await readdirOrEmpty(targetRoot)
     const empty = entries.every((name) => name.startsWith(WORKSPACE_TMP_PREFIX))
-    await mkdir(conversationRoot, { recursive: true, mode: WORKSPACE_DIR_MODE })
-    await alignAgentOwnership(conversationRoot)
+    await mkdir(targetRoot, { recursive: true, mode: WORKSPACE_DIR_MODE })
+    await alignAgentOwnership(targetRoot)
     return {
       contractVersion: HOST_API_CONTRACT_VERSION,
-      conversationId: input.conversationId,
       kind: input.kind,
+      ...(input.kind === 'skill' ? { conversationId: id } : { workspaceId: id }),
       rootPath,
-      conversationRoot,
+      targetRoot,
       empty,
     }
   }
 
-  async read(input: { conversationId: string; path: string }): Promise<HostWorkspaceReadResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+  async read(input: { workspaceId: string; path: string }): Promise<HostWorkspaceReadResult> {
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     const bytes = await readRegularFile(absolute, `工作区文件不存在：${relative}`)
     if (bytes.byteLength > this.limits.rawMaxBytes) {
@@ -256,12 +264,12 @@ export class WorkspaceService {
   }
 
   async write(input: {
-    conversationId: string
+    workspaceId: string
     path: string
     content: string
     baseVersion: string | null
   }): Promise<HostWorkspaceWriteResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     assertWritablePath(relative)
     const bytes = Buffer.from(input.content, 'utf8')
@@ -271,9 +279,9 @@ export class WorkspaceService {
       const conflict = casConflict(input.baseVersion, currentVersion)
       if (conflict !== undefined) return { outcome: 'conflict' as const, currentVersion: conflict }
 
-      const archived = current === null ? null : await this.archiveBytes(input.conversationId, current)
+      const archived = current === null ? null : await this.archiveBytes(input.workspaceId, current)
       await atomicWrite(absolute, bytes, current !== null)
-      this.scheduleBackup(input.conversationId, bytes)
+      this.scheduleBackup(input.workspaceId, bytes)
       return {
         outcome: 'ok' as const,
         path: relative,
@@ -288,13 +296,13 @@ export class WorkspaceService {
 
   /** `POST /host/workspace/write-bytes`（d-3）：二进制 / 上传入口，CAS 与文本 `write` 同口径 */
   async writeBytes(input: {
-    conversationId: string
+    workspaceId: string
     path: string
     contentBase64: string
     baseVersion: string | null
     overwrite?: boolean | undefined
   }): Promise<HostWorkspaceWriteResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     assertWritablePath(relative)
     const bytes = Buffer.from(input.contentBase64, 'base64')
@@ -306,9 +314,9 @@ export class WorkspaceService {
         const conflict = casConflict(input.baseVersion, currentVersion)
         if (conflict !== undefined) return { outcome: 'conflict' as const, currentVersion: conflict }
       }
-      const archived = current === null ? null : await this.archiveBytes(input.conversationId, current)
+      const archived = current === null ? null : await this.archiveBytes(input.workspaceId, current)
       await atomicWrite(absolute, bytes, current !== null)
-      this.scheduleBackup(input.conversationId, bytes)
+      this.scheduleBackup(input.workspaceId, bytes)
       return {
         outcome: 'ok' as const,
         path: relative,
@@ -325,13 +333,13 @@ export class WorkspaceService {
    * `POST /host/workspace/delete`（d-3）：删前把**文件**（目录则是其下每个非依赖文件）归档进 `.blobs`。
    * 删除本身是幂等的（不存在 ⇒ `kind='missing'`, `deleted=false`）。
    */
-  async remove(input: { conversationId: string; path: string; recursive?: boolean | undefined }): Promise<{
+  async remove(input: { workspaceId: string; path: string; recursive?: boolean | undefined }): Promise<{
     contractVersion: typeof HOST_API_CONTRACT_VERSION
     path: string
     kind: 'file' | 'dir' | 'missing'
     deleted: boolean
   }> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     const info = await lstatOrNull(absolute)
     if (info === null) {
@@ -345,26 +353,26 @@ export class WorkspaceService {
       for (const entry of walked) {
         if (entry.kind !== 'file') continue
         const bytes = await readFileOrNull(entry.absolute)
-        if (bytes !== null) await this.archiveBytes(input.conversationId, bytes)
+        if (bytes !== null) await this.archiveBytes(input.workspaceId, bytes)
       }
       await rm(absolute, { recursive: true, force: true })
       return { contractVersion: HOST_API_CONTRACT_VERSION, path: relative, kind: 'dir', deleted: true }
     }
     const bytes = await readFileOrNull(absolute)
-    if (bytes !== null) await this.archiveBytes(input.conversationId, bytes)
+    if (bytes !== null) await this.archiveBytes(input.workspaceId, bytes)
     await rm(absolute, { force: true })
     return { contractVersion: HOST_API_CONTRACT_VERSION, path: relative, kind: 'file', deleted: true }
   }
 
   /** `POST /host/workspace/move`（d-3）：改名 / 移动（目标已存在 ⇒ 409；不隐式覆盖） */
-  async move(input: { conversationId: string; from: string; to: string }): Promise<{
+  async move(input: { workspaceId: string; from: string; to: string }): Promise<{
     contractVersion: typeof HOST_API_CONTRACT_VERSION
     from: string
     to: string
     size: number
     version: string
   }> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const from = resolveWorkspacePath(dir, input.from)
     const to = resolveWorkspacePath(dir, input.to)
     assertWritablePath(to.relative)
@@ -518,12 +526,12 @@ export class WorkspaceService {
   }
 
   async edit(input: {
-    conversationId: string
+    workspaceId: string
     path: string
     baseVersion: string
     edits: readonly { oldText: string; newText: string }[]
   }): Promise<HostWorkspaceEditResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     assertWritablePath(relative)
     return await this.locks.run(absolute, async () => {
@@ -539,9 +547,9 @@ export class WorkspaceService {
       if (!applied.ok) return { outcome: 'invalid' as const, reason: applied.reason }
 
       const bytes = Buffer.from(applied.text, 'utf8')
-      const archived = await this.archiveBytes(input.conversationId, current)
+      const archived = await this.archiveBytes(input.workspaceId, current)
       await atomicWrite(absolute, bytes, true)
-      this.scheduleBackup(input.conversationId, bytes)
+      this.scheduleBackup(input.workspaceId, bytes)
       return {
         outcome: 'ok' as const,
         path: relative,
@@ -555,13 +563,13 @@ export class WorkspaceService {
   }
 
   async list(input: {
-    conversationId: string
+    workspaceId: string
     path?: string | undefined
     recursive?: boolean | undefined
     includeVersions?: boolean | undefined
     maxEntries?: number | undefined
   }): Promise<WorkspaceListResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path ?? '', true)
     if (relative !== '') {
       const info = await lstatOrNull(absolute)
@@ -596,8 +604,8 @@ export class WorkspaceService {
     return { path: relative, entries, truncated }
   }
 
-  async stat(input: { conversationId: string; path: string }): Promise<HostWorkspaceStatResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+  async stat(input: { workspaceId: string; path: string }): Promise<HostWorkspaceStatResult> {
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     const info = await lstatOrNull(absolute)
     if (info === null) throw new WorkspaceError(404, 'not-found', `工作区路径不存在：${relative}`)
@@ -629,8 +637,8 @@ export class WorkspaceService {
     }
   }
 
-  async zip(input: { conversationId: string; path?: string | undefined }): Promise<WorkspaceZipResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+  async zip(input: { workspaceId: string; path?: string | undefined }): Promise<WorkspaceZipResult> {
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path ?? '', true)
     if (relative !== '') {
       const info = await lstatOrNull(absolute)
@@ -662,13 +670,13 @@ export class WorkspaceService {
     return { fileName: `${baseName}.zip`, body: buildZip(entries), entries: entries.length }
   }
 
-  async archive(input: { conversationId: string; path: string }): Promise<HostWorkspaceArchiveResult> {
-    const dir = await this.ensureConversation(input.conversationId)
+  async archive(input: { workspaceId: string; path: string }): Promise<HostWorkspaceArchiveResult> {
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     const bytes = await readRegularFile(absolute, `工作区文件不存在：${relative}`)
     const hash = sha256Hex(bytes)
-    const created = await putWorkspaceBlob(this.root, input.conversationId, hash, bytes)
-    this.scheduleBackup(input.conversationId, bytes)
+    const created = await putWorkspaceBlob(this.root, input.workspaceId, hash, bytes)
+    this.scheduleBackup(input.workspaceId, bytes)
     return {
       contractVersion: HOST_API_CONTRACT_VERSION,
       path: relative,
@@ -680,16 +688,16 @@ export class WorkspaceService {
   }
 
   async preview(input: {
-    conversationId: string
+    workspaceId: string
     path?: string | undefined
     hash?: string | undefined
   }): Promise<WorkspacePreviewResult> {
-    assertConversationId(input.conversationId)
+    assertConversationId(input.workspaceId)
     if ((input.path === undefined) === (input.hash === undefined)) {
       throw new WorkspaceError(400, 'invalid-request', 'preview 必须恰好给 path / hash 之一')
     }
     if (input.hash !== undefined) {
-      const bytes = await readWorkspaceBlob(this.root, input.conversationId, input.hash)
+      const bytes = await readWorkspaceBlob(this.root, input.workspaceId, input.hash)
       if (bytes === null) throw new WorkspaceError(404, 'archived-not-found', `历史字节不存在：${input.hash}`)
       this.assertRawLimit(bytes.byteLength)
       return {
@@ -701,7 +709,7 @@ export class WorkspaceService {
         path: undefined,
       }
     }
-    const dir = await this.ensureConversation(input.conversationId)
+    const dir = await this.ensureWorkspaceDir(input.workspaceId)
     const { relative, absolute } = resolveWorkspacePath(dir, input.path)
     const bytes = await readRegularFile(absolute, `工作区文件不存在：${relative}`)
     this.assertRawLimit(bytes.byteLength)
@@ -715,18 +723,18 @@ export class WorkspaceService {
     }
   }
 
-  /** 跨会话扫描（设计稿 §8.2「跨会话扫描只在 host 做，控制面不碰 FS」） */
-  async quota(input: { conversationId?: string | undefined }): Promise<HostWorkspaceQuota> {
-    if (input.conversationId !== undefined) {
-      const dir = await this.ensureConversation(input.conversationId)
-      const snapshot = await this.scanConversation(input.conversationId, dir)
+  /** 跨工作区扫描（设计稿 §8.2「跨工作区扫描只在 host 做，控制面不碰 FS」） */
+  async quota(input: { workspaceId?: string | undefined }): Promise<HostWorkspaceQuota> {
+    if (input.workspaceId !== undefined) {
+      const dir = await this.ensureWorkspaceDir(input.workspaceId)
+      const snapshot = await this.scanWorkspace(input.workspaceId, dir)
       return {
         contractVersion: HOST_API_CONTRACT_VERSION,
         files: snapshot.files,
         bytes: snapshot.bytes,
         archivedFiles: snapshot.archivedFiles,
         rows: snapshot.files + snapshot.archivedFiles,
-        conversations: 1,
+        workspaces: 1,
       }
     }
 
@@ -740,21 +748,21 @@ export class WorkspaceService {
     let files = 0
     let bytes = 0
     let archivedFiles = 0
-    let conversations = 0
+    let workspaces = 0
     for (const entry of names) {
       if (!entry.isDirectory()) continue
       if (entry.name === '.blobs' || entry.name.startsWith(WORKSPACE_TMP_PREFIX)) continue
       try {
-        assertConversationId(entry.name)
+        assertWorkspaceId(entry.name)
       } catch {
         continue
       }
       const dir = join(this.root, entry.name)
-      const snapshot = await this.scanConversation(entry.name, dir)
+      const snapshot = await this.scanWorkspace(entry.name, dir)
       files += snapshot.files
       bytes += snapshot.bytes
       archivedFiles += snapshot.archivedFiles
-      conversations += 1
+      workspaces += 1
     }
     return {
       contractVersion: HOST_API_CONTRACT_VERSION,
@@ -762,17 +770,17 @@ export class WorkspaceService {
       bytes,
       archivedFiles,
       rows: files + archivedFiles,
-      conversations,
+      workspaces,
     }
   }
 
   /** `POST /host/workspace/flush`（§8.2）：把去抖窗口里的冷备上行立即做完 */
-  async flush(input: { conversationId?: string | undefined }): Promise<HostWorkspaceFlushResult> {
+  async flush(input: { workspaceId?: string | undefined }): Promise<HostWorkspaceFlushResult> {
     const backup = this.backup
     if (backup === undefined || !backup.configured) {
       throw new WorkspaceError(503, 'backup-not-configured', '本 host 未配置 S3：冷备 flush 不可用')
     }
-    const outcome = await backup.flush(input.conversationId)
+    const outcome = await backup.flush(input.workspaceId)
     return {
       contractVersion: HOST_API_CONTRACT_VERSION,
       attempted: outcome.attempted,
@@ -810,7 +818,7 @@ export class WorkspaceService {
     return await gc.collect(plans)
   }
 
-  private async scanConversation(conversationId: string, dir: string): Promise<{ files: number; bytes: number; archivedFiles: number }> {
+  private async scanWorkspace(workspaceId: string, dir: string): Promise<{ files: number; bytes: number; archivedFiles: number }> {
     const walked = await walkWorkspace(dir, '', { recursive: true, skipDependencies: true, maxEntries: Number.POSITIVE_INFINITY })
     let files = 0
     let bytes = 0
@@ -819,24 +827,24 @@ export class WorkspaceService {
       files += 1
       bytes += entry.size ?? 0
     }
-    return { files, bytes, archivedFiles: await countWorkspaceBlobs(this.root, conversationId) }
+    return { files, bytes, archivedFiles: await countWorkspaceBlobs(this.root, workspaceId) }
   }
 
-  private async archiveBytes(conversationId: string, bytes: Buffer): Promise<{ hash: string; version: string } | null> {
+  private async archiveBytes(workspaceId: string, bytes: Buffer): Promise<{ hash: string; version: string } | null> {
     const hash = sha256Hex(bytes)
-    if (await workspaceBlobExists(this.root, conversationId, hash)) {
-      this.scheduleBackup(conversationId, bytes)
+    if (await workspaceBlobExists(this.root, workspaceId, hash)) {
+      this.scheduleBackup(workspaceId, bytes)
       return { hash, version: `sha256:${hash}` }
     }
-    await putWorkspaceBlob(this.root, conversationId, hash, bytes)
-    this.scheduleBackup(conversationId, bytes)
+    await putWorkspaceBlob(this.root, workspaceId, hash, bytes)
+    this.scheduleBackup(workspaceId, bytes)
     return { hash, version: `sha256:${hash}` }
   }
 
   /** 每次内容落盘 / 归档后排队冷备（内容寻址 ⇒ 同内容只上行一次） */
-  private scheduleBackup(conversationId: string, bytes: Buffer): void {
+  private scheduleBackup(workspaceId: string, bytes: Buffer): void {
     const hash = sha256Hex(bytes)
-    this.backup?.schedule(conversationId, hash, bytes)
+    this.backup?.schedule(workspaceId, hash, bytes)
   }
 
   private assertRawLimit(size: number): void {

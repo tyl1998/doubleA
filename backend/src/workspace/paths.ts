@@ -34,8 +34,8 @@ export const WORKSPACE_EVENT_DEBOUNCE_MS = 300
 export const WORKSPACE_BACKUP_DEBOUNCE_MS = 2000
 
 /** 一个会话的 canonical 工作区目录（宿主绝对路径）。root 由 `config.workspace.root` 提供 */
-export function workspaceDirOf(root: string, conversationId: string): string {
-  return join(root, conversationId)
+export function workspaceDirOf(root: string, workspaceId: string): string {
+  return join(root, workspaceId)
 }
 
 /** {@link resolveWorkspacePath} 的返回值：归一化相对路径 + 宿主绝对路径 */

@@ -257,6 +257,90 @@
 :root .ant-table-thead > tr > .ant-table-cell-fix-right {
   background: var(--surface-2);
 }
+:root .ant-table-thead > tr > .ant-table-cell-scrollbar {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+/* 单列表页视口内固定表头（智能体 / 工作空间 / 知识库 / Skill / MCP / 任务 / 会话产物 / 用户 / 草稿）：
+   页头、筛选栏、表头、底部分页均固定在视口内，仅表格 `.ant-table-body` 或卡片列表 `.list-shell__scroll` 上下滑动。 */
+.page:has(> .page__body > .list-shell) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--sp-5);
+}
+.page:has(> .page__body > .list-shell) > .page__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.list-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.list-shell > *:not(.ant-tabs):not(.list-shell__table-card):not(.list-shell__scroll),
+:root .list-shell > .ant-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active > *:not(.list-shell__table-card):not(.list-shell__scroll) {
+  flex: 0 0 auto;
+}
+:root .list-shell > .ant-tabs,
+:root .list-shell > .ant-tabs > .ant-tabs-content-holder,
+:root .list-shell > .ant-tabs > .ant-tabs-content-holder > .ant-tabs-content,
+:root .list-shell > .ant-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active:not(.ant-tabs-tabpane-hidden) {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+:root .list-shell > .ant-tabs > .ant-tabs-nav {
+  flex: 0 0 auto;
+}
+.list-shell__table-card {
+  flex: 0 1 auto;
+  min-height: 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+:root .list-shell__table-card > .ant-table-wrapper,
+:root .list-shell__table-card > .ant-table-wrapper > .ant-spin-nested-loading,
+:root .list-shell__table-card > .ant-table-wrapper > .ant-spin-nested-loading > .ant-spin-container,
+:root .list-shell__table-card .ant-table,
+:root .list-shell__table-card .ant-table-container {
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+:root .list-shell__table-card .ant-table-header,
+:root .list-shell__table-card .ant-table-pagination.ant-pagination {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+:root .list-shell__table-card .ant-table-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
+  max-height: none !important;
+}
+.list-shell__scroll {
+  flex: 0 1 auto;
+  min-height: 180px;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.list-shell__foot {
+  flex: 0 0 auto;
+}
 :root .ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-left,
 :root .ant-table-tbody > tr.ant-table-row:hover > .ant-table-cell-fix-right,
 :root .ant-table-tbody > tr > .ant-table-cell-fix-left.ant-table-cell-row-hover,
@@ -1054,7 +1138,9 @@
    文件里的规则压不过内联（与 `03` §七「覆盖 AntD 外观一律加 `:root` 前缀」同源：都是为了抬特异度）。
    ⚠️ 小屏（< 1200px）**不碰** ⇒ 保留 `scroll.x` 的横向滚动，不把「名称」压缩变形。 */
 @media (max-width: 1199.98px) {
-  .kb-table .ant-table-content table {
+  .kb-table .ant-table-content table,
+  .kb-table .ant-table-header table,
+  .kb-table .ant-table-body table {
     width: 1200px !important;
     min-width: 1200px !important;
     table-layout: fixed !important;
@@ -1062,7 +1148,10 @@
 }
 @media (min-width: 1200px) {
   .kb-table .ant-table-content { overflow-x: hidden !important; }
+  .kb-table .ant-table-body { overflow-x: hidden !important; }
   .kb-table .ant-table-content table { width: 100% !important; min-width: 0 !important; table-layout: fixed !important; }
+  .kb-table .ant-table-header table,
+  .kb-table .ant-table-body table { width: 100% !important; min-width: 0 !important; table-layout: fixed !important; }
   .kb-table .kb-cell__name,
   .kb-table .kb-cell__sub { overflow-wrap: anywhere; }
 }

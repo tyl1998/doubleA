@@ -805,6 +805,15 @@ const envSchema = z
       min: 0,
       max: 3650,
     }),
+    /**
+     * **连续工作空间项目**的保留期（天，P1-26c）：项目**软删后**才开始计时，
+     * 超过它才由 reaper 收项目工作区（目录 + 索引 + 冷备）。
+     *
+     * ★ 与 `WORKSPACE_RETENTION_DAYS`（会话私有工作区，按"最后写入"计时）**刻意不同**：
+     *   项目工作区是长期空间，默认永久保留；只有人主动删项目、且过了这段宽限期才回收。
+     *   默认 30 天，给出"误删可恢复"的窗口。
+     */
+    PROJECT_WORKSPACE_RETENTION_DAYS: intVar('PROJECT_WORKSPACE_RETENTION_DAYS', 30, { min: 1, max: 3650 }),
     /** 单文件上限（MB）。编辑器只内联打开这以下；超限只读/下载（§九 配额） */
     WORKSPACE_MAX_FILE_MB: intVar('WORKSPACE_MAX_FILE_MB', 10, { min: 1, max: 4096 }),
     /**
@@ -1441,6 +1450,14 @@ export interface AppConfig {
   }
 
   /**
+   * 连续工作空间项目（P1-26c）。消费方 = `workspace/reaper.ts`（项目软删后按保留期回收）。
+   */
+  project: {
+    /** 项目软删后的工作区保留期（天，见 `PROJECT_WORKSPACE_RETENTION_DAYS`） */
+    workspaceRetentionDays: number
+  }
+
+  /**
    * Skill 导入与宿主目录（P1-24a-1）。消费方 = `services/skillZip.ts`（解包校验）
    * 与 `services/skill.service.ts`；b-1 起再有 `sandbox/manager.ts`（只读挂载）。
    */
@@ -1775,6 +1792,9 @@ export function buildConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       textInlineMaxMb: vars.WORKSPACE_TEXT_INLINE_MAX_MB,
       zipMaxFiles: vars.WORKSPACE_ZIP_MAX_FILES,
     },
+    project: {
+      workspaceRetentionDays: vars.PROJECT_WORKSPACE_RETENTION_DAYS,
+    },
 
     skill: {
       maxFiles: vars.SKILL_MAX_FILES,
@@ -1898,6 +1918,7 @@ export function describeConfig(value: AppConfig): Record<string, unknown> {
     scheduledTask: value.scheduledTask,
     memory: value.memory,
     workspace: value.workspace,
+    project: value.project,
     gitCredential: value.gitCredential,
     limits: {
       uploadBodyLimit: `${value.limits.uploadBodyLimitRaw}（${value.limits.uploadBodyLimitBytes} 字节）`,

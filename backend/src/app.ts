@@ -29,6 +29,7 @@ import { registerActivityRoutes } from './routes/activity.js'
 import { registerAgentRoutes } from './routes/agents.js'
 import { registerArtifactRoutes } from './routes/artifacts.js'
 import { registerConversationRoutes } from './routes/conversations.js'
+import { registerProjectRoutes } from './routes/projects.js'
 import { registerDocumentRoutes } from './routes/documents.js'
 import { registerFileRoutes } from './routes/files.js'
 import { registerHealthRoutes } from './routes/health.js'
@@ -190,6 +191,9 @@ export function buildApp(): FastifyInstance {
   //    互斥锁 + 心跳 + 停止信号；**handler 内会 hijack 响应**，故它不返回信封）
   //    与 `POST /:id/stop`（写停止信号）。
   registerConversationRoutes(app)
+  // ⑪·补 项目（连续工作空间，P1-26c）：`/api/projects` 四条（列表 / 建 / 改 / 软删）。
+  //    权限与会话同族（**仅本人**，`projects.owner_id`）；绑定会话走 `POST /api/conversations` 的 `projectId`。
+  registerProjectRoutes(app)
   // ⑫ MCP server 注册（P0-2-2）。权限是**登录即可**（`06` §4.2 的第五族，最接近知识库）——
   //    这里一个 `requireAdmin` 都没有，且路由/服务层都**刻意不做**"只有创建者能改删"的收窄
   //    （`mcp_servers.created_by` 只作**留痕**，理由见 routes/mcpServers.ts 文件头）。

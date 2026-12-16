@@ -417,6 +417,8 @@ model User {
   reviewedSkillProposals  SkillProposal[]             @relation("SkillProposalReviewer")
   /// P1-24c-7a：本用户的 Skill 草稿（`skill_drafts.user_id`；跨设备恢复）
   skillDrafts             SkillDraft[]
+  /// P1-26：本用户的连续工作空间项目（`projects.owner_id` = 所属人）
+  projects                Project[]
 
   @@map("users")
 }
@@ -593,6 +595,8 @@ model Agent {
   memories       Memory[]
   /// P1-22：本智能体上的开放平台 Key（Agent 硬删时级联；软删时由校验链第 ④b 步 403）
   apiKeys        ApiKey[]         @relation("ApiKeyAgent")
+  /// P1-26：把本智能体设为默认执行智能体的项目（删除 Agent 时置空）
+  projects       Project[]
 
   @@index([deletedAt, updatedAt(sort: Desc)])
   @@index([createdBy])
@@ -751,6 +755,10 @@ model Conversation {
   ///    默认**空串**（产品反馈 2026-10-14：新会话默认**空环境** = 只带基础工具链、不额外装语言运行时）；
   ///    找不到对应镜像（含空串）时 `ensureSandbox` 回退 `SANDBOX_IMAGE` 并 warn。
   runtime        String             @default("") @map("runtime")
+  /// 本会话使用哪份工作区（P1-26a）：旧会话 = 自己的 id；连续工作空间 = 项目工作区 id。
+  /// ⚠️ **本批可空**：既有会话按"有无对应 `workspaces` 行"回填为自身 id；新会话的预置
+  ///   （createConversation 同时建私有工作区行）与"普通会话绑项目工作区"在 P1-26b/c 落地。
+  workspaceId    String?            @map("workspace_id") @db.Uuid
   lastMessageAt  DateTime?          @map("last_message_at") @db.Timestamptz(3)
   createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -768,15 +776,16 @@ model Conversation {
   artifacts         Artifact[]
   /// 把本会话当作"最近一次运行"的定时任务（P1-6；删会话置空，不级联删任务）
   scheduledTaskRuns ScheduledTask[]             @relation("ScheduledTaskLastRun")
-  /// Code 模式工作区（P1-9，1:1）。⚠️ 删会话级联删**索引行**，但宿主目录上的字节由
-  /// workspace reaper 另行清理（与产物"行保留、对象由保留期收口"是两条不同的纪律：
-  /// 工作区是会话的**派生计算目录**，会话没了它就没有归属，故行随会话走）
-  workspace         Workspace?
+  /// 本会话使用的工作区（P1-26a）。⚠️ FK 在 `conversations.workspace_id`（`onDelete: Restrict`：
+  /// 有会话引用的工作区不得被直接删掉）；删除语义由 `removeConversation` 显式分支处理。
+  workspace         Workspace?                    @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   /// 会话级 Skill 覆写（P1-24c-4b）：删会话级联删行（S3 前缀由清理器回收）
   skillOverrides    ConversationSkillOverride[]
 
   @@index([userId, lastMessageAt(sort: Desc)])
   @@index([agentId, lastMessageAt(sort: Desc)])
+  /// 共享工作区下「这个工作区有哪些会话」的扫描键（P1-26）
+  @@index([workspaceId])
   @@map("conversations")
 }
 
@@ -1297,6 +1306,9 @@ model ScheduledTask {
   /// 最近一次运行产生的会话（去对话页看过程/产物）；从未跑过为 `NULL`。
   /// ⚠️ `ON DELETE SET NULL`：删会话不影响任务本身（只丢"最近一次"的定位）
   lastConversationId String?            @map("last_conversation_id") @db.Uuid
+  /// 绑定的连续工作空间项目（P1-26）：到点仍**新建会话**，但该轮会话挂到 `project.workspace`。
+  /// ⚠️ `ON DELETE SET NULL`：删项目不影响任务本身（只是变回"会话私有工作区"语义）。
+  projectId          String?            @map("project_id") @db.Uuid
   createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1304,11 +1316,15 @@ model ScheduledTask {
   agent            Agent         @relation(fields: [agentId], references: [id], onDelete: Cascade)
   /// 最近一次运行的会话（可空；删会话时置 `NULL`，任务本身不受影响）
   lastConversation Conversation? @relation("ScheduledTaskLastRun", fields: [lastConversationId], references: [id], onDelete: SetNull)
+  /// 绑定的项目（可空；删项目时置 `NULL`）
+  project          Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
   /// 调度器的扫描键：`enabled AND next_run_at <= now`
   @@index([enabled, nextRunAt])
   /// 本人的列表（`03` §4.7：按最近创建倒序）
   @@index([userId, createdAt(sort: Desc)])
+  /// 「这个项目下的任务」（P1-26）
+  @@index([projectId])
   @@map("scheduled_tasks")
 }
 
@@ -1608,31 +1624,64 @@ model Memory {
   @@map("memories")
 }
 
-// ═════════════════════════════ Code 模式工作区（P1-9） ═════════════════════════════
+// ═════════════════════════════ Code 模式工作区（P1-9；P1-26 泛化） ═════════════════════════════
 
-/// workspaces —— Code 模式工作区（P1-9）。一个会话一份。
+/// projects —— 连续工作空间（P1-26a）。**一等资源**：一个项目持有一份长期工作区，
+/// 定时任务 / 普通会话可挂到同一工作区，装好的环境跨会话续接（设计稿 §三 3.1）。
 ///
-/// ★ 三层职责（`子方案` §二 2）：**canonical 字节在宿主 FS**（bind mount 进容器 `/work`），
-///   本表只存"这份工作区的元数据"（`rootPath` = 宿主目录、`headVersion` = 事件序号）。
-///   **不存文件内容** —— 大字段与热点更新都留在 FS/S3（§三 的"为什么不在表里存内容"）。
+/// ⚠️ 单 FK 在 `workspaces.project_id`（唯一）。项目 ↔ 工作区只留一条关系（避免两份真相）。
+/// ⚠️ `runtime` 固定项目镜像：绑定同一工作区的会话必须继承它（venv / 原生模块按镜像 ABI 编译，
+///    换镜像续接会静默坏掉）—— 具体继承在 P1-26c 落地。
+/// ⚠️ 删除语义：项目**软删**（`deletedAt`），过独立保留期后由 reaper 收目录 + 索引 + 冷备；
+///    删会话不删项目工作区（`Conversation.workspace` 为 `Restrict`）。
+model Project {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  ownerId     String    @map("owner_id") @db.Uuid
+  name        String    @db.VarChar(120)
+  /// 默认执行智能体（可空：允许先建项目后选 Agent；删 Agent 时置空）
+  agentId     String?   @map("agent_id") @db.Uuid
+  /// 项目固定运行时（可空；空 = 沿用会话 `runtime` 的空环境语义）
+  runtime     String?   @map("runtime") @db.VarChar(200)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  owner     User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  agent     Agent?        @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  /// 反向关系；**FK 在 `workspaces.project_id`**（单 FK）
+  workspace Workspace?
+  tasks     ScheduledTask[]
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([deletedAt])
+  @@map("projects")
+}
+
+/// workspaces —— 工作区索引（P1-9 起；P1-26a 主键由 `conversationId` 泛化为 `id` = workspaceId）。
 ///
-/// ⚠️ `headVersion` 是**工作区级单调修订号**（事件序号 / 断线补发游标），只增不减；用 `BigInt`
-///   与 `Message` 同款考量。读取端一律 `Number()` 后再进 JSON（见 `backend/src/workspace/service.ts`）。
-/// ⚠️ `rootPath` 是**宿主绝对路径**（默认 `WORKSPACE_ROOT/{conversationId}`）；多机时为本机本地盘，
-///   换机从 S3 冷备恢复（§四 1 / §十六）。
+/// `id`：旧数据 = `conversationId`；连续工作空间 = 新 uuid（由代码显式写入，故无默认值）。
+/// `projectId`：有值 = 连续工作空间（项目持有）；NULL = 会话私有工作区。
+///
+/// ⚠️ 本表**不存文件内容** —— 大字段与热点更新都留在 FS/S3（§三 的"为什么不在表里存内容"）。
+/// ⚠️ `headVersion` 是**工作区级单调修订号**（事件序号 / 断线补发游标），只增不减。
+/// ⚠️ `rootPath` 是**宿主绝对路径**（旧口径 `WORKSPACE_ROOT/{conversationId}`）；多机时为本机本地盘。
 model Workspace {
-  conversationId String   @id @map("conversation_id") @db.Uuid
+  id          String   @id @db.Uuid
+  /// 有值 = 连续工作空间；NULL = 会话私有工作区（唯一 FK，见上）
+  projectId   String?  @unique @map("project_id") @db.Uuid
   /// 宿主 canonical 目录（绝对路径）。⚠️ 不是容器内路径（那恒为 `/work`）
-  rootPath       String   @map("root_path") @db.Text
+  rootPath    String   @map("root_path") @db.Text
   /// 工作区级单调修订号（事件序号 / 断线补发游标）
-  headVersion    BigInt   @default(0) @map("head_version")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  headVersion BigInt   @default(0) @map("head_version")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  files        WorkspaceFile[]
-  claims       WorkspaceClaim[]
-  events       WorkspaceEvent[]
+  project       Project?        @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// 使用本工作区的会话（共享工作区：一个工作区可被多个会话使用）
+  conversations Conversation[]
+  files         WorkspaceFile[]
+  claims        WorkspaceClaim[]
+  events        WorkspaceEvent[]
 
   @@map("workspaces")
 }
@@ -1646,7 +1695,7 @@ model Workspace {
 ///   （§二 2 tombstone）。索引查询一律过滤 `deletedAt IS NULL`。
 model WorkspaceFile {
   id             String         @id @default(uuid(7)) @db.Uuid
-  conversationId String         @map("conversation_id") @db.Uuid
+  workspaceId    String         @map("workspace_id") @db.Uuid
   /// 归一化相对路径（锁死在 root 内；判据 = `shared#normalizeWorkspacePath`）
   path           String         @db.VarChar(1024)
   size           BigInt
@@ -1664,11 +1713,11 @@ model WorkspaceFile {
   deletedAt      DateTime?      @map("deleted_at") @db.Timestamptz(3)
   updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  workspace Workspace              @relation(fields: [conversationId], references: [conversationId], onDelete: Cascade)
+  workspace Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   versions  WorkspaceFileVersion[]
 
-  @@unique([conversationId, path])
-  @@index([conversationId, path])
+  @@unique([workspaceId, path])
+  @@index([workspaceId, path])
   @@map("workspace_files")
 }
 
@@ -1691,10 +1740,10 @@ model WorkspaceFileVersion {
 }
 
 /// workspace_claims —— 文件级软锁（悲观层，§七 1 第 ② 层）。
-/// TTL + 心跳防死锁；同一个 `(conversationId, path, holder)` 唯一（USER 与 AGENT 可各持一份）。
+/// TTL + 心跳防死锁；同一个 `(workspaceId, path, holder)` 唯一（USER 与 AGENT 可各持一份）。
 model WorkspaceClaim {
   id             String         @id @default(uuid(7)) @db.Uuid
-  conversationId String         @map("conversation_id") @db.Uuid
+  workspaceId    String         @map("workspace_id") @db.Uuid
   path           String         @db.VarChar(1024)
   holder         WorkspaceActor
   holderId       String         @map("holder_id") @db.VarChar(128)
@@ -1703,10 +1752,10 @@ model WorkspaceClaim {
   expiresAt      DateTime       @map("expires_at") @db.Timestamptz(3)
   heartbeatAt    DateTime       @map("heartbeat_at") @db.Timestamptz(3)
 
-  workspace Workspace @relation(fields: [conversationId], references: [conversationId], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  @@unique([conversationId, path, holder])
-  @@index([conversationId, expiresAt])
+  @@unique([workspaceId, path, holder])
+  @@index([workspaceId, expiresAt])
   @@map("workspace_claims")
 }
 
@@ -1715,7 +1764,7 @@ model WorkspaceClaim {
 /// `version` 对内容事件 = 当时文件版本；`claim`/`release` 为 NULL。
 model WorkspaceEvent {
   id             String         @id @default(uuid(7)) @db.Uuid
-  conversationId String         @map("conversation_id") @db.Uuid
+  workspaceId    String         @map("workspace_id") @db.Uuid
   /// created / updated / deleted / renamed / claim / release（取值域见 `shared#WORKSPACE_EVENT_TYPES`）
   type           String         @db.VarChar(48)
   path           String         @db.VarChar(1024)
@@ -1724,9 +1773,9 @@ model WorkspaceEvent {
   actorId        String?        @map("actor_id") @db.VarChar(128)
   at             DateTime       @default(now()) @map("at") @db.Timestamptz(3)
 
-  workspace Workspace @relation(fields: [conversationId], references: [conversationId], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  @@index([conversationId, at])
+  @@index([workspaceId, at])
   @@map("workspace_events")
 }
 

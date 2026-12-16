@@ -59,6 +59,8 @@ const {
   workspacePreviewKindOf,
   workspaceLanguageLabel,
   clampWorkspacePanelWidth,
+  shouldCollapseWorkspacePanel,
+  workspaceDragReachesChatMin,
   WORKSPACE_PANEL_MIN_W,
   WORKSPACE_PANEL_MAX_W,
   WORKSPACE_CHAT_MIN_W,
@@ -328,6 +330,18 @@ it('W22 clampWorkspacePanelWidth：下限 / 上限 / 视口收窄（上限 = 视
   assert(clampWorkspacePanelWidth(5000, 1600) <= WORKSPACE_PANEL_MAX_W, '不超过绝对上限')
   eq(clampWorkspacePanelWidth(600, 1600), 600, '区间内原样')
   eq(clampWorkspacePanelWidth(900, 800), 800 - WORKSPACE_CHAT_MIN_W, '视口窄 → 上限收到 视口−对话最小宽')
+})
+it('W46 shouldCollapseWorkspacePanel：拖到下限以内 ⇒ 收起（而不是夹在下限）', () => {
+  assert(shouldCollapseWorkspacePanel(WORKSPACE_PANEL_MIN_W - 1), '差 1px 即收起')
+  eq(shouldCollapseWorkspacePanel(WORKSPACE_PANEL_MIN_W), false, '正好在下限 ⇒ 不收起')
+  eq(shouldCollapseWorkspacePanel(WORKSPACE_PANEL_MIN_W + 1), false, '下限之上 ⇒ 不收起')
+})
+it('W47 workspaceDragReachesChatMin：对话区到最小宽 ⇒ 收起会话栏', () => {
+  eq(workspaceDragReachesChatMin(600, 1000), false, '对话区还有余量 ⇒ 不收')
+  eq(workspaceDragReachesChatMin(640, 1000), false, '正好等于最小宽 ⇒ 不收（边界留给下一像素）')
+  eq(workspaceDragReachesChatMin(641, 1000), true, '越过最小宽 ⇒ 收起（给面板腾空间）')
+  eq(workspaceDragReachesChatMin(900, 2000), false, '绝对上限先卡住（1400）⇒ 对话区没被挤，不收')
+  eq(workspaceDragReachesChatMin(300, 500), true, '窄屏连面板下限都放不下 ⇒ 先收会话栏')
 })
 
 console.log('── W11 路径工具（右键新建 / 拖拽移动用）──')

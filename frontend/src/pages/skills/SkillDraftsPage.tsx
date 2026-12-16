@@ -90,7 +90,7 @@ export function SkillDraftsPage() {
   }
 
   return (
-    <>
+    <div className="list-shell">
       <div className="page__head">
         <div>
           <h1>{t('skillDraftList.title')}</h1>
@@ -108,7 +108,7 @@ export function SkillDraftsPage() {
           <Empty description={t('skillDraftList.empty')} />
         </div>
       ) : (
-        <div className="stack">
+        <div className="stack list-shell__scroll">
           {items.map((draft) => {
             const submission = draft.submission
             const returned =
@@ -181,9 +181,9 @@ export function SkillDraftsPage() {
           })}
         </div>
       )}
-      <p className="ratio" style={{ marginTop: 'var(--sp-3)' }}>
+      <p className="ratio list-shell__foot" style={{ marginTop: 'var(--sp-3)' }}>
         {t('skillDraftList.hint')}
       </p>
-    </>
+    </div>
   )
 }

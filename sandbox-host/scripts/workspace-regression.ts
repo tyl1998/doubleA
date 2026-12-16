@@ -10,7 +10,7 @@
  *      配额快照）、§8.3（host 是当前 version 的权威；CAS 冲突显式暴露）；实施计划 P1-25d-1 / P1-25d-2。
  *
  * 分组：
- *   A 契约         契约版本 / 路径与 conversationId 闸门 / preview 恰好一个来源 / 冲突允许 null
+ *   A 契约         契约版本 / 路径与 workspaceId 闸门 / preview 恰好一个来源 / 冲突允许 null
  *   B 路径与 CAS   temp 目录上的 read/write/edit：新建、覆盖、旧基线、内容版本、依赖路径拒绝、
  *                  `..` / 符号链接逃逸
  *   C 枚举 / 配额  list 单层/递归/截断/隐藏/临时文件/依赖目录/符号链接；quota 单会话与跨会话
@@ -35,7 +35,7 @@ import {
   HOST_WORKSPACE_RAW_HEADERS,
   canonicalHostRequest,
   hostEnvelopeHeaders,
-  hostWorkspaceConversationIdSchema,
+  hostWorkspaceIdSchema,
   hostWorkspaceEditRequestSchema,
   hostWorkspacePathSchema,
   hostWorkspacePreviewRequestSchema,
@@ -161,29 +161,29 @@ async function main(): Promise<void> {
     // ═════════════════════════════ A 契约 ═════════════════════════════
     section('A 契约（版本 / 路径闸门 / 结果形状）')
     {
-      check('A1 契约版本是 8（f-1 制品 GC）', HOST_API_CONTRACT_VERSION === 8, HOST_API_CONTRACT_VERSION)
+      check('A1 契约版本是 9（P1-26b workspaceId 改键）', HOST_API_CONTRACT_VERSION === 9, HOST_API_CONTRACT_VERSION)
       check(
         'A2 新增 edit/zip/archive/preview 路由',
         ['workspaceEdit', 'workspaceZip', 'workspaceArchive', 'workspacePreview'].every((key) => key in HOST_API_ROUTES),
       )
       check('A3 flush 仍是契约路径（d-2 落地）', HOST_API_ROUTES.workspaceFlush === '/host/workspace/flush')
-      eq(hostWorkspaceConversationIdSchema.safeParse('c-1').success, true, 'A4 合法 conversationId')
-      eq(hostWorkspaceConversationIdSchema.safeParse('../x').success, false, 'A5 conversationId 含 `/` / `..` ⇒ 拒')
-      eq(hostWorkspaceConversationIdSchema.safeParse('.blobs').success, false, 'A5b conversationId 点开头（会落进 .blobs）⇒ 拒')
-      eq(hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: '/abs' }).success, false, 'A6 绝对路径 ⇒ 拒')
-      eq(hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a/../b' }).success, false, 'A7 `..` 段 ⇒ 拒')
+      eq(hostWorkspaceIdSchema.safeParse('c-1').success, true, 'A4 合法 workspaceId')
+      eq(hostWorkspaceIdSchema.safeParse('../x').success, false, 'A5 workspaceId 含 `/` / `..` ⇒ 拒')
+      eq(hostWorkspaceIdSchema.safeParse('.blobs').success, false, 'A5b workspaceId 点开头（会落进 .blobs）⇒ 拒')
+      eq(hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: '/abs' }).success, false, 'A6 绝对路径 ⇒ 拒')
+      eq(hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a/../b' }).success, false, 'A7 `..` 段 ⇒ 拒')
       eq(
-        hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a\\b' }).success,
+        hostWorkspacePathSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a\\b' }).success,
         true,
         'A8 反斜杠归一化后仍是合法相对路径',
       )
       eq(
-        hostWorkspacePreviewRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c' }).success,
+        hostWorkspacePreviewRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c' }).success,
         false,
         'A9 preview 两个来源都不给 ⇒ 拒',
       )
       eq(
-        hostWorkspacePreviewRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a', hash: 'a'.repeat(64) }).success,
+        hostWorkspacePreviewRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a', hash: 'a'.repeat(64) }).success,
         false,
         'A10 preview 两个来源都给 ⇒ 拒',
       )
@@ -192,7 +192,7 @@ async function main(): Promise<void> {
         true,
         'A11 CAS 冲突允许 currentVersion=null（新建却给了基线）',
       )
-      eq(hostWorkspaceEditRequestSchema.safeParse({ contractVersion: 4, conversationId: 'c', path: 'a', baseVersion: 'v', edits: [] }).success, false, 'A12 旧契约版本 / 空 edits ⇒ 拒')
+      eq(hostWorkspaceEditRequestSchema.safeParse({ contractVersion: 4, workspaceId: 'c', path: 'a', baseVersion: 'v', edits: [] }).success, false, 'A12 旧契约版本 / 空 edits ⇒ 拒')
       check(
         'A13 d-3 新增 root / write-bytes / delete / move / skills 路由',
         [
@@ -205,22 +205,22 @@ async function main(): Promise<void> {
         ].every((key) => key in HOST_API_ROUTES),
       )
       eq(
-        hostWorkspaceRootRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', kind: 'skill' }).success,
+        hostWorkspaceRootRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', kind: 'workspace' }).success,
         true,
         'A14 root 接受 workspace / skill 两种根',
       )
       eq(
-        hostWorkspaceWriteBytesRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a.png', contentBase64: 'AA==', baseVersion: null }).success,
+        hostWorkspaceWriteBytesRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a.png', contentBase64: 'AA==', baseVersion: null }).success,
         true,
         'A15 write-bytes 接受 base64 + null 基线',
       )
       eq(
-        hostWorkspaceDeleteRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'dir', recursive: true }).success,
+        hostWorkspaceDeleteRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'dir', recursive: true }).success,
         true,
         'A16 delete 允许 recursive',
       )
       eq(
-        hostWorkspaceMoveRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', from: 'a', to: '../b' }).success,
+        hostWorkspaceMoveRequestSchema.safeParse({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', from: 'a', to: '../b' }).success,
         false,
         'A17 move 目标逃逸 ⇒ 拒',
       )
@@ -242,27 +242,27 @@ async function main(): Promise<void> {
     const cid = 'conv-cas'
     let firstVersion = ''
     {
-      const created = await service.write({ conversationId: cid, path: 'src/app.ts', content: 'const a = 1\n', baseVersion: null })
+      const created = await service.write({ workspaceId: cid, path: 'src/app.ts', content: 'const a = 1\n', baseVersion: null })
       check('B1 新建（baseVersion=null）', created.outcome === 'ok', created)
       if (created.outcome === 'ok') {
         firstVersion = created.version
         check('B2 版本是内容哈希', created.version === workspaceVersionOf(Buffer.from('const a = 1\n')) && created.archivedHash === null)
         check('B3 MIME 按扩展名', created.mime === 'text/typescript', created.mime)
       }
-      const read = await service.read({ conversationId: cid, path: 'src/app.ts' })
+      const read = await service.read({ workspaceId: cid, path: 'src/app.ts' })
       eq(read.content, 'const a = 1\n', 'B4 读回内容')
       eq(read.version, firstVersion, 'B5 读回版本 = 写版本')
       eq(read.size, Buffer.byteLength('const a = 1\n'), 'B6 size = 字节数')
       eq(read.binary, false, 'B7 文本 binary=false')
 
-      const duplicate = await service.write({ conversationId: cid, path: 'src/app.ts', content: 'x', baseVersion: null })
+      const duplicate = await service.write({ workspaceId: cid, path: 'src/app.ts', content: 'x', baseVersion: null })
       eq(duplicate.outcome, 'conflict', 'B8 已存在却按"新建"写 ⇒ conflict')
       if (duplicate.outcome === 'conflict') eq(duplicate.currentVersion, firstVersion, 'B9 冲突回当前版本')
 
-      const stale = await service.write({ conversationId: cid, path: 'src/app.ts', content: 'x', baseVersion: 'sha256:stale' })
+      const stale = await service.write({ workspaceId: cid, path: 'src/app.ts', content: 'x', baseVersion: 'sha256:stale' })
       eq(stale.outcome, 'conflict', 'B10 旧基线 ⇒ conflict')
 
-      const updated = await service.write({ conversationId: cid, path: 'src/app.ts', content: 'const a = 2\n', baseVersion: firstVersion })
+      const updated = await service.write({ workspaceId: cid, path: 'src/app.ts', content: 'const a = 2\n', baseVersion: firstVersion })
       check('B11 正确基线覆盖', updated.outcome === 'ok', updated)
       if (updated.outcome === 'ok') {
         eq(updated.archivedHash, sha256Hex(Buffer.from('const a = 1\n')), 'B12 覆盖前旧字节已归档（hash）')
@@ -272,7 +272,7 @@ async function main(): Promise<void> {
       }
 
       const edited = await service.edit({
-        conversationId: cid,
+        workspaceId: cid,
         path: 'src/app.ts',
         baseVersion: updated.outcome === 'ok' ? updated.version : '',
         edits: [
@@ -285,39 +285,39 @@ async function main(): Promise<void> {
         eq((await readFile(join(base, cid, 'src/app.ts'), 'utf8')), 'const a = 3\n// tail\n', 'B16 多改落盘')
       }
 
-      const staleEdit = await service.edit({ conversationId: cid, path: 'src/app.ts', baseVersion: firstVersion, edits: [{ oldText: '3', newText: '4' }] })
+      const staleEdit = await service.edit({ workspaceId: cid, path: 'src/app.ts', baseVersion: firstVersion, edits: [{ oldText: '3', newText: '4' }] })
       eq(staleEdit.outcome, 'conflict', 'B17 编辑旧基线 ⇒ conflict')
 
-      const missingOld = await service.edit({ conversationId: cid, path: 'src/app.ts', baseVersion: (await service.read({ conversationId: cid, path: 'src/app.ts' })).version, edits: [{ oldText: 'zzz', newText: 'q' }] })
+      const missingOld = await service.edit({ workspaceId: cid, path: 'src/app.ts', baseVersion: (await service.read({ workspaceId: cid, path: 'src/app.ts' })).version, edits: [{ oldText: 'zzz', newText: 'q' }] })
       check('B18 找不到 oldText ⇒ invalid（不是 conflict）', missingOld.outcome === 'invalid', missingOld)
 
-      const multi = await service.edit({ conversationId: cid, path: 'src/app.ts', baseVersion: (await service.read({ conversationId: cid, path: 'src/app.ts' })).version, edits: [{ oldText: '\n', newText: '\n' }] })
+      const multi = await service.edit({ workspaceId: cid, path: 'src/app.ts', baseVersion: (await service.read({ workspaceId: cid, path: 'src/app.ts' })).version, edits: [{ oldText: '\n', newText: '\n' }] })
       check('B19 oldText=newText / 多处匹配 ⇒ invalid', multi.outcome === 'invalid', multi)
 
-      await expectError('B20 依赖目录路径拒绝中介写', service.write({ conversationId: cid, path: 'node_modules/x.js', content: 'x', baseVersion: null }), 403, 'dependency-path')
-      await expectError('B21 临时前缀路径拒绝', service.write({ conversationId: cid, path: '.workspace-tmp-x', content: 'x', baseVersion: null }), 403, 'reserved-path')
-      await expectError('B22 `..` 路径 ⇒ 400', service.read({ conversationId: cid, path: 'a/../b' }), 400, 'invalid-path')
-      await expectError('B23 读不存在 ⇒ 404', service.read({ conversationId: cid, path: 'nope.txt' }), 404, 'not-found')
+      await expectError('B20 依赖目录路径拒绝中介写', service.write({ workspaceId: cid, path: 'node_modules/x.js', content: 'x', baseVersion: null }), 403, 'dependency-path')
+      await expectError('B21 临时前缀路径拒绝', service.write({ workspaceId: cid, path: '.workspace-tmp-x', content: 'x', baseVersion: null }), 403, 'reserved-path')
+      await expectError('B22 `..` 路径 ⇒ 400', service.read({ workspaceId: cid, path: 'a/../b' }), 400, 'invalid-path')
+      await expectError('B23 读不存在 ⇒ 404', service.read({ workspaceId: cid, path: 'nope.txt' }), 404, 'not-found')
 
       const outside = join(base, 'outside.txt')
       await writeFile(outside, 'secret')
       await mkdir(join(base, cid, 'links'), { recursive: true })
       await symlink(outside, join(base, cid, 'links', 'escape.txt'))
-      await expectError('B24 符号链接逃逸 ⇒ 403', service.read({ conversationId: cid, path: 'links/escape.txt' }), 403, 'path-escape')
+      await expectError('B24 符号链接逃逸 ⇒ 403', service.read({ workspaceId: cid, path: 'links/escape.txt' }), 403, 'path-escape')
     }
 
     // ═════════════════════════════ C 枚举 / 配额 ═════════════════════════════
     section('C 枚举 / 配额')
     {
-      await service.write({ conversationId: cid, path: 'README.md', content: '# hi\n', baseVersion: null })
-      await service.write({ conversationId: cid, path: 'dir/a.txt', content: 'a', baseVersion: null })
-      await service.write({ conversationId: cid, path: 'dir/sub/b.txt', content: 'bb', baseVersion: null })
+      await service.write({ workspaceId: cid, path: 'README.md', content: '# hi\n', baseVersion: null })
+      await service.write({ workspaceId: cid, path: 'dir/a.txt', content: 'a', baseVersion: null })
+      await service.write({ workspaceId: cid, path: 'dir/sub/b.txt', content: 'bb', baseVersion: null })
       await writeFile(join(base, cid, '.hidden'), 'h')
       await writeFile(join(base, cid, '.workspace-tmp-x'), 'tmp')
       await mkdir(join(base, cid, 'node_modules', 'pkg'), { recursive: true })
       await writeFile(join(base, cid, 'node_modules', 'pkg', 'index.js'), 'dep')
 
-      const shallow = await service.list({ conversationId: cid })
+      const shallow = await service.list({ workspaceId: cid })
       const shallowPaths = shallow.entries.map((entry) => entry.path)
       check('C1 单层列举只含根条目', shallowPaths.includes('README.md') && shallowPaths.includes('dir') && !shallowPaths.includes('dir/a.txt'), shallowPaths)
       check('C2 单层含隐藏文件', shallow.entries.some((entry) => entry.path === '.hidden' && entry.hidden), shallow.entries)
@@ -325,54 +325,54 @@ async function main(): Promise<void> {
       check('C4 依赖目录被排除', !shallowPaths.includes('node_modules'), shallowPaths)
       check('C5 符号链接登记但不跟随', shallow.entries.some((entry) => entry.path === 'links' && entry.kind === 'dir'), shallow.entries)
 
-      const recursive = await service.list({ conversationId: cid, recursive: true, includeVersions: true })
+      const recursive = await service.list({ workspaceId: cid, recursive: true, includeVersions: true })
       const recursivePaths = recursive.entries.map((entry) => entry.path)
       check('C6 递归枚举含子孙', recursivePaths.includes('dir/sub/b.txt') && recursivePaths.includes('README.md'), recursivePaths)
       check('C7 递归仍排除依赖 / 临时', !recursivePaths.some((path) => path.startsWith('node_modules/') || path.startsWith('.workspace-tmp-')), recursivePaths)
       check('C8 includeVersions 给文件版本', recursive.entries.find((entry) => entry.path === 'README.md')?.version === workspaceVersionOf(Buffer.from('# hi\n')))
       check('C9 符号链接登记但不跟随（不产生根外内容）', recursivePaths.includes('links/escape.txt') && recursive.entries.find((entry) => entry.path === 'links/escape.txt')?.kind === 'symlink', recursivePaths)
 
-      const limited = await service.list({ conversationId: cid, recursive: true, maxEntries: 2 })
+      const limited = await service.list({ workspaceId: cid, recursive: true, maxEntries: 2 })
       eq(limited.entries.length, 2, 'C10 maxEntries 截断条数')
       eq(limited.truncated, true, 'C11 截断标记')
 
-      const quota = await service.quota({ conversationId: cid })
+      const quota = await service.quota({ workspaceId: cid })
       check('C12 单会话配额：源码文件数 / 字节 / 归档数', quota.files === 5 && quota.bytes > 0 && quota.archivedFiles >= 1, quota)
       eq(quota.rows, quota.files + quota.archivedFiles, 'C13 rows = 活文件 + 归档对象')
-      eq(quota.conversations, 1, 'C14 单会话 conversations=1')
+      eq(quota.workspaces, 1, 'C14 单工作区 workspaces=1')
 
-      await service.write({ conversationId: 'conv-other', path: 'x.txt', content: 'x', baseVersion: null })
+      await service.write({ workspaceId: 'conv-other', path: 'x.txt', content: 'x', baseVersion: null })
       const all = await service.quota({})
-      eq(all.conversations, 2, 'C15 跨会话扫描覆盖两个会话')
+      eq(all.workspaces, 2, 'C15 跨工作区扫描覆盖两个工作区')
       eq(all.files, quota.files + 1, 'C16 跨会话 files 累加')
     }
 
     // ═════════════════════════════ D 字节出口 ═════════════════════════════
     section('D 字节出口（archive / preview / zip / raw 上限）')
     {
-      const archiveFirst = await service.archive({ conversationId: cid, path: 'README.md' })
+      const archiveFirst = await service.archive({ workspaceId: cid, path: 'README.md' })
       check('D1 显式归档返回 hash/version', archiveFirst.hash === sha256Hex(Buffer.from('# hi\n')) && archiveFirst.version === workspaceVersionOf(Buffer.from('# hi\n')), archiveFirst)
       eq(archiveFirst.created, true, 'D2 首次归档 ⇒ created=true')
-      const archive = await service.archive({ conversationId: cid, path: 'README.md' })
+      const archive = await service.archive({ workspaceId: cid, path: 'README.md' })
       eq(archive.created, false, 'D2b 相同内容已在历史存储 ⇒ created=false（内容寻址去重）')
 
-      const preview = await service.preview({ conversationId: cid, path: 'README.md' })
+      const preview = await service.preview({ workspaceId: cid, path: 'README.md' })
       eq(preview.body.toString('utf8'), '# hi\n', 'D3 preview(path) 原始字节')
       eq(preview.contentType, 'text/markdown', 'D4 preview 按扩展名给 MIME')
       eq(preview.binary, false, 'D5 preview 文本 binary=false')
 
-      const archivedPreview = await service.preview({ conversationId: cid, hash: archive.hash })
+      const archivedPreview = await service.preview({ workspaceId: cid, hash: archive.hash })
       check('D6 preview(hash) 取回历史字节', archivedPreview.body.equals(preview.body), { archived: archivedPreview.body.toString('utf8'), current: preview.body.toString('utf8') })
       eq(archivedPreview.contentType, 'application/octet-stream', 'D7 历史字节 MIME 保守为 octet-stream')
 
       await writeFile(join(base, cid, 'bin.dat'), Buffer.from([0x50, 0x4b, 0x00, 0x62]))
-      await expectError('D8 二进制 read ⇒ 415', service.read({ conversationId: cid, path: 'bin.dat' }), 415, 'binary-file')
-      const binaryPreview = await service.preview({ conversationId: cid, path: 'bin.dat' })
+      await expectError('D8 二进制 read ⇒ 415', service.read({ workspaceId: cid, path: 'bin.dat' }), 415, 'binary-file')
+      const binaryPreview = await service.preview({ workspaceId: cid, path: 'bin.dat' })
       eq(binaryPreview.binary, true, 'D9 binary preview 嗅探为 true')
-      const binaryStat = await service.stat({ conversationId: cid, path: 'bin.dat' })
+      const binaryStat = await service.stat({ workspaceId: cid, path: 'bin.dat' })
       check('D10 stat 给 binary + version', binaryStat.binary === true && binaryStat.version === workspaceVersionOf(Buffer.from([0x50, 0x4b, 0x00, 0x62])), binaryStat)
 
-      const zipped = await service.zip({ conversationId: cid, path: 'dir' })
+      const zipped = await service.zip({ workspaceId: cid, path: 'dir' })
       check('D11 zip 落盘名按目录名', zipped.fileName === 'dir.zip', zipped.fileName)
       eq(zipped.entries, 2, 'D12 zip 条目数（排除依赖 / 临时）')
       eq(zipped.body.subarray(0, 4).toString('hex'), '504b0304', 'D13 zip 本地文件头')
@@ -380,10 +380,10 @@ async function main(): Promise<void> {
       check('D15 zip 中央目录 + EOCD', zipped.body.includes(Buffer.from([0x50, 0x4b, 0x01, 0x02])) && zipped.body.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06])))
 
       const small = serviceWith(base, { rawMaxBytes: 4, zipMaxFiles: 1 })
-      await expectError('D16 preview 超 raw 上限 ⇒ 413', small.preview({ conversationId: cid, path: 'README.md' }), 413, 'file-too-large')
-      await expectError('D17 zip 超文件数 ⇒ 413', small.zip({ conversationId: cid, path: 'dir' }), 413, 'zip-too-many-files')
+      await expectError('D16 preview 超 raw 上限 ⇒ 413', small.preview({ workspaceId: cid, path: 'README.md' }), 413, 'file-too-large')
+      await expectError('D17 zip 超文件数 ⇒ 413', small.zip({ workspaceId: cid, path: 'dir' }), 413, 'zip-too-many-files')
 
-      await expectError('D18 非法 conversationId（直连 host）⇒ 403', service.list({ conversationId: '../x' }), 403, 'invalid-conversation-id')
+      await expectError('D18 非法 workspaceId（直连 host）⇒ 403', service.list({ workspaceId: '../x' }), 403, 'invalid-workspace-id')
     }
 
     // ═════════════════════════════ E 真 HTTP ═════════════════════════════
@@ -450,58 +450,58 @@ async function main(): Promise<void> {
       }
 
       try {
-        const created = await call(HOST_API_ROUTES.workspaceWrite, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt', content: 'one', baseVersion: null }, 'w1')
+        const created = await call(HOST_API_ROUTES.workspaceWrite, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt', content: 'one', baseVersion: null }, 'w1')
         eq(created.status, 200, 'E1 write 200')
         const createdBody = JSON.parse(created.body.toString('utf8')) as { ok: boolean; data: { outcome: string; version: string } }
         eq(createdBody.data.outcome, 'ok', 'E2 write outcome=ok')
 
-        const read = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt' }, 'r1')
+        const read = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt' }, 'r1')
         const readBody = JSON.parse(read.body.toString('utf8')) as { ok: boolean; data: { content: string; version: string } }
         eq(readBody.data.content, 'one', 'E3 read 内容')
         eq(readBody.data.version, workspaceVersionOf(Buffer.from('one')), 'E4 read 版本')
 
         const edit = await call(
           HOST_API_ROUTES.workspaceEdit,
-          { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt', baseVersion: readBody.data.version, edits: [{ oldText: 'one', newText: 'two' }] },
+          { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt', baseVersion: readBody.data.version, edits: [{ oldText: 'one', newText: 'two' }] },
           'e1',
         )
         const editBody = JSON.parse(edit.body.toString('utf8')) as { data: { outcome: string } }
         eq(editBody.data.outcome, 'ok', 'E5 edit 200/ok')
 
-        const list = await call(HOST_API_ROUTES.workspaceList, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', recursive: true }, 'l1')
+        const list = await call(HOST_API_ROUTES.workspaceList, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', recursive: true }, 'l1')
         const listBody = JSON.parse(list.body.toString('utf8')) as { data: { entries: { path: string }[] } }
         check('E6 list 200 且含 a.txt', listBody.data.entries.some((entry) => entry.path === 'a.txt'), listBody)
 
-        const stat = await call(HOST_API_ROUTES.workspaceStat, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt' }, 's1')
+        const stat = await call(HOST_API_ROUTES.workspaceStat, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt' }, 's1')
         eq(stat.status, 200, 'E7 stat 200')
 
-        const archive = await call(HOST_API_ROUTES.workspaceArchive, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt' }, 'a1')
+        const archive = await call(HOST_API_ROUTES.workspaceArchive, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt' }, 'a1')
         const archiveBody = JSON.parse(archive.body.toString('utf8')) as { data: { hash: string } }
         eq(archive.status, 200, 'E8 archive 200')
 
-        const preview = await call(HOST_API_ROUTES.workspacePreview, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', hash: archiveBody.data.hash }, 'p1')
+        const preview = await call(HOST_API_ROUTES.workspacePreview, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', hash: archiveBody.data.hash }, 'p1')
         eq(preview.status, 200, 'E9 preview 200')
         eq(preview.headers['content-type'], 'application/octet-stream', 'E10 preview content-type')
         eq(preview.headers[HOST_WORKSPACE_RAW_HEADERS.version], `sha256:${archiveBody.data.hash}`, 'E11 preview 版本头')
         eq(preview.body.toString('utf8'), 'two', 'E12 preview 历史字节')
 
-        const zipped = await call(HOST_API_ROUTES.workspaceZip, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c' }, 'z1')
+        const zipped = await call(HOST_API_ROUTES.workspaceZip, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c' }, 'z1')
         eq(zipped.status, 200, 'E13 zip 200')
         eq(zipped.headers['content-type'], 'application/zip', 'E14 zip content-type')
         check('E15 zip 文件名头（URL 编码）', typeof zipped.headers[HOST_WORKSPACE_RAW_HEADERS.fileName] === 'string')
         eq(zipped.body.subarray(0, 4).toString('hex'), '504b0304', 'E16 zip magic')
 
-        const quota = await call(HOST_API_ROUTES.workspaceQuota, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c' }, 'q1')
+        const quota = await call(HOST_API_ROUTES.workspaceQuota, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c' }, 'q1')
         const quotaBody = JSON.parse(quota.body.toString('utf8')) as { data: { files: number; rows: number } }
         check('E17 quota 200 且 files≥1', quota.status === 200 && quotaBody.data.files >= 1 && quotaBody.data.rows >= quotaBody.data.files, quotaBody)
 
-        const unsigned = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', path: 'a.txt' }, 'u1', false)
+        const unsigned = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', path: 'a.txt' }, 'u1', false)
         eq(unsigned.status, 401, 'E18 未签名 ⇒ 401')
 
-        const skew = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: 4, conversationId: 'http-c', path: 'a.txt' }, 'k1')
+        const skew = await call(HOST_API_ROUTES.workspaceRead, { contractVersion: 4, workspaceId: 'http-c', path: 'a.txt' }, 'k1')
         eq(skew.status, 400, 'E19 旧契约版本 ⇒ 400')
 
-        const flush = await call(HOST_API_ROUTES.workspaceFlush, { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c' }, 'f1')
+        const flush = await call(HOST_API_ROUTES.workspaceFlush, { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c' }, 'f1')
         eq(flush.status, 200, 'E20 flush 200（d-2）')
         const flushBody = JSON.parse(flush.body.toString('utf8')) as { data: { uploaded: number; skipped: number } }
         check('E20b flush 上传了冷备对象', flushBody.data.uploaded + flushBody.data.skipped >= 1, flushBody.data)
@@ -509,7 +509,7 @@ async function main(): Promise<void> {
         const archiveHash = archiveBody.data.hash
         const backup = await call(
           HOST_API_ROUTES.workspaceBackup,
-          { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', items: [{ hash: archiveHash, key: workspaceColdKey('http-c', archiveHash) }] },
+          { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', items: [{ hash: archiveHash, key: workspaceColdKey('http-c', archiveHash) }] },
           'b1',
         )
         eq(backup.status, 200, 'E20c backup 200')
@@ -518,7 +518,7 @@ async function main(): Promise<void> {
 
         const restore = await call(
           HOST_API_ROUTES.workspaceRestore,
-          { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'http-c', items: [{ path: 'a.txt', hash: archiveHash }] },
+          { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'http-c', items: [{ path: 'a.txt', hash: archiveHash }] },
           'rs1',
         )
         eq(restore.status, 200, 'E20e restore 200')
@@ -527,12 +527,12 @@ async function main(): Promise<void> {
 
         const gc = await call(
           HOST_API_ROUTES.workspaceGc,
-          { contractVersion: HOST_API_CONTRACT_VERSION, conversations: [{ conversationId: 'http-gc' }] },
+          { contractVersion: HOST_API_CONTRACT_VERSION, workspaces: [{ workspaceId: 'http-gc' }] },
           'gc1',
         )
         eq(gc.status, 200, 'E20g gc 200')
-        const gcBody = JSON.parse(gc.body.toString('utf8')) as { data: { failed: number; items: { conversationId: string; failed: boolean }[] } }
-        check('E20h gc 回执（不存在的目录也幂等）', gcBody.data.failed === 0 && gcBody.data.items[0]?.conversationId === 'http-gc', gcBody.data)
+        const gcBody = JSON.parse(gc.body.toString('utf8')) as { data: { failed: number; items: { workspaceId: string; failed: boolean }[] } }
+        check('E20h gc 回执（不存在的目录也幂等）', gcBody.data.failed === 0 && gcBody.data.items[0]?.workspaceId === 'http-gc', gcBody.data)
       } finally {
         await server.close()
       }
@@ -542,7 +542,7 @@ async function main(): Promise<void> {
       const bareAddress = await bare.listen()
       try {
         const barePort = bareAddress.port
-        const payload = JSON.stringify({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a' })
+        const payload = JSON.stringify({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a' })
         const status = await new Promise<number>((resolve, reject) => {
           const sig = sign('POST', HOST_API_ROUTES.workspaceRead, payload, 'bare')
           const req = httpRequest(
@@ -561,7 +561,7 @@ async function main(): Promise<void> {
       const tiny = createHostServer({ config: tinyConfig, version: 'test' })
       const tinyAddress = await tiny.listen()
       try {
-        const payload = JSON.stringify({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: 'c', path: 'a'.repeat(100) })
+        const payload = JSON.stringify({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: 'c', path: 'a'.repeat(100) })
         const result = await new Promise<{ status: number; body: Buffer }>((resolve, reject) => {
           const sig = sign('POST', HOST_API_ROUTES.workspaceRead, payload, 'tiny')
           const req = httpRequest(
@@ -614,7 +614,7 @@ async function main(): Promise<void> {
       const eventMap = new Map(delivered[0]?.events.map((event) => [event.path, event.type]))
       eq(eventMap.get('a.txt'), 'updated', 'F5 a.txt=updated')
       eq(eventMap.get('b.txt'), 'created', 'F6 b.txt=created')
-      check('F7 依赖目录不进 watcher', !eventMap.has('node_modules/pkg/index.js') && changed.conversations === 1, [...eventMap.keys()])
+      check('F7 依赖目录不进 watcher', !eventMap.has('node_modules/pkg/index.js') && changed.workspaces === 1, [...eventMap.keys()])
       const bHash = delivered[0]?.events.find((event) => event.path === 'b.txt')?.hash
       check('F8 新内容已落 .blobs', bHash !== undefined && (await readWorkspaceBlob(root, 'conv-1', bHash))?.toString('utf8') === 'two', bHash)
 
@@ -663,16 +663,16 @@ async function main(): Promise<void> {
       const retried = await backup.flush(conv)
       eq(retried.uploaded, 1, 'G6 下一轮重试成功')
 
-      const wrong = await backup.uploadPlan({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: conv, items: [{ hash: oneHash, key: 'workspaces/other/blobs/x' }] })
+      const wrong = await backup.uploadPlan({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: conv, items: [{ hash: oneHash, key: 'workspaces/other/blobs/x' }] })
       eq(wrong.items[0]?.status, 'failed', 'G7 计划里换前缀 ⇒ failed')
-      const missing = await backup.uploadPlan({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: conv, items: [{ hash: sha256Hex(Buffer.from('none')), key: workspaceColdKey(conv, sha256Hex(Buffer.from('none'))) }] })
+      const missing = await backup.uploadPlan({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: conv, items: [{ hash: sha256Hex(Buffer.from('none')), key: workspaceColdKey(conv, sha256Hex(Buffer.from('none'))) }] })
       eq(missing.items[0]?.status, 'missing', 'G8 本地无字节 ⇒ missing')
 
       store.objects.set(workspaceColdKey(conv, oneHash), Buffer.from('restored-one'))
-      const restore = await backup.restorePlan({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: conv, items: [{ path: 'restored.txt', hash: oneHash }] })
+      const restore = await backup.restorePlan({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: conv, items: [{ path: 'restored.txt', hash: oneHash }] })
       eq(restore.restored, 1, 'G9 恢复 1 个文件')
       eq((await readFile(join(root, conv, 'restored.txt'))).toString('utf8'), 'restored-one', 'G10 恢复内容来自 S3')
-      const missingRestore = await backup.restorePlan({ contractVersion: HOST_API_CONTRACT_VERSION, conversationId: conv, items: [{ path: 'x.txt', hash: sha256Hex(Buffer.from('absent')) }] })
+      const missingRestore = await backup.restorePlan({ contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: conv, items: [{ path: 'x.txt', hash: sha256Hex(Buffer.from('absent')) }] })
       eq(missingRestore.missing, 1, 'G11 远端缺对象 ⇒ missing')
     }
 
@@ -690,7 +690,7 @@ async function main(): Promise<void> {
       store.objects.set(workspaceColdKey(conv, hash), bytes)
       let forgot = 0
       const gc = new WorkspaceGc({ root, store, beforeRemove: () => { forgot += 1 } })
-      const result = await gc.collect([{ conversationId: conv, deleteLocal: true, deleteBlobs: true, deleteCold: true }])
+      const result = await gc.collect([{ workspaceId: conv, deleteLocal: true, deleteBlobs: true, deleteCold: true }])
       check('H1 回执：无失败且删了 1 个冷备对象', result.failed === 0 && result.items[0]?.coldRemoved === 1 && result.items[0]?.localRemoved === true && result.items[0]?.blobsRemoved === true, result)
       eq(forgot, 1, 'H2 beforeRemove 被调用')
       eq(store.objects.size, 0, 'H3 冷备对象已删')
@@ -700,7 +700,7 @@ async function main(): Promise<void> {
 
       const noStore = new WorkspaceGc({ root, store: undefined })
       await mkdir(join(root, 'gc-2'), { recursive: true })
-      const failed = await noStore.collect([{ conversationId: 'gc-2', deleteLocal: true, deleteBlobs: true, deleteCold: true }])
+      const failed = await noStore.collect([{ workspaceId: 'gc-2', deleteLocal: true, deleteBlobs: true, deleteCold: true }])
       check('H5 未配置 S3：本地删了但回执 failed', failed.failed === 1 && failed.items[0]?.localRemoved === true, failed)
     }
     // ═════════════════════════════ I Skill 副本（d-3） ═════════════════════════════
@@ -715,7 +715,7 @@ async function main(): Promise<void> {
       })
       const conv = 'skill-1'
       const rootInfo = await service.rootInfo({ conversationId: conv, kind: 'skill' })
-      eq(rootInfo.conversationRoot, join(skillRoot, conv), 'I1 skill root 指向独立根')
+      eq(rootInfo.targetRoot, join(skillRoot, conv), 'I1 skill root 指向独立根')
       eq(rootInfo.empty, true, 'I2 新副本为空')
 
       const applied = await service.skillApply({

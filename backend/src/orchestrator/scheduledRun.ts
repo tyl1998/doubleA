@@ -26,9 +26,10 @@
  *   ③ **墙钟上限**：没有"用户点停止"这条兜底 ⇒ 用 `AbortController` + `SCHEDULED_TASK_RUN_TIMEOUT_MIN`
  *      兜底，卡住的引擎不会一直占着沙箱名额。
  *
- * ⚠️ **不持会话互斥锁**（`chat.active:{id}`）：定时任务开的是一个**新会话**，没有并发写入者；
- * 持锁只会让 `/active` 多一处需要清理的状态。已知边界：若用户恰好在这条流跑的时候打开该新会话
- * 并发送，两端都不会看到对方的"正在生成"（新会话通常是任务刚建的，正常不会发生）。
+ * ⚠️ **持会话互斥锁**（`chat.active:{id}`）：定时任务虽然在跑一个新会话，但用户随时可能打开它
+ * 发送/插话 —— 拿锁后观察者能如实看到"这一轮正在跑"，也不会出现两端同时写同一份历史。
+ * ⚠️ **工作区锁由调度器先拿**（P1-26d，`workspace.run:{workspaceId}`）：绑了项目的任务与
+ * 绑定同一项目工作区的前台会话共用它；本函数只负责心跳续期，丢锁即中断。
  */
 
 import { appMsg, AppError, EMPTY_ACTIVE_SNAPSHOT } from '@doubulea/shared'
@@ -53,6 +54,7 @@ import {
 } from './sse.js'
 
 import { boundaryControlPlaneId } from '../sandbox/owner.js'
+import { renewWorkspaceRunLease, type WorkspaceRunLease } from '../workspace/runLock.js'
 
 /** 一次无人值守运行的结果（给调度器记状态用） */
 export interface ScheduledRunOutcome {
@@ -79,6 +81,14 @@ export async function runScheduledTaskTurn(input: {
   content: string
   /** 危险工具策略：见文件头 ②（任务级配置，`true` = 自动放行、`false` = 拒绝） */
   autoApprove: boolean
+  /**
+   * 本轮持有的**工作区运行锁**（P1-26d；只有绑了项目的任务才有）。
+   *
+   * 调度器在**建会话之前**抢到它（顺序：工作区锁 → 会话锁），本函数在心跳里续期：
+   * 丢锁 ⇒ 中断本轮（没有锁还继续写，就是和另一个会话并发改同一份工作区）。
+   * 释放仍由调度器负责（它才是持有者，见 `scheduler/scheduledTasks.ts#performRun`）。
+   */
+  workspaceRun?: WorkspaceRunLease | null
 }): Promise<ScheduledRunOutcome> {
   const viewer: ConversationViewer = { id: input.userId }
   const conversationId = input.conversationId
@@ -132,8 +142,24 @@ export async function runScheduledTaskTurn(input: {
    * 「停止」对定时运行**也生效** —— `signalStop` 写 `chat.stop:{id}`，这里读到就中断）；
    * ③消费中途插话（P1-9 · P4 · R1）—— 没有监听器时不消费（消息留在列表里）。
    */
+  const workspaceRun = input.workspaceRun ?? null
   const heartbeat = setInterval(() => {
     void updateActiveSnapshot(conversationId, startedAt, {}).catch(() => undefined)
+    // ★ P1-26d：工作区锁续期。丢了（过期 / 被别人接管）就中断本轮 —— 与 `chat.active` 丢锁同一条纪律。
+    if (workspaceRun !== null) {
+      void renewWorkspaceRunLease(workspaceRun)
+        .then((renewed) => {
+          if (renewed || controller.signal.aborted) return
+          getLogger().warn(
+            { conversationId, workspaceId: workspaceRun.workspaceId },
+            '工作区运行锁已丢失（过期或已被接管），中断本轮定时运行',
+          )
+          controller.abort(new ChatStoppedError('lock-lost', '工作区状态异常，本次运行已中断'))
+        })
+        .catch((error: unknown) => {
+          getLogger().warn({ err: error, conversationId }, '工作区运行锁续期失败（本轮跳过，下个心跳再试）')
+        })
+    }
     void readStopSignal(conversationId)
       .then((stopped) => {
         if (stopped) controller.abort(new ChatStoppedError('user', '用户停止了本次运行'))

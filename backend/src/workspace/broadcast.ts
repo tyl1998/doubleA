@@ -50,12 +50,12 @@ const subscribed = new Set<string>()
  *
  * 失败只 debug —— 见文件头第 4 条。
  */
-export function broadcastWorkspaceEvent(conversationId: string, event: WorkspaceEventItem): void {
+export function broadcastWorkspaceEvent(workspaceId: string, event: WorkspaceEventItem): void {
   const payload: WorkspaceEventBroadcastMessage = { instanceId: config.sandbox.controlPlaneId, event }
   void ensureRedisConnected()
-    .then((redis) => redis.publish(workspaceEventsChannel(conversationId), JSON.stringify(payload)))
+    .then((redis) => redis.publish(workspaceEventsChannel(workspaceId), JSON.stringify(payload)))
     .catch((error: unknown) => {
-      getLogger().debug({ err: error, conversationId, path: event.path }, '工作区事件广播失败（别的实例这一拍收不到；不落库、重连会补齐）')
+      getLogger().debug({ err: error, workspaceId, path: event.path }, '工作区事件广播失败（别的实例这一拍收不到；不落库、重连会补齐）')
     })
 }
 
@@ -64,23 +64,23 @@ export function broadcastWorkspaceEvent(conversationId: string, event: Workspace
  *
  * 订阅是**异步**建立的，失败只 warn —— 失败时退化为"只靠本地投递"（单实例形态不受影响）。
  */
-export function ensureWorkspaceEventBroadcast(conversationId: string): void {
-  if (subscribed.has(conversationId)) return
-  subscribed.add(conversationId)
-  void subscribeOn(conversationId).catch((error: unknown) => {
+export function ensureWorkspaceEventBroadcast(workspaceId: string): void {
+  if (subscribed.has(workspaceId)) return
+  subscribed.add(workspaceId)
+  void subscribeOn(workspaceId).catch((error: unknown) => {
     // 回滚登记，下一次有订阅者时会重试（Redis 抖动期间不该永久放弃）
-    subscribed.delete(conversationId)
-    getLogger().warn({ err: error, conversationId }, '工作区事件广播订阅失败（本进程暂时只收本地事件；重连会补齐）')
+    subscribed.delete(workspaceId)
+    getLogger().warn({ err: error, workspaceId }, '工作区事件广播订阅失败（本进程暂时只收本地事件；重连会补齐）')
   })
 }
 
 /** 本进程已没有该会话的订阅者 ⇒ 退订（幂等） */
-export function releaseWorkspaceEventBroadcast(conversationId: string): void {
-  if (!subscribed.delete(conversationId)) return
+export function releaseWorkspaceEventBroadcast(workspaceId: string): void {
+  if (!subscribed.delete(workspaceId)) return
   const connection = subscriber
   if (connection === undefined) return
-  void connection.unsubscribe(workspaceEventsChannel(conversationId)).catch((error: unknown) => {
-    getLogger().debug({ err: error, conversationId }, '工作区事件广播退订失败（连接会在进程退出时整体收尾）')
+  void connection.unsubscribe(workspaceEventsChannel(workspaceId)).catch((error: unknown) => {
+    getLogger().debug({ err: error, workspaceId }, '工作区事件广播退订失败（连接会在进程退出时整体收尾）')
   })
 }
 
@@ -89,7 +89,7 @@ export function workspaceBroadcastSubscriptionCount(): number {
   return subscribed.size
 }
 
-async function subscribeOn(conversationId: string): Promise<void> {
+async function subscribeOn(workspaceId: string): Promise<void> {
   if (subscriber === undefined) {
     const connection = createRedisConnection('workspace-broadcast')
     connection.on('message', (channel: string, raw: string) => handleMessage(channel, raw))
@@ -97,7 +97,7 @@ async function subscribeOn(conversationId: string): Promise<void> {
     subscriber = connection
   }
   await ensureRedisConnected(subscriber)
-  await subscriber.subscribe(workspaceEventsChannel(conversationId))
+  await subscriber.subscribe(workspaceEventsChannel(workspaceId))
 }
 
 function handleMessage(channel: string, raw: string): void {
@@ -115,25 +115,25 @@ function handleMessage(channel: string, raw: string): void {
   if (instanceId === config.sandbox.controlPlaneId) return
   const { id, type, path, at } = event as Partial<WorkspaceEventItem>
   if (typeof id !== 'string' || typeof type !== 'string' || typeof path !== 'string' || typeof at !== 'string') return
-  const conversationId = conversationIdOfChannel(channel)
-  if (conversationId === undefined) return
-  deliver(conversationId, event as WorkspaceEventItem)
+  const workspaceId = workspaceIdOfChannel(channel)
+  if (workspaceId === undefined) return
+  deliver(workspaceId, event as WorkspaceEventItem)
 }
 
-/** 从频道名取会话 id（`workspace.events.redis:{conversationId}`）；认不出返回 undefined（不猜） */
-function conversationIdOfChannel(channel: string): string | undefined {
+/** 从频道名取会话 id（`workspace.events.redis:{workspaceId}`）；认不出返回 undefined（不猜） */
+function workspaceIdOfChannel(channel: string): string | undefined {
   const prefix = `workspace.events.redis:`
   if (!channel.startsWith(prefix)) return undefined
-  const conversationId = channel.slice(prefix.length)
-  return conversationId === '' ? undefined : conversationId
+  const workspaceId = channel.slice(prefix.length)
+  return workspaceId === '' ? undefined : workspaceId
 }
 
 /** 投递到本进程的订阅表（**动态 import**：`events.ts` 静态依赖本文件，反向静态 import 会成环） */
-function deliver(conversationId: string, event: WorkspaceEventItem): void {
+function deliver(workspaceId: string, event: WorkspaceEventItem): void {
   void import('./events.js')
-    .then(({ deliverBroadcastWorkspaceEvent }) => deliverBroadcastWorkspaceEvent(conversationId, event))
+    .then(({ deliverBroadcastWorkspaceEvent }) => deliverBroadcastWorkspaceEvent(workspaceId, event))
     .catch((error: unknown) => {
-      getLogger().debug({ err: error, conversationId }, '工作区广播投递失败（已忽略）')
+      getLogger().debug({ err: error, workspaceId }, '工作区广播投递失败（已忽略）')
     })
 }
 

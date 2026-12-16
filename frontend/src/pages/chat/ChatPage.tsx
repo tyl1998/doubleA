@@ -116,6 +116,7 @@ import { ArtifactPreviewDrawer } from '../../components/ArtifactPreview/Artifact
 import { EmptyState, TableSkeleton } from '../../components/ListStates.js'
 import { AGENT_TYPE_LABEL } from '../../pages/agents/agentModel.js'
 import { AgentPicker } from '../../features/chat/AgentPicker.js'
+import { ProjectSelect } from '../../features/chat/ProjectSelect.js'
 import { ArtifactPanel } from '../../features/chat/ArtifactPanel.js'
 import { mergeArtifactPanelItems, showArtifactPanel } from '../../features/chat/artifactPanelModel.js'
 import { ChatInput } from '../../features/chat/ChatInput.js'
@@ -156,6 +157,7 @@ import { useChatStream } from '../../features/chat/useChatStream.js'
 import { useConversationWatch } from '../../features/chat/useConversationWatch.js'
 import { useArtifactPreviewStore } from '../../stores/artifactPreview.js'
 import { roundOf, useChatStreamStore } from '../../stores/chatStream.js'
+import { useUiStore } from '../../stores/ui.js'
 import { useWorkspaceStore } from '../../stores/workspace.js'
 
 /**
@@ -181,6 +183,11 @@ export interface ChatPageProps {
    * 此时即便 `useAgent` 404 也照常渲染（不再报"打不开这个对话"，见 §3 用户反馈）。
    */
   readOnly?: boolean
+  /**
+   * 「接着用这个环境新建会话」（P1-26e）：`/new/:agentId?projectId=…` 带来的项目 id。
+   * 只在**首条消息建会话**时透传给 `createConversation(agentId, projectId)`；其余情况忽略。
+   */
+  projectId?: string
 }
 
 /**
@@ -255,6 +262,7 @@ export function ChatPage({
   agentName: agentNameSnapshot,
   agentType: agentTypeSnapshot,
   readOnly = false,
+  projectId,
 }: ChatPageProps) {
   const navigate = useNavigate()
   const feedback = useFeedback()
@@ -282,6 +290,25 @@ export function ChatPage({
    * 其余变化（侧栏切换 / 「+ 新会话」）照旧重置。由 `onConversationCreated` 置位、reset effect 消费。
    */
   const preserveSelectionRef = useRef(false)
+
+  /**
+   * 「续用某个项目的环境」（P1-26e）：新会话态下用户在标题栏选中的项目。
+   * 初值来自 `/new/:agentId?projectId=…`（`props.projectId`），用户也可在标题栏改选 / 取消。
+   * 只在**首条消息建会话**时透传给 `createConversation(agentId, boundProjectId)`；已有会话忽略。
+   */
+  const [boundProjectId, setBoundProjectId] = useState<string | undefined>(projectId)
+  useEffect(() => {
+    setBoundProjectId(projectId)
+  }, [projectId])
+
+  /**
+   * 工作空间/环境续用**只对任务型智能体（TaskAgent）有意义**（ChatBot 无沙箱、无 `/work`、无已装环境）。
+   * 故 ChatBot 新会话不显示「续用环境」选择器，也不把 `projectId` 透传给 `createConversation`
+   * （后端同样会拒绝 ChatBot + projectId，见 `conversation.service#createConversation`）。
+   */
+  const agentTypeForWorkspace = agentQuery.data?.type ?? agentTypeSnapshot
+  const workspaceSupported = agentTypeForWorkspace === 'TASK_AGENT'
+  const effectiveProjectId = workspaceSupported ? boundProjectId : undefined
 
   const { round, sending, stopping, disconnect, send, regenerate, stop, steer, cancelSteer, align } = useChatStream(
     agentId,
@@ -360,6 +387,8 @@ export function ChatPage({
         invalidateMyConversations(queryClient)
       },
       ...(agentQuery.data === undefined ? {} : { agentType: agentQuery.data.type }),
+      // P1-26e：「续用某个工作空间的环境」——仅 TaskAgent；首条消息建会话时带上 working space id
+      ...(effectiveProjectId === undefined ? {} : { projectId: effectiveProjectId }),
     },
   )
 
@@ -651,7 +680,26 @@ useEffect(() => {
     observer.observe(node)
     observerRef.current = observer
   }, [])
-  const wsPanel = useWorkspacePanelResize(codeMode && conversationId !== undefined, conversationId, chatBoxW)
+  /**
+   * 拖拽到工作区最小宽度以内 ⇒ **直接收起第三列**（与「专注对话」同一个落点）。
+   * 宽度记忆不动：下次展开（常规 / 专注工作区）沿用上次的宽度。
+   */
+  const collapseWorkspace = useCallback(() => setCodeFocus('chat'), [])
+  /**
+   * 工作区继续拖宽、把对话区压到最小宽度 ⇒ **收起左侧会话栏**（`AppShell` 的左列）给它腾空间。
+   * 只收一次；会话栏仍由左上角开关唤回。已在收起态时什么都不做。
+   */
+  const collapseRailForWorkspace = useCallback(() => {
+    const ui = useUiStore.getState()
+    if (!ui.railHidden) ui.setRailHidden(true)
+  }, [])
+  const wsPanel = useWorkspacePanelResize(
+    codeMode && conversationId !== undefined,
+    conversationId,
+    chatBoxW,
+    collapseWorkspace,
+    collapseRailForWorkspace,
+  )
   /**
    * 切换 Code 专注态 —— 同时把面板宽度**预置**到该态对应的值，让"专注"与"拖拽"共用同一根宽度轴：
    *   · workspace（专注工作区）⇒ 面板拉到最宽（对话收窄到最小）——之后仍可继续拖拽微调；
@@ -1610,6 +1658,11 @@ useEffect(() => {
               triggerTitle={t('chat.switchAgentTitle')}
               onPick={(nextAgentId) => navigate(newConversationPath(nextAgentId))}
             />
+            {/* 「续用某个项目的环境」（P1-26e）：仅新会话态显示；选中后首条消息建会话会带 projectId，
+                会话挂到该项目同一工作区，续用已装依赖。已有会话不显示（它的工作区早已确定）。 */}
+            {conversationId === undefined && !readOnly && workspaceSupported ? (
+              <ProjectSelect agentId={agentId} value={boundProjectId} onChange={setBoundProjectId} />
+            ) : null}
             {/* 只读保留（Agent 被软删）：明确告知历史可看、但不能再发消息 */}
             {readOnly ? (
               <Tag

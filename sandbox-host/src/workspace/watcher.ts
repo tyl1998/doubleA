@@ -60,7 +60,7 @@ export interface WorkspaceWatcherOptions {
 }
 
 export interface WorkspaceWatcherScanReport {
-  conversations: number
+  workspaces: number
   /** 本轮新产生的变化数（不含重试的 pending） */
   changed: number
   /** 本轮成功投递的事件数 */
@@ -90,7 +90,7 @@ export class WorkspaceWatcher {
     this.log = options.log ?? {}
   }
 
-  /** 已建立快照的会话数（观测） */
+  /** 已建立快照的工作区数（观测） */
   watchedCount(): number {
     return this.snapshots.size
   }
@@ -113,10 +113,10 @@ export class WorkspaceWatcher {
     this.timer = undefined
   }
 
-  /** 一个会话的目录已经不在（GC / 删除）：忘掉快照与待发事件 */
-  forget(conversationId: string): void {
-    this.snapshots.delete(conversationId)
-    this.pending.delete(conversationId)
+  /** 一个工作区的目录已经不在（GC / 删除）：忘掉快照与待发事件 */
+  forget(workspaceId: string): void {
+    this.snapshots.delete(workspaceId)
+    this.pending.delete(workspaceId)
   }
 
   /** 扫描一轮（幂等；并发调用复用同一份在飞 Promise） */
@@ -130,7 +130,7 @@ export class WorkspaceWatcher {
   }
 
   private async doScan(): Promise<WorkspaceWatcherScanReport> {
-    const report: WorkspaceWatcherScanReport = { conversations: 0, changed: 0, delivered: 0, failed: 0 }
+    const report: WorkspaceWatcherScanReport = { workspaces: 0, changed: 0, delivered: 0, failed: 0 }
     let entries: Dirent[]
     try {
       entries = await readdir(this.root, { withFileTypes: true })
@@ -144,22 +144,22 @@ export class WorkspaceWatcher {
       } catch {
         continue
       }
-      report.conversations += 1
+      report.workspaces += 1
       try {
-        await this.scanConversation(entry.name, report)
+        await this.scanWorkspace(entry.name, report)
       } catch (error) {
-        this.log.warn?.({ err: error, conversationId: entry.name }, 'workspace watcher 单会话扫描失败（下一拍重试）')
+        this.log.warn?.({ err: error, workspaceId: entry.name }, 'workspace watcher 单工作区扫描失败（下一拍重试）')
       }
     }
     return report
   }
 
-  private async scanConversation(conversationId: string, report: WorkspaceWatcherScanReport): Promise<void> {
-    const dir = workspaceDirOf(this.root, conversationId)
-    const previous = this.snapshots.get(conversationId)
+  private async scanWorkspace(workspaceId: string, report: WorkspaceWatcherScanReport): Promise<void> {
+    const dir = workspaceDirOf(this.root, workspaceId)
+    const previous = this.snapshots.get(workspaceId)
     const baseline = previous === undefined
     const next = new Map<string, SnapshotEntry>()
-    const pending = this.pending.get(conversationId) ?? new Map<string, HostWorkspaceWatcherEvent>()
+    const pending = this.pending.get(workspaceId) ?? new Map<string, HostWorkspaceWatcherEvent>()
 
     await walk(dir, '', async (relative, absolute, size, mtimeMs) => {
       const prior = previous?.get(relative)
@@ -179,10 +179,10 @@ export class WorkspaceWatcher {
 
       // 新内容先落本地历史字节并排入冷备（watcher 看到的内容也必须有远端副本）
       try {
-        await putWorkspaceBlob(this.root, conversationId, hash, bytes)
-        this.backup?.schedule(conversationId, hash, bytes)
+        await putWorkspaceBlob(this.root, workspaceId, hash, bytes)
+        this.backup?.schedule(workspaceId, hash, bytes)
       } catch (error) {
-        this.log.warn?.({ err: error, conversationId, path: relative }, 'workspace watcher 归档新内容失败（事件照发）')
+        this.log.warn?.({ err: error, workspaceId, path: relative }, 'workspace watcher 归档新内容失败（事件照发）')
       }
 
       if (baseline) return
@@ -205,19 +205,19 @@ export class WorkspaceWatcher {
       }
     }
 
-    this.snapshots.set(conversationId, next)
+    this.snapshots.set(workspaceId, next)
     if (pending.size === 0) {
-      this.pending.delete(conversationId)
+      this.pending.delete(workspaceId)
       return
     }
-    this.pending.set(conversationId, pending)
+    this.pending.set(workspaceId, pending)
 
     const batch: HostWorkspaceWatcherBatch = {
       contractVersion: HOST_API_CONTRACT_VERSION,
       hostId: this.hostId,
-      conversationId,
+      workspaceId,
       rootPath: dir,
-      batchId: `ws-${conversationId}-${String((this.nowMillis()))}-${randomSuffix()}`,
+      batchId: `ws-${workspaceId}-${String((this.nowMillis()))}-${randomSuffix()}`,
       events: [...pending.values()],
     }
     const delivered = await this.deliver(batch).catch((error: unknown) => ({
@@ -226,11 +226,11 @@ export class WorkspaceWatcher {
       message: error instanceof Error ? error.message : String(error),
     }))
     if (delivered.ok) {
-      this.pending.delete(conversationId)
+      this.pending.delete(workspaceId)
       report.delivered += batch.events.length
     } else {
       report.failed += 1
-      this.log.warn?.({ conversationId, status: delivered.status, message: delivered.message }, 'workspace watcher 事件回调失败（留在队列，下一拍重试）')
+      this.log.warn?.({ workspaceId, status: delivered.status, message: delivered.message }, 'workspace watcher 事件回调失败（留在队列，下一拍重试）')
     }
   }
 

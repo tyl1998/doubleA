@@ -260,7 +260,8 @@ export function McpServersPage() {
 
   return (
     <>
-      <div className="page__head">
+      <div className="list-shell">
+        <div className="page__head">
         <div>
           <h1>{t('mcpServers.title')}</h1>
           <p className="page__lead">
@@ -321,7 +322,7 @@ export function McpServersPage() {
           />
         </div>
       ) : (
-        <div className="card">
+        <div className="card list-shell__table-card">
           <Table<McpServerItem>
             rowKey="id"
             size="middle"
@@ -329,7 +330,7 @@ export function McpServersPage() {
             dataSource={items}
             // 加载态由 `TableSkeleton` 承担（`03` §七 的"加载骨架屏"），这里不再叠 AntD 的遮罩
             loading={false}
-            scroll={{ x: 1340 }}
+            scroll={{ x: 1340, y: 'calc(100vh - 340px)' }}
             pagination={{
               pageSize: 20,
               showSizeChanger: false,
@@ -341,6 +342,7 @@ export function McpServersPage() {
           />
         </div>
       )}
+      </div>
 
       <McpServerFormModal server={editing} open={formOpen} onClose={() => setFormOpen(false)} />
       <McpServerToolsModal server={toolsFor} onClose={() => setToolsFor(null)} />

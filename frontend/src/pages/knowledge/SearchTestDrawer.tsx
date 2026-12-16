@@ -233,7 +233,7 @@ export function SearchTestDrawer({ kbId, kbName, open, onClose }: SearchTestDraw
               columns={columns}
               dataSource={[...result.items]}
               pagination={false}
-              scroll={{ x: 860 }}
+              scroll={{ x: 860, y: 420 }}
               locale={{ emptyText: t('searchTest.emptyTable') }}
             />
             <p className="ratio">

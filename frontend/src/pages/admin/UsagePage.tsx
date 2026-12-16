@@ -155,7 +155,7 @@ function UsageTable({ groupBy, range }: { groupBy: UsageGroupBy; range: UsageRan
           dataSource={items}
           loading={false}
           pagination={items.length > 20 ? { pageSize: 20, showSizeChanger: false } : false}
-          scroll={{ x: 960 }}
+          scroll={{ x: 960, y: 360 }}
         />
       )}
     </section>

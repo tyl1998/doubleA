@@ -638,6 +638,26 @@ export function workspaceRoundEndKey(conversationId: string): string {
 export const WORKSPACE_ROUND_TTL_SEC = 7 * 24 * 3600
 
 /**
+ * `workspace.run:{workspaceId}` —— **工作区运行锁**（P1-26d）。
+ *
+ * 依据：`docs/子方案/连续工作空间延长.md` §三 P8 / §4.2 / §4.5、`docs/06` P1-26d。
+ *
+ * 三条口径：
+ *   ① **粒度是工作区**（不是项目、不是会话）：连续工作空间可能被多个会话使用，同一时刻只允许
+ *      一轮在写（安装依赖 / 改文件 / 跑任务），否则并发写会互相踩；
+ *   ② **前台会话与定时运行共用同一把锁**：定时任务到点先抢它再建会话；前台会话绑定同一个
+ *      项目工作区时也抢它 —— 抢不到 ⇒ 明确 `BUSY`（不静默并发）；
+ *   ③ **与会话锁职责分开、顺序固定**：`workspace.run:{workspaceId}` → `chat.active:{conversationId}`
+ *      （先工作区后会话）。只在这种顺序下拿锁，才不会出现两条流交叉持锁的死锁。
+ *
+ * ⚠️ 值与 TTL 的语义在 `workspace/runLock.ts`（`SET NX PX` + 心跳续期 + 按归属释放）；
+ *    本文件只放键名与常量，避免 Redis 客户端层出现业务策略。
+ */
+export function workspaceRunKey(workspaceId: string): string {
+  return `workspace.run:${workspaceId}`
+}
+
+/**
  * `workspace.write:{conversationId}:{windowStart}` —— 工作区**写入限流**计数键（P1-9 · P6 · R6）。
  *
  * 依据：`子方案/Code模式工作区.md` §九（配额「超限拒绝并留痕」）+ §十二 P6（硬化）。挡"失控

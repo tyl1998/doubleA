@@ -72,9 +72,9 @@ const DIGEST_RE = /^sha256:[0-9a-f]{64}$/u
 const dig = (n: number): string => `sha256:${String(n).padStart(64, '0')}`
 
 // ═════════════════════════════ A 契约形状 ═════════════════════════════
-section('A 契约形状（hostApi=8 的 egress / sidecars / health）')
+section('A 契约形状（hostApi=9 的 egress / sidecars / health）')
 {
-  check('A1 契约版本是 8（f-1 制品 GC）', HOST_API_CONTRACT_VERSION === 8, HOST_API_CONTRACT_VERSION)
+  check('A1 契约版本是 9（P1-26b workspaceId 改键）', HOST_API_CONTRACT_VERSION === 9, HOST_API_CONTRACT_VERSION)
   check('A2 `POST /host/egress/policy` 路径在契约表里', HOST_API_ROUTES.egressPolicy === '/host/egress/policy', HOST_API_ROUTES.egressPolicy)
   check('A3 `GET /host/sidecars` 路径在契约表里', HOST_API_ROUTES.sidecars === '/host/sidecars', HOST_API_ROUTES.sidecars)
 

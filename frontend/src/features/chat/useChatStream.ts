@@ -149,6 +149,14 @@ export interface UseChatStreamOptions {
    * （`tsc` 这次倒是报了出来：`'CHATBOT' | 'TASK_AGENT' | undefined` 与 `'TaskAgent'` 无重叠）。
    */
   agentType?: AgentType
+  /**
+   * 「接着用这个环境新建会话」（P1-26e）：本会话要绑定的项目 id。
+   *
+   * 只在**首次建会话**时使用（`createConversation(agentId, projectId)` 让会话挂到项目的同一
+   * 工作区）；已有会话 / 普通新会话（不带项目）时忽略。项目会在服务端解析 / 创建项目工作区，
+   * 并在会话未指定 runtime 时继承 `project.runtime`。
+   */
+  projectId?: string
 }
 
 export interface UseChatStreamResult {
@@ -282,6 +290,8 @@ export function useChatStream(
   onConversationCreatedRef.current = options.onConversationCreated
   const agentTypeRef = useRef(options.agentType)
   agentTypeRef.current = options.agentType
+  const projectIdRef = useRef(options.projectId)
+  projectIdRef.current = options.projectId
   const conversationIdRef = useRef(conversationId)
   conversationIdRef.current = conversationId
 
@@ -502,7 +512,7 @@ export function useChatStream(
         if (targetId === undefined) {
           let created: ConversationItem
           try {
-            created = await createConversation(agentId)
+            created = await createConversation(agentId, projectIdRef.current)
           } catch (error) {
             return { ok: false, error }
           }

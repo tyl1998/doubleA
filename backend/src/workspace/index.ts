@@ -53,6 +53,7 @@ export {
   softDeleteIndexedFile,
   syncFileFromDisk,
   uploadWorkspaceFile,
+  workspaceIdOfConversation,
   writeWorkspaceFile,
   WORKSPACE_EVENT_REPLAY_MAX,
   type WorkspaceFileSource,
@@ -145,18 +146,22 @@ export {
 // reaper（P1-9 · P0 孤儿清理；P5 · R5 补保留期清理 + 周期任务）
 // ｜ 进程入口 | `reapOrphanWorkspaceDirs` / `reapExpiredWorkspaceDirs` / `startWorkspaceReaper` / `stopWorkspaceReaper`
 export {
+  purgeWorkspaceById,
+  reapExpiredProjects,
   reapExpiredWorkspaceDirs,
   reapOrphanWorkspaceDirs,
   startWorkspaceReaper,
   stopWorkspaceReaper,
   WORKSPACE_REAP_INTERVAL_MS,
   WORKSPACE_REAP_MAX_PER_TICK,
+  type ProjectRetentionReport,
   type WorkspaceReapReport,
   type WorkspaceRetentionReport,
 } from './reaper.js'
 
 // 保留期判据（P5 · R5 纯函数）：截止时刻 + 是否过期（零 config / DB / FS，可在自证脚本里逐条核对）
-export { isWorkspaceExpired, workspaceRetentionCutoff } from './reapModel.js'
+// P1-26c 追加：软删项目的回收判据（按 `deleted_at` 计时）
+export { isProjectWorkspaceReapable, isWorkspaceExpired, workspaceRetentionCutoff } from './reapModel.js'
 
 // 硬化纯判据（P6 · R6；零 config / DB / FS，可在自证脚本里逐条核对）：
 // 二进制嗅探 + 配额/类型闸门判定 + 写入限流窗口/超限判定

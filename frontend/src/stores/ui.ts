@@ -20,6 +20,8 @@ export type UiThemeMode = (typeof UI_THEME_MODES)[number]
 const THEME_STORAGE_KEY = 'doubulea.theme'
 /** 会话栏卡片样式（完整 / 省略）的持久化键 —— 与配色同款"纯客户端偏好" */
 const RAIL_COMPACT_STORAGE_KEY = 'doubulea.railCompact'
+/** 会话栏整体隐藏（`AppShell` 的左上角开关）的持久化键 */
+const RAIL_HIDDEN_STORAGE_KEY = 'doubulea.railHidden'
 
 /** localStorage 在隐私模式 / 存储被禁用时会抛异常 —— 偏好丢失不值得让页面挂掉 */
 function readStoredString(key: string): string | undefined {
@@ -50,6 +52,11 @@ function writeStoredMode(mode: UiThemeMode): void {
 /** 缺省 = 完整模式（原型与本仓的既有外观） */
 function readStoredCompact(): boolean {
   return readStoredString(RAIL_COMPACT_STORAGE_KEY) === '1'
+}
+
+/** 缺省 = 显示会话栏 */
+function readStoredRailHidden(): boolean {
+  return readStoredString(RAIL_HIDDEN_STORAGE_KEY) === '1'
 }
 
 /**
@@ -88,6 +95,15 @@ interface UiState {
   /** 会话栏卡片样式（完整 / 省略） */
   railCardMode: RailCardMode
   toggleRailCardMode: () => void
+  /**
+   * 会话栏是否整体隐藏（`AppShell` 左上角开关）。
+   *
+   * ★ 2026-12 从 `AppShell` 的本地 state **上移到这里**：Code 模式把工作区拖宽、压到
+   *   对话区最小宽度时，也要能收起会话栏给它腾空间（`ChatPage` 直接调 `setRailHidden`）。
+   *   持久化仍沿用原来的 `doubulea.railHidden`（刷新后保持收起态）。
+   */
+  railHidden: boolean
+  setRailHidden: (hidden: boolean) => void
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
@@ -107,6 +123,11 @@ export const useUiStore = create<UiState>((set, get) => ({
     const next: RailCardMode = get().railCardMode === 'compact' ? 'full' : 'compact'
     writeStoredString(RAIL_COMPACT_STORAGE_KEY, next === 'compact' ? '1' : '0')
     set({ railCardMode: next })
+  },
+  railHidden: readStoredRailHidden(),
+  setRailHidden: (hidden) => {
+    writeStoredString(RAIL_HIDDEN_STORAGE_KEY, hidden ? '1' : '0')
+    set({ railHidden: hidden })
   },
 }))
 

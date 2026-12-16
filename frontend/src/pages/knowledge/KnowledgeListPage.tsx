@@ -256,9 +256,10 @@ export function KnowledgeListPage() {
 
   return (
     <>
-      {head}
+      <div className="list-shell">
+        {head}
 
-      <div className="row row--wrap" style={{ marginBottom: 'var(--sp-5)' }}>
+        <div className="row row--wrap" style={{ marginBottom: 'var(--sp-5)' }}>
         <Input.Search
           allowClear
           value={keyword}
@@ -314,11 +315,11 @@ export function KnowledgeListPage() {
           />
         </div>
       ) : (
-        <div className="card">
+        <div className="card list-shell__table-card">
           <Table<KnowledgeBaseItem>
             rowKey="id"
             size="middle"
-            // `kb-table` 只做一件事：给 `.ant-table-content` 一个可选的挂点，供 `app.css` 在**大屏**
+            // `kb-table` 只做一件事：给 `.ant-table-content` / `.ant-table-body` 一个可选的挂点，供 `app.css` 在**大屏**
             // （≥ 1200px）把它从「横向滚动」改回「整表自适应容器宽度」（见下方 `scroll` 与 `app.css`）。
             className="kb-table"
             columns={columns}
@@ -336,11 +337,12 @@ export function KnowledgeListPage() {
             //
             // ⚠️ `max-content` 不能换成固定数字（如 `1520`）：它要随 `responsive: ['xl']` 隐藏的
             // 「检索口径」列**自动收放**，写死数字会让窄屏多出一列宽的空白。
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: 'calc(100vh - 340px)' }}
             pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('kbList.pageTotal', { count }) }}
           />
         </div>
       )}
+      </div>
 
       <KnowledgeBaseFormModal
         kb={null}

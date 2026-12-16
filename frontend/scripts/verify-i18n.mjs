@@ -433,6 +433,12 @@ const COVERED = [
   // ── P1-24c-6：更新建议（提交 / 我的建议 / 审核弹层 / 三方合并）──
   'src/api/skillProposals.ts',
   'src/features/skills/SkillProposalReviewModal.tsx',
+  // ── P1-26e：项目（列表 / 新建 / 编辑 / 软删；「接着用这个环境新建会话」）──
+  'src/pages/projects/ProjectsPage.tsx',
+  'src/pages/projects/ProjectFormModal.tsx',
+  'src/pages/projects/DeleteProjectModal.tsx',
+  'src/features/chat/ProjectSelect.tsx',
+  'src/api/projects.ts',
 ]
 
 for (const file of COVERED) {

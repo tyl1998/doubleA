@@ -64,7 +64,7 @@ import {
 import { previewHeadersFor, workspaceRawHeadersFor } from '../src/services/previewHeaders.js'
 import { ARTIFACT_EXCLUDED_DIRS, artifactChangePaths, filterArtifactPaths } from '../src/sandbox/artifactChanges.js'
 import { filterGitCleanPaths, parsePorcelainPaths } from '../src/sandbox/gitArtifacts.js'
-import { isWorkspaceExpired, workspaceRetentionCutoff } from '../src/workspace/reapModel.js'
+import { isProjectWorkspaceReapable, isWorkspaceExpired, workspaceRetentionCutoff } from '../src/workspace/reapModel.js'
 import { buildZip, crc32, zipEntryName } from '../src/workspace/zip.js'
 import {
   ARTIFACT_EXTEND_MAX_DAYS,
@@ -86,6 +86,14 @@ import {
   WORKSPACE_WRITE_RATE_WINDOW_MS,
 } from '../src/workspace/quotaModel.js'
 import { isWorkspacePathInDir, selectWorkspaceDirPaths, workspaceDirPrefix } from '../src/workspace/dirModel.js'
+import {
+  parseWorkspaceRunLock,
+  workspaceRunLockPayload,
+  workspaceRunLockTtlMs,
+  WORKSPACE_RUN_LOCK_TTL_MIN_MS,
+  type WorkspaceRunLockRecord,
+} from '../src/workspace/runLockModel.js'
+import { workspaceRunKey } from '../src/infra/redis.js'
 
 let passed = 0
 let failed = 0
@@ -442,9 +450,9 @@ it('J6 claim/release 不进计划（不改字节）', () => {
 // ───────────────────────────── K S3 冷备键与恢复计划（P1-9 · P5 · R3） ─────────────────────────────
 
 console.log('── K S3 冷备键与恢复计划（workspace/coldModel）──')
-it('K1 冷备键内容寻址且按会话隔离（前缀带尾斜杠，防跨会话误删）', () => {
+it('K1 冷备键内容寻址且按工作区隔离（前缀带尾斜杠，防跨工作区误删）', () => {
   eq(WORKSPACE_COLD_ROOT, 'workspaces', '冷备根名')
-  eq(workspaceColdKey('c1', 'abc123'), 'workspaces/c1/blobs/abc123', '键 = 根/会话/blobs/hash')
+  eq(workspaceColdKey('c1', 'abc123'), 'workspaces/c1/blobs/abc123', '键 = 根/工作区/blobs/hash')
   eq(workspaceColdPrefix('c1'), 'workspaces/c1/blobs/', '前缀带尾斜杠')
   assert(workspaceColdPrefix('ws-1') !== workspaceColdPrefix('ws-10'), 'ws-1 与 ws-10 前缀必须不同（防前缀误匹配）')
 })
@@ -467,13 +475,13 @@ it('K3 无 contentHash 的行进 skipped（如实告知，不猜）', () => {
   eq(plan.skipped.length, 1, '残缺行进 skipped')
   eq(plan.skipped[0].path, 'bad.txt', '跳过的是 bad.txt')
 })
-it('K4 watcher 回调批次只收会话内相对路径与合法 hash（P1-25d-2）', () => {
+it('K4 watcher 回调批次只收工作区内相对路径与合法 hash（P1-25d-2；v9 按 workspaceId）', () => {
   const hash = 'a'.repeat(64)
   const batch = {
     contractVersion: HOST_API_CONTRACT_VERSION,
     hostId: 'host-1',
-    conversationId: 'conv-1',
-    rootPath: '/var/lib/doubulea/workspaces/conv-1',
+    workspaceId: 'ws-1',
+    rootPath: '/var/lib/doubulea/workspaces/ws-1',
     batchId: 'b1',
     events: [{ type: 'updated', path: 'src/a.ts', hash, size: 3, mtimeMs: 1 }],
   }
@@ -489,8 +497,8 @@ it('K4 watcher 回调批次只收会话内相对路径与合法 hash（P1-25d-2�
 })
 it('K5 冷备计划的 key 必须等于内容寻址键（host 再核一次，防越权写前缀）', () => {
   const hash = 'b'.repeat(64)
-  assert(hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-1', hash) }), '同会话同 hash 才匹配')
-  assert(!hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-2', hash) }), '换会话必须拒')
+  assert(hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-1', hash) }), '同工作区同 hash 才匹配')
+  assert(!hostWorkspaceBackupKeyMatches('conv-1', { hash, key: workspaceColdKey('conv-2', hash) }), '换工作区必须拒')
 })
 
 // ───────────────────────────── L 产物路径判据（P1-9 · R4） ─────────────────────────────
@@ -626,6 +634,54 @@ it('M3 同一时刻、不同保留期得出不同结论（纯比较，无副作�
   const idle = new Date('2026-10-05T12:00:00.000Z')
   eq(isWorkspaceExpired(idle, now, 7), false, '7 天内（cutoff=10-05T00:00）⇒ 未过期')
   eq(isWorkspaceExpired(idle, now, 6), true, '超 6 天（cutoff=10-06T00:00）⇒ 过期')
+})
+it('M4 项目工作区按 deleted_at 计时回收（严格 <；与会话私有工作区判据同型但起点不同）', () => {
+  const now = new Date('2026-10-12T00:00:00.000Z')
+  const cutoff = workspaceRetentionCutoff(now, 30)
+  eq(isProjectWorkspaceReapable(new Date(cutoff.getTime() - 1), now, 30), true, '早 1ms ⇒ 到期')
+  eq(isProjectWorkspaceReapable(cutoff, now, 30), false, '恰好等于 ⇒ 不到期')
+  eq(isProjectWorkspaceReapable(new Date(cutoff.getTime() + 1), now, 30), false, '晚 1ms ⇒ 不到期')
+  eq(isProjectWorkspaceReapable(new Date('2026-10-01T00:00:00.000Z'), now, 30), false, '软删 11 天（< 30 天）⇒ 保留')
+})
+
+// ───────────────────────────── L 工作区运行锁（P1-26d） ─────────────────────────────
+
+console.log('── L 工作区运行锁（workspace/runLockModel）──')
+/** 一份固定的锁值（与 `runLock.ts` 写入的形状一致） */
+const runLockFixture: WorkspaceRunLockRecord = {
+  token: 'b3a2a1f0-6f7a-4b9a-9d1e-1c2b3a4d5e6f',
+  workspaceId: '0d1f4a8e-2c3b-4b6a-8f9e-7a6b5c4d3e2f',
+  source: 'SCHEDULED',
+  startedAt: '2026-12-15T10:00:00.000Z',
+  controlPlaneId: 'cp-1',
+}
+it('L1 键名按工作区（不是会话 / 项目）', () => {
+  eq(workspaceRunKey('ws-1'), 'workspace.run:ws-1', 'workspaceId 进键名')
+})
+it('L2 锁值序列化稳定：同一记录两次序列化逐字相同（续期 / 释放按整串比较）', () => {
+  const once = workspaceRunLockPayload(runLockFixture)
+  const twice = workspaceRunLockPayload({ ...runLockFixture })
+  eq(twice, once, '两次序列化一致')
+  // 键序固定（不是依赖对象遍历顺序的巧合）
+  eq(
+    once,
+    '{"token":"b3a2a1f0-6f7a-4b9a-9d1e-1c2b3a4d5e6f","workspaceId":"0d1f4a8e-2c3b-4b6a-8f9e-7a6b5c4d3e2f","source":"SCHEDULED","startedAt":"2026-12-15T10:00:00.000Z","controlPlaneId":"cp-1"}',
+    '键序 = token/workspaceId/source/startedAt/controlPlaneId',
+  )
+})
+it('L3 解析合法值回原形状；坏 JSON / 缺字段 / 枚举不符 ⇒ undefined', () => {
+  eq(parseWorkspaceRunLock(workspaceRunLockPayload(runLockFixture)), runLockFixture, '往返一致')
+  eq(parseWorkspaceRunLock(null), undefined, '缺键')
+  eq(parseWorkspaceRunLock('not json'), undefined, '坏 JSON')
+  eq(parseWorkspaceRunLock('[]'), undefined, '数组不是记录')
+  eq(parseWorkspaceRunLock(JSON.stringify({ ...runLockFixture, token: '' })), undefined, '空 token')
+  eq(parseWorkspaceRunLock(JSON.stringify({ ...runLockFixture, source: 'OTHER' })), undefined, '未知来源')
+  eq(parseWorkspaceRunLock(JSON.stringify({ ...runLockFixture, controlPlaneId: 1 })), undefined, '非字符串 controlPlaneId')
+})
+it('L4 TTL = 3 × 心跳，且不低于 30s（心跳被注入成 1s 时也不至于一次 GC 就掉锁）', () => {
+  eq(workspaceRunLockTtlMs(20), 60_000, '20s 心跳 ⇒ 60s')
+  eq(workspaceRunLockTtlMs(1), WORKSPACE_RUN_LOCK_TTL_MIN_MS, '1s 心跳 ⇒ 下限 30s')
+  eq(workspaceRunLockTtlMs(5), 30_000, '15s ⇒ 下限 30s')
 })
 
 // ───────────────────────────── N 硬化：二进制 / 配额 / 限流（P1-9 · P6 · R6） ─────────────────────────────

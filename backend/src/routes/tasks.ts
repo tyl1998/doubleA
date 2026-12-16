@@ -107,6 +107,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
         notifyUrl: task.notifyUrl,
         notifySecret: task.notifySecret,
         notifyTemplate: task.notifyTemplate,
+        projectId: task.projectId,
       })
       return ok(runScheduledTaskResultSchema.parse({ id: task.id, conversationId }))
     },

@@ -164,6 +164,14 @@ export const conversationItemSchema = z.object({
   runtime: z.string(),
   /** 最后一条消息**落库**的时刻；`null` = 还没有消息 */
   lastMessageAt: z.string().nullable(),
+  /**
+   * 本会话使用的工作区 id（P1-26c）。旧会话 / 私有时解析为会话自身 id，故对外**可空**
+   * （`null` = 旧数据且尚无 `workspaces` 行，实际读写时按自身 id 解析，见
+   * `workspace/service.ts#workspaceIdOfConversation`）。
+   */
+  workspaceId: z.string().nullable(),
+  /** 绑定的连续工作空间项目 id（P1-26c；`null` = 会话私有工作区） */
+  projectId: z.string().nullable(),
   /** ISO 8601 */
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -214,6 +222,17 @@ export const createConversationBodySchema = z.object({
    * ⚠️ 只在 Code 会话有意义 —— 运行时镜像只在派活建容器时才选；非 Code 会话从不建容器。
    */
   runtime: z.string().min(1).max(SANDBOX_RUNTIME_ID_MAX_LEN).optional(),
+  /**
+   * 绑定的连续工作空间项目（P1-26c；可选）。
+   *
+   * 给了 ⇒ 本会话使用该项目的**同一个工作区**（"换个会话接着用这个环境"的最小入口）；
+   * 不给 ⇒ 会话私有工作区（行为与今天一致）。服务端校验项目属于调用者且未软删，
+   * 并在会话未显式给 `runtime` 时**继承 `project.runtime`**（绑定同一工作区必须同镜像）。
+   */
+  projectId: z
+    .string()
+    .uuid(validationMessage('validation.conversation.projectIdNotUuid'))
+    .optional(),
 })
 export type CreateConversationBody = z.infer<typeof createConversationBodySchema>
 
@@ -813,15 +832,28 @@ export const listArtifactsQuerySchema = z.object({
 })
 export type ListArtifactsQuery = z.infer<typeof listArtifactsQuerySchema>
 
+/** 「会话产物」列表按文件名搜索关键词上限 */
+export const ARTIFACT_SEARCH_KEYWORD_MAX_CHARS = 200
+
 /**
  * 「会话产物」列表（`GET /api/artifacts`）的查询参数（**会话产物**：跨会话汇总本人全部产物）。
  *
- * 与产物列表**逐字同款**（offset/limit、同样的上限与默认值）—— 只给它一个独立的名字，
- * 让"会话产物"这个跨会话端点有自己可读的契约；两个 schema 是**同一个对象**，改一处分页口径
- * 两边同时变（`docs/06` §六 第 ⑰ 条：同一口径两处各写一遍，必有一处先腐烂）。
+ * 在 `listArtifactsQuerySchema`（offset/limit）基础上增加可选文件名关键词 `q`
+ * （不区分大小写的包含匹配），让跨页产物可由服务端权威检索。
  */
-export const listMyArtifactsQuerySchema = listArtifactsQuerySchema
-export type ListMyArtifactsQuery = ListArtifactsQuery
+export const listMyArtifactsQuerySchema = listArtifactsQuerySchema.extend({
+  q: z
+    .string()
+    .trim()
+    .max(
+      ARTIFACT_SEARCH_KEYWORD_MAX_CHARS,
+      validationMessage('validation.conversation.artifactKeywordTooLong', {
+        max: ARTIFACT_SEARCH_KEYWORD_MAX_CHARS,
+      }),
+    )
+    .optional(),
+})
+export type ListMyArtifactsQuery = z.infer<typeof listMyArtifactsQuerySchema>
 
 /**
  * 列表里的一条产物 = {@link artifactItemSchema} + `createdAt`。

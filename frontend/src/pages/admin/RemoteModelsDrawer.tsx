@@ -307,6 +307,7 @@ export function RemoteModelsDrawer({ provider, onClose }: RemoteModelsDrawerProp
                   columns={columns}
                   dataSource={filtered}
                   loading={false}
+                  scroll={{ y: 420 }}
                   rowSelection={{
                     selectedRowKeys: selectedIds,
                     onChange: (keys) => setSelectedIds(keys.map((key) => String(key))),

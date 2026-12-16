@@ -21,6 +21,7 @@ import {
   ADMIN_SANDBOX_HOSTS_PATH,
   AGENTS_PATH,
   HOME_PATH,
+  PROJECTS_PATH,
   SKILLS_PATH,
 } from './paths.js'
 
@@ -65,6 +66,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // 已落地 ⇒ 不带 `batch`。⚠️ **P1-15 起 `/` 是聊天主页**，智能体列表搬到这里（管理目的地之一）；
   // 对话从聊天主页进，不再从列表进 —— 列表页仍保留「对话」入口（直达新会话态）。
   { code: 'AG', labelKey: 'nav.agents', path: AGENTS_PATH, serial: 'S-02 · 智能体' },
+  // 项目（连续工作空间，P1-26e）：一份长期工作区 + 装好的环境，跨会话续接。
+  // 排在智能体之后：它是"接着用这个环境新建会话"的入口来源，与会话密切相关。
+  { code: 'PJ', labelKey: 'nav.projects', path: PROJECTS_PATH, serial: 'S-05a · 我的环境空间' },
   // 已落地 ⇒ 不带 `batch`（P0-1-35 把知识库列表与详情换成真实页面）
   { code: 'KB', labelKey: 'nav.knowledge', path: '/knowledge', serial: 'S-05 · 知识库' },
   // 已落地 ⇒ 不带 `batch`（P1-24a-2 把 Skill 管理页换成真实页面：列表 / 导入 / 详情 / 版本历史）。

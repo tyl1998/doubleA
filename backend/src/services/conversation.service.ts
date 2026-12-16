@@ -111,10 +111,13 @@ import { getLogger } from '../infra/logger.js'
 import { getPrisma, type PrismaClientInstance } from '../infra/prisma.js'
 import { chatActiveKey, chatAutoApproveKey, getRedis } from '../infra/redis.js'
 import { sandboxCredentialPhaseKey } from '../sandbox/credentialPhase.js'
+import { recycleSandbox } from '../sandbox/manager.js'
 import { getS3Client } from '../infra/s3.js'
 import type { LlmTarget } from '../llm/client.js'
 import { resolveChatAttachments, type ChatAttachmentContext } from './file.service.js'
 import { resolveChatTarget } from './model.service.js'
+import { ensureProjectWorkspace } from './project.service.js'
+import { purgeWorkspaceById } from '../workspace/reaper.js'
 
 /**
  * 调用者 —— **只有 `id`，刻意没有 `role`**（见文件头 ①）。
@@ -142,10 +145,12 @@ const CONVERSATION_SELECT = {
   topic: true,
   status: true,
   runtime: true,
+  workspaceId: true,
   lastMessageAt: true,
   createdAt: true,
   updatedAt: true,
   agent: { select: { name: true, type: true } },
+  workspace: { select: { projectId: true } },
 } as const
 
 /** {@link CONVERSATION_SELECT} 的产物形态（手写出来给 {@link toItem} 收窄用） */
@@ -155,10 +160,12 @@ interface ConversationRow {
   topic: string | null
   status: ConversationItem['status']
   runtime: ConversationItem['runtime']
+  workspaceId: string | null
   lastMessageAt: Date | null
   createdAt: Date
   updatedAt: Date
   agent: { name: string; type: ConversationItem['agentType'] }
+  workspace: { projectId: string | null } | null
 }
 
 // ═════════════════════════════════════════════════════════════════════
@@ -176,6 +183,9 @@ function toItem(row: ConversationRow): ConversationItem {
     status: row.status,
     // Code 模式运行时（P1-17a）—— 列表也回带它（界面据此回显；非 Code 会话照样有这一列）
     runtime: row.runtime,
+    // 工作区 / 项目（P1-26c）：界面据此提供"接着用这个环境新建会话"等入口
+    workspaceId: row.workspaceId,
+    projectId: row.workspace?.projectId ?? null,
     // 列可空 ⇒ 对外也是 `null`（**不要**回落成 `createdAt`：那会让"还没消息"与"刚发了消息"
     // 在界面上无法区分，而"最后活跃时间"正是侧栏唯一要显示的东西）
     lastMessageAt: row.lastMessageAt === null ? null : row.lastMessageAt.toISOString(),
@@ -302,7 +312,7 @@ export async function createConversation(
   const db = getPrisma()
   const agent = await db.agent.findFirst({
     where: { id: input.agentId, deletedAt: null },
-    select: { id: true, createdBy: true, visibility: true },
+    select: { id: true, createdBy: true, visibility: true, type: true },
   })
   if (agent === null) throw AppError.notFound(appMsg('app.m000'))
   // P1-13：私有智能体对他人 **404**（不泄漏存在性）—— 与列表/详情同判据。
@@ -320,12 +330,37 @@ export async function createConversation(
     throw AppError.notFound(appMsg('app.m000'))
   }
 
+  // P1-26c：绑定连续工作空间项目（"接着用这个环境"）。仅本人的、未软删的项目可绑；
+  // 会话未显式给 runtime 时继承 `project.runtime`（绑定同一工作区必须同镜像）。
+  let workspaceId: string | undefined
+  let runtime = input.runtime
+  if (input.projectId !== undefined) {
+    // 工作空间只对任务型智能体有意义（ChatBot 无沙箱、无 `/work`、无已装环境）⇒ 拒绝 ChatBot + projectId。
+    if (agent.type !== 'TASK_AGENT') throw AppError.validation(appMsg('app.m372'))
+    const project = await db.project.findFirst({
+      where: { id: input.projectId, ownerId: viewer.id, deletedAt: null },
+      select: { id: true, runtime: true, agentId: true },
+    })
+    if (project === null) throw AppError.notFound(appMsg('app.m368'))
+    // 工作空间绑定了某个智能体 ⇒ 只有该智能体的会话能用；留空（null）= 任意 TaskAgent 共享
+    if (project.agentId !== null && project.agentId !== input.agentId) throw AppError.validation(appMsg('app.m373'))
+    workspaceId = await ensureProjectWorkspace(project.id)
+    if (project.runtime !== null && project.runtime !== '') {
+      if (runtime === undefined) {
+        runtime = project.runtime
+      } else if (runtime !== project.runtime) {
+        throw AppError.conflict(appMsg('app.m369', { p0: runtime, p1: project.runtime }))
+      }
+    }
+  }
+
   const created = await db.conversation.create({
     // P1-17a：可选的运行时不传就走 Prisma 默认（**空串 = 空环境**）—— 显式展开避免把 `undefined` 写进去。
     data: {
       agentId: input.agentId,
       userId: viewer.id,
-      ...(input.runtime === undefined ? {} : { runtime: input.runtime }),
+      ...(runtime === undefined ? {} : { runtime }),
+      ...(workspaceId === undefined ? {} : { workspaceId }),
     },
     select: CONVERSATION_SELECT,
   })
@@ -420,6 +455,22 @@ export async function removeConversation(
   const target = await findMyConversation(id, viewer)
   const db = getPrisma()
 
+  // P1-26c：删除语义**显式分支**（设计稿 §5.1 / P1-26c）——
+  //   · 会话私有工作区（`project_id IS NULL`）⇒ 删会话行 + 工作区行 + 目录（同今天）；
+  //   · 连续工作空间（`project_id IS NOT NULL`）⇒ **只删会话行**，项目目录与索引保留（删项目才收）。
+  // `workspaceId` 为空（旧数据 / 尚未建工作区行）时按会话自身 id 解析（与 `workspaceIdOfConversation` 同口径）。
+  const workspaceId = target.workspaceId ?? target.id
+  const projectId = target.workspace?.projectId ?? null
+
+  // ⓪ **先停容器**（在删会话行之前）：`sandboxes.conversation_id` 是 `onDelete: Cascade` ——
+  //    会话行一删，账本里的 sandbox 行就没了，此后空闲回收 / 对账都再也定位不到这只容器
+  //    ⇒ 容器会永远留在宿主上占名额，而工作区目录（私有）紧接着就被删、它还 bind 着那个目录。
+  //    故必须先 `recycleSandbox`（host `remove` + 释放容量），再删会话行、再收私有工作区。
+  //    失败只告警：host 离线时容器暂时留着；私有工作区清理同样会因 host 离线而保留行、等 reaper 重试。
+  await recycleSandbox(id, 'conversation-deleted').catch((error: unknown) => {
+    getLogger().warn({ err: error, conversationId: id }, '删除会话前停止容器失败（继续删会话；容器可能残留，见日志）')
+  })
+
   // ① 数 + 删在同一个事务里（TOCTOU：并发落库的消息会让"数出来的"少于"实际删掉的"）
   const deletedMessages = await db.$transaction(async (tx) => {
     const counted = await tx.message.count({ where: { conversationId: id } })
@@ -437,12 +488,20 @@ export async function removeConversation(
     getLogger().warn({ err: error, conversationId: id }, '活跃流锁/自动审批开关清理失败（会话已删除，键会自行过期）')
   }
 
-  // ⚠️ ③ 产物**不删**（文件头 ⑥）：`conversation_id` 由外键自动置空、产物归"会话产物"，
+  // ③ 私有工作区：连行 + 目录 + 历史字节 + 冷备一起收（失败只告警 —— 行已删，残留由 reaper 兜底）。
+  //    连续工作空间**跳过**：项目目录不随会话删除而消失。
+  if (projectId === null) {
+    await purgeWorkspaceById(workspaceId).catch((error: unknown) => {
+      getLogger().warn({ err: error, conversationId: id, workspaceId }, '私有工作区清理失败（会话已删，残留由 reaper 兜底）')
+    })
+  }
+
+  // ⚠️ ④ 产物**不删**（文件头 ⑥）：`conversation_id` 由外键自动置空、产物归"会话产物"，
   //    S3 对象跟着保留。这里**刻意不碰 S3** —— 删产物对象的口子只有"撤回最新一轮"与
   //    用户在「会话产物」页主动删除（`DELETE /api/artifacts/:id`）。
   getLogger().info(
-    { conversationId: id, agentId: target.agentId, deletedMessages },
-    '已删除会话（产物行保留为会话产物，conversation_id 由外键置空）',
+    { conversationId: id, agentId: target.agentId, deletedMessages, workspaceId, projectId },
+    projectId === null ? '已删除会话（私有工作区一并回收）' : '已删除会话（项目工作区保留）',
   )
   return { id, agentId: target.agentId, topic: target.topic, deletedMessages }
 }
@@ -910,6 +969,14 @@ export interface ChatSendContext {
    * 闸门已按**本轮选中模型**校验过（`OFF` 或该模型支持的档位）。
    */
   reasoningEffort?: ReasoningChoice
+  /**
+   * 会话所在**共享（项目）工作区**（P1-26d）：有值 ⇒ 出口层还要抢 `workspace.run:{workspaceId}`
+   * （前台会话与定时任务共用同一把锁，顺序固定：工作区锁 → 会话锁）。
+   *
+   * `undefined` = 会话私有工作区（`workspaceId == conversationId` 或旧会话）：只有它一个使用者，
+   * 会话锁已经足够，不再多拿一把锁。
+   */
+  sharedWorkspaceId?: string
 }
 
 /** 只做归属校验（观察端点 `GET /:id/stream` 用：仅本人能看这条会话的帧流）；不是我的 / 不存在都 404 */
@@ -1006,7 +1073,15 @@ export async function assertConversationSendable(
   const db = getPrisma()
   const row = await db.conversation.findFirst({
     where: { id, userId: viewer.id },
-    select: { id: true, agentId: true, status: true, agent: { select: { modelId: true, type: true } } },
+    select: {
+      id: true,
+      agentId: true,
+      status: true,
+      workspaceId: true,
+      agent: { select: { modelId: true, type: true } },
+      // P1-26d：只有项目工作区会被多个会话共用 ⇒ 需要工作区运行锁
+      workspace: { select: { projectId: true } },
+    },
   })
   if (row === null) throw AppError.notFound(appMsg('app.m001'))
 
@@ -1060,6 +1135,9 @@ export async function assertConversationSendable(
     agentType: row.agent.type,
     attachments,
     ...(requestedReasoningEffort === undefined ? {} : { reasoningEffort: requestedReasoningEffort }),
+    ...(row.workspaceId !== null && row.workspace?.projectId !== null && row.workspace?.projectId !== undefined
+      ? { sharedWorkspaceId: row.workspaceId }
+      : {}),
   }
 }
 

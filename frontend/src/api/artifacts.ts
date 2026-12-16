@@ -117,24 +117,28 @@ export function useConversationArtifacts(conversationId: string | undefined, ena
  * 与它无关的列表。
  * ⚠️ `offset` 进键：分页是服务端做的，翻到第 2 页就该是另一次查询（与面板"一次取满"不同）。
  */
-export function myArtifactsQueryKey(offset: number, limit: number): readonly [string, string, number, number] {
-  return ['artifacts', 'collection', offset, limit] as const
+export function myArtifactsQueryKey(
+  offset: number,
+  limit: number,
+  q = '',
+): readonly [string, string, number, number, string] {
+  return ['artifacts', 'collection', offset, limit, q.trim()] as const
 }
 
 /** 取一页会话产物（`GET /api/artifacts`，`created_at desc`） */
-export function fetchMyArtifacts(offset: number, limit: number): Promise<ArtifactListResult> {
-  return request<ArtifactListResult>(artifactsCollectionUrl(offset, limit))
+export function fetchMyArtifacts(offset: number, limit: number, q?: string): Promise<ArtifactListResult> {
+  return request<ArtifactListResult>(artifactsCollectionUrl(offset, limit, q))
 }
 
 /**
  * 会话产物列表（**仅本人**：服务端按 `user_id` 过滤，前端不需要、也无法指定别人的）。
  *
- * `keepPreviousData`：翻页时上一页的卡片先留着（不闪白），与侧栏列表同款。
+ * `keepPreviousData`：翻页与输入搜索关键词时上一份卡片先留着（不闪白、不让搜索框因重挂失焦），与侧栏列表同款。
  */
-export function useMyArtifacts(offset: number, limit: number) {
+export function useMyArtifacts(offset: number, limit: number, q?: string) {
   return useQuery({
-    queryKey: myArtifactsQueryKey(offset, limit),
-    queryFn: () => fetchMyArtifacts(offset, limit),
+    queryKey: myArtifactsQueryKey(offset, limit, q),
+    queryFn: () => fetchMyArtifacts(offset, limit, q),
     placeholderData: keepPreviousData,
   })
 }

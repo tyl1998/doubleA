@@ -29,15 +29,15 @@ import type { WorkspaceObjectStore } from './s3.js'
 export interface WorkspaceGcOptions {
   root: string
   store: WorkspaceObjectStore | undefined
-  /** 每个会话删本地之前调（watcher 忘记快照、backup 丢弃去抖队列） */
-  beforeRemove?: (conversationId: string) => void
+  /** 每个工作区删本地之前调（watcher 忘记快照、backup 丢弃去抖队列） */
+  beforeRemove?: (workspaceId: string) => void
   log?: { warn?: (fields: Record<string, unknown>, message: string) => void }
 }
 
 export class WorkspaceGc {
   private readonly root: string
   private readonly store: WorkspaceObjectStore | undefined
-  private readonly beforeRemove: ((conversationId: string) => void) | undefined
+  private readonly beforeRemove: ((workspaceId: string) => void) | undefined
   private readonly log: WorkspaceGcOptions['log']
 
   constructor(options: WorkspaceGcOptions) {
@@ -47,31 +47,31 @@ export class WorkspaceGc {
     this.log = options.log
   }
 
-  /** 执行一份清理计划（幂等；每个会话一条回执） */
+  /** 执行一份清理计划（幂等；每个工作区一条回执） */
   async collect(plans: readonly HostWorkspaceGcPlan[]): Promise<HostWorkspaceGcResult> {
     const items: HostWorkspaceGcReceipt[] = []
     let failed = 0
     for (const plan of plans) {
-      const receipt = await this.removeConversation(plan)
+      const receipt = await this.removeWorkspace(plan)
       items.push(receipt)
       if (receipt.failed) failed += 1
     }
     return { contractVersion: HOST_API_CONTRACT_VERSION, items, failed }
   }
 
-  private async removeConversation(plan: HostWorkspaceGcPlan): Promise<HostWorkspaceGcReceipt> {
+  private async removeWorkspace(plan: HostWorkspaceGcPlan): Promise<HostWorkspaceGcReceipt> {
     const receipt: HostWorkspaceGcReceipt = {
-      conversationId: plan.conversationId,
+      workspaceId: plan.workspaceId,
       localRemoved: true,
       blobsRemoved: true,
       coldRemoved: 0,
       failed: false,
     }
-    this.beforeRemove?.(plan.conversationId)
+    this.beforeRemove?.(plan.workspaceId)
 
     if (plan.deleteLocal) {
       try {
-        await rm(workspaceDirOf(this.root, plan.conversationId), { recursive: true, force: true })
+        await rm(workspaceDirOf(this.root, plan.workspaceId), { recursive: true, force: true })
       } catch (error) {
         receipt.localRemoved = false
         receipt.failed = true
@@ -80,7 +80,7 @@ export class WorkspaceGc {
     }
     if (plan.deleteBlobs) {
       try {
-        await rm(workspaceBlobDirOf(this.root, plan.conversationId), { recursive: true, force: true })
+        await rm(workspaceBlobDirOf(this.root, plan.workspaceId), { recursive: true, force: true })
       } catch (error) {
         receipt.blobsRemoved = false
         receipt.failed = true
@@ -97,19 +97,19 @@ export class WorkspaceGc {
       return receipt
     }
     try {
-      const prefix = workspaceColdPrefix(plan.conversationId)
+      const prefix = workspaceColdPrefix(plan.workspaceId)
       const keys = await this.store.list(prefix)
       const removed = await this.store.remove(keys)
       receipt.coldRemoved = removed.removed
       if (removed.failed > 0) {
         receipt.failed = true
         receipt.message = `冷备对象有 ${String(removed.failed)} 个未删除`
-        this.log?.warn?.({ conversationId: plan.conversationId, failed: removed.failed }, '工作区 GC：部分冷备对象删除失败（控制面保留行，下一轮重试）')
+        this.log?.warn?.({ workspaceId: plan.workspaceId, failed: removed.failed }, '工作区 GC：部分冷备对象删除失败（控制面保留行，下一轮重试）')
       }
     } catch (error) {
       receipt.failed = true
       receipt.message = `冷备清理失败：${error instanceof Error ? error.message : String(error)}`
-      this.log?.warn?.({ err: error, conversationId: plan.conversationId }, '工作区 GC：冷备清理失败（控制面保留行）')
+      this.log?.warn?.({ err: error, workspaceId: plan.workspaceId }, '工作区 GC：冷备清理失败（控制面保留行）')
     }
     return receipt
   }

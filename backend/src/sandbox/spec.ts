@@ -29,8 +29,12 @@
 
 import {
   DEFAULT_UPSTREAM_PROTOCOL,
+  SANDBOX_SPEC_AGENT_TOOLS_DIR,
   SANDBOX_SPEC_SKILLS_DIR,
+  SANDBOX_SPEC_TOOLBOX_DIR,
   SANDBOX_SPEC_WORK_DIR,
+  sandboxEnvContinuation,
+  sandboxEnvPathPrefix,
   type ReasoningChoice,
   type ReasoningLevel,
   type SandboxAgentRef,
@@ -831,8 +835,21 @@ export function buildSandboxHostSpec(input: {
     network: { name: input.networkName },
     limits: { ...input.limits },
     env: {
-      // PATH 是 v2 的**跨边界契约**（toolbox / agent 物化目录），必须由控制面注入
-      PATH: '/opt/toolbox/bin:/opt/pi-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      // PATH 是 v2 的**跨边界契约**（toolbox / agent 物化目录），必须由控制面注入；
+      // P1-26e：在 toolbox / pi-tools 之后、系统目录之前前置环境续接的 bin（`/work/.doubulea-env/**`、`/work/.venv/bin`）。
+      PATH: [
+        `${SANDBOX_SPEC_TOOLBOX_DIR}/bin`,
+        SANDBOX_SPEC_AGENT_TOOLS_DIR,
+        ...sandboxEnvPathPrefix(),
+        '/usr/local/sbin',
+        '/usr/local/bin',
+        '/usr/sbin',
+        '/usr/bin',
+        '/sbin',
+        '/bin',
+      ].join(':'),
+      // P1-26e：五语言包管理器前缀 / 全局目录 / 缓存统一落 `/work/.doubulea-env`（工作区持久、跨会话续接）
+      ...sandboxEnvContinuation(),
       ...input.env,
     },
     ...(input.cmd === undefined ? {} : { cmd: [...input.cmd] }),

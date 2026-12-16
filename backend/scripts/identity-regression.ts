@@ -264,7 +264,7 @@ const manifest: ReleaseManifest = {
   },
   runtimes: { none: D_RT, node22: dig(20) },
   infra: { egress: dig(21), relay: dig(22), dockerCli: dig(23) },
-  contracts: { agent: [1], sandboxSpec: 1, hostApi: 8, buildApi: 1 },
+  contracts: { agent: [1], sandboxSpec: 1, hostApi: 9, buildApi: 1 },
   inputsHash: {
     backend: dig(31),
     gateway: dig(32),
@@ -406,7 +406,7 @@ const spec: SandboxSpec = {
 }
 it('G1 契约版本进 SANDBOX_CONTRACTS（release.json.contracts 同源）', () => {
   eq(SANDBOX_CONTRACTS.sandboxSpec, SANDBOX_SPEC_CONTRACT_VERSION, 'sandboxSpec')
-  eq(SANDBOX_CONTRACTS.hostApi, 8, 'hostApi（f-1：制品 GC）')
+  eq(SANDBOX_CONTRACTS.hostApi, 9, 'hostApi（P1-26b：workspaceId 改键）')
   eq(SANDBOX_CONTRACTS.buildApi, 1, 'buildApi')
   eq(SANDBOX_CONTRACTS.agent, [1], 'agent 数组')
   eq(manifest.contracts.sandboxSpec, SANDBOX_CONTRACTS.sandboxSpec, '与样例 manifest 同版本')

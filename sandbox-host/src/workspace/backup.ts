@@ -2,7 +2,7 @@
  * workspace S3 冷备（P1-25d-2）—— 内容寻址、去抖上行、flush、恢复计划
  *
  * 依据：设计稿 §8.1（S3 冷备对象归 S3；**host 直接上传 / 恢复**，控制面记录 key）、
- *      §8.2（冷备：控制面下发 `conversationId + hash + key`，host 内容寻址上传并回传结果；恢复由
+ *      §8.2（冷备：控制面下发 `workspaceId + hash + key`，host 内容寻址上传并回传结果；恢复由
  *      控制面下发 plan）、§8.3（**turn 结束 / 停容器 / drain / 优雅停机必须 flush**；日常写可去抖
  *      `WORKSPACE_BACKUP_DEBOUNCE_MS`）。
  *
@@ -10,7 +10,7 @@
  * 这一层只碰「本地 `.blobs` + S3」，不碰 DB / Redis（§3.2）
  * ─────────────────────────────────────────────────────────────────────
  *   · 本地历史字节由 `service.ts` / watcher 先落进 `.blobs`（内容寻址），这里只把同一份字节镜像到
- *     `workspaces/{conversationId}/blobs/{sha256}`；
+ *     `workspaces/{workspaceId}/blobs/{sha256}`；
  *   · 去重靠内容寻址：同一 key 上传过一次就记在 `backedUp`，后续写同一内容零请求；
  *   · **失败不抛、只 warn 并留在队列**：下一次写同一内容 / 下一次 flush 再试（§8.3「冷备失败不阻断
  *     主路径，但必须可观测、可重试」）。
@@ -53,7 +53,7 @@ export interface WorkspaceBackupOptions {
 }
 
 interface PendingBackup {
-  conversationId: string
+  workspaceId: string
   hash: string
   data: Buffer
 }
@@ -85,28 +85,28 @@ export class WorkspaceBackup {
   }
 
   /** 排队一份内容（**同步返回**，不阻塞热路径；同 key 后写覆盖旧值，字节相同） */
-  schedule(conversationId: string, hash: string, data: Buffer): void {
+  schedule(workspaceId: string, hash: string, data: Buffer): void {
     if (this.store === undefined || !HASH_PATTERN.test(hash)) return
-    const key = workspaceColdKey(conversationId, hash)
+    const key = workspaceColdKey(workspaceId, hash)
     if (this.backedUp.has(key)) return
-    this.pending.set(key, { conversationId, hash, data })
+    this.pending.set(key, { workspaceId, hash, data })
     if (this.debounceMs <= 0) {
-      void this.flush(conversationId)
+      void this.flush(workspaceId)
       return
     }
     this.armTimer()
   }
 
-  pendingCount(conversationId?: string): number {
-    if (conversationId === undefined) return this.pending.size
-    const prefix = workspaceColdPrefix(conversationId)
+  pendingCount(workspaceId?: string): number {
+    if (workspaceId === undefined) return this.pending.size
+    const prefix = workspaceColdPrefix(workspaceId)
     return [...this.pending.keys()].filter((key) => key.startsWith(prefix)).length
   }
 
   /** 立即排空队列（turn 结束 / 停容器 / drain / 进程退出） */
-  async flush(conversationId?: string): Promise<WorkspaceBackupFlushOutcome> {
+  async flush(workspaceId?: string): Promise<WorkspaceBackupFlushOutcome> {
     if (this.flushing !== undefined) await this.flushing
-    const run = this.doFlush(conversationId)
+    const run = this.doFlush(workspaceId)
     this.flushing = run
     try {
       return await run
@@ -115,15 +115,15 @@ export class WorkspaceBackup {
     }
   }
 
-  private async doFlush(conversationId?: string): Promise<WorkspaceBackupFlushOutcome> {
-    if (this.timer !== undefined && conversationId === undefined) {
+  private async doFlush(workspaceId?: string): Promise<WorkspaceBackupFlushOutcome> {
+    if (this.timer !== undefined && workspaceId === undefined) {
       clearTimeout(this.timer)
       this.timer = undefined
     }
     if (this.store === undefined) {
       return { contractVersion: HOST_API_CONTRACT_VERSION, attempted: 0, uploaded: 0, skipped: 0, failed: 0, pending: this.pending.size, configured: false }
     }
-    const prefix = conversationId === undefined ? undefined : workspaceColdPrefix(conversationId)
+    const prefix = workspaceId === undefined ? undefined : workspaceColdPrefix(workspaceId)
     const batch = [...this.pending.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix))
     for (const [key] of batch) this.pending.delete(key)
     let uploaded = 0
@@ -172,9 +172,9 @@ export class WorkspaceBackup {
     let skipped = 0
     let failed = 0
     for (const item of request.items) {
-      if (!HASH_PATTERN.test(item.hash) || item.key !== workspaceColdKey(request.conversationId, item.hash)) {
+      if (!HASH_PATTERN.test(item.hash) || item.key !== workspaceColdKey(request.workspaceId, item.hash)) {
         failed += 1
-        items.push({ hash: item.hash, status: 'failed', message: '内容寻址键与会话 / hash 不匹配' })
+        items.push({ hash: item.hash, status: 'failed', message: '内容寻址键与工作区 / hash 不匹配' })
         continue
       }
       if (store === undefined) {
@@ -188,7 +188,7 @@ export class WorkspaceBackup {
         items.push({ hash: item.hash, status: 'existing' })
         continue
       }
-      const bytes = await readWorkspaceBlob(this.root, request.conversationId, item.hash)
+      const bytes = await readWorkspaceBlob(this.root, request.workspaceId, item.hash)
       if (bytes === null) {
         failed += 1
         items.push({ hash: item.hash, status: 'missing', message: '本地 .blobs 没有这份历史字节' })
@@ -206,7 +206,7 @@ export class WorkspaceBackup {
     }
     return {
       contractVersion: HOST_API_CONTRACT_VERSION,
-      conversationId: request.conversationId,
+      workspaceId: request.workspaceId,
       attempted: request.items.length,
       uploaded,
       skipped,
@@ -220,7 +220,7 @@ export class WorkspaceBackup {
     const store = this.store
     const result: HostWorkspaceRestoreResult = {
       contractVersion: HOST_API_CONTRACT_VERSION,
-      conversationId: request.conversationId,
+      workspaceId: request.workspaceId,
       restored: 0,
       missing: 0,
       failed: 0,
@@ -229,31 +229,31 @@ export class WorkspaceBackup {
       result.failed = request.items.length
       return result
     }
-    const conversationRoot = workspaceDirOf(this.root, request.conversationId)
-    await mkdir(conversationRoot, { recursive: true })
+    const workspaceDir = workspaceDirOf(this.root, request.workspaceId)
+    await mkdir(workspaceDir, { recursive: true })
     for (const item of request.items) {
-      const key = workspaceColdKey(request.conversationId, item.hash)
+      const key = workspaceColdKey(request.workspaceId, item.hash)
       try {
         const bytes = await store.get(key)
         if (bytes === null) {
           result.missing += 1
           continue
         }
-        await putWorkspaceBlob(this.root, request.conversationId, item.hash, bytes)
-        const { absolute } = resolveWorkspacePath(conversationRoot, item.path)
+        await putWorkspaceBlob(this.root, request.workspaceId, item.hash, bytes)
+        const { absolute } = resolveWorkspacePath(workspaceDir, item.path)
         await writeBytesAtomic(absolute, bytes)
         result.restored += 1
       } catch (error) {
         result.failed += 1
-        this.log.warn?.({ err: error, conversationId: request.conversationId, path: item.path }, '工作区冷备恢复：文件还原失败（继续其余）')
+        this.log.warn?.({ err: error, workspaceId: request.workspaceId, path: item.path }, '工作区冷备恢复：文件还原失败（继续其余）')
       }
     }
     return result
   }
 
-  /** 丢掉一个会话仍在去抖窗口里的上行与「已上传」记忆（GC / 删除工作区后调用） */
-  dropConversation(conversationId: string): void {
-    const prefix = workspaceColdPrefix(conversationId)
+  /** 丢掉一个工作区仍在去抖窗口里的上行与「已上传」记忆（GC / 删除工作区后调用） */
+  dropWorkspace(workspaceId: string): void {
+    const prefix = workspaceColdPrefix(workspaceId)
     for (const key of [...this.pending.keys()]) {
       if (key.startsWith(prefix)) this.pending.delete(key)
     }
@@ -274,7 +274,7 @@ export class WorkspaceBackup {
       this.backedUp.add(key)
       return 'uploaded'
     } catch (error) {
-      this.log.warn?.({ err: error, conversationId: item.conversationId, hash: item.hash }, '工作区冷备上行失败（留在队列，下次再试）')
+      this.log.warn?.({ err: error, workspaceId: item.workspaceId, hash: item.hash }, '工作区冷备上行失败（留在队列，下次再试）')
       return 'failed'
     }
   }

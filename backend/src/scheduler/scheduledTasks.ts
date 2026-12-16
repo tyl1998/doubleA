@@ -32,6 +32,13 @@ import { getPrisma } from '../infra/prisma.js'
 import { clearNotifyTarget, sendNotification, setNotifyTarget, type NotifyTarget } from '../notify/index.js'
 import { runScheduledTaskTurn } from '../orchestrator/scheduledRun.js'
 import { createConversation } from '../services/conversation.service.js'
+import { resolveRunnableProject } from '../services/project.service.js'
+import {
+  acquireWorkspaceRunLease,
+  readWorkspaceRunLease,
+  releaseWorkspaceRunLease,
+  type WorkspaceRunLease,
+} from '../workspace/runLock.js'
 
 /** 调度器运行态（启动日志 / 探活 / 调试读它） */
 export interface ScheduledTaskStats {
@@ -60,6 +67,7 @@ const DUE_SELECT = {
   notifyUrl: true,
   notifySecret: true,
   notifyTemplate: true,
+  projectId: true,
   nextRunAt: true,
 } as const
 
@@ -78,11 +86,39 @@ export interface RunnableTask {
   notifySecret: string | null
   /** 通知模板（明文；空 = 内置默认） */
   notifyTemplate: string | null
+  /** 绑定的连续工作空间项目（P1-26d；`null` = 每轮跑在会话私有工作区） */
+  projectId: string | null
 }
 
 interface DueTask extends RunnableTask {
   cronExpr: string
   nextRunAt: Date | null
+}
+
+/**
+ * 这几类失败 = "这一轮本来就不该跑"（P1-26d）：建会话之前就应当明确失败，并把任务记为 FAILED。
+ * 其余触发失败（建会话失败等）只记日志、不覆盖上次状态 —— 那些可能下一轮就自愈。
+ */
+const RUN_BLOCKED_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_BUSY',
+  'PROJECT_DELETED',
+  // 无可用 host / host 不可达（`resolveRunnableProject` 在建会话前就要求工作区目录 + 钉机记录就绪）
+  'UPSTREAM_ERROR',
+])
+
+const BLOCKED_RUN_LOG: Readonly<Record<string, string>> = {
+  WORKSPACE_BUSY: '定时任务本轮未执行：工作区正在被另一个会话或任务使用',
+  PROJECT_DELETED: '定时任务本轮未执行：绑定的项目已软删',
+  UPSTREAM_ERROR: '定时任务本轮未执行：绑定的项目工作区宿主不可用',
+}
+
+/** `AppError.data.code`（P1-26d：调度器按它区分"工作区占用 / 项目已删 / 宿主不可用"与其它触发失败） */
+function runBlockedCode(error: unknown): string | undefined {
+  if (!(error instanceof AppError)) return undefined
+  const data = error.data
+  if (typeof data !== 'object' || data === null) return undefined
+  const code = (data as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
 }
 
 /** 把任务的通知列（密文）解成可用目标；未配置/解不开都返回 `null`（只记 warn，不影响运行） */
@@ -142,8 +178,43 @@ async function startRun(task: RunnableTask): Promise<{ conversationId: string }>
   const db = getPrisma()
   inFlight.add(task.id)
   let conversationId: string | null = null
+  let lease: WorkspaceRunLease | null = null
   try {
-    const created = await createConversation({ agentId: task.agentId }, { id: task.userId })
+    /**
+     * ★ P1-26d：绑了项目 ⇒ **先抢工作区锁，再建会话**（顺序固定：工作区锁 → 会话锁）。
+     *
+     * 三件事都在建会话之前完成：
+     *   ① 项目可运行（未软删；`resolveRunnableProject` 会在软删时抛 409 `PROJECT_DELETED`）；
+     *   ② 工作区宿主目录与 `workspace:owner:{workspaceId}` 就绪（无 host / host 不可达 ⇒ 明确失败，
+     *      不凭空开跑 —— 设计稿 §5.3）；
+     *   ③ 抢 `workspace.run:{workspaceId}`：抢不到 ⇒ 本轮记 BUSY/FAILED，**不产生垃圾会话**。
+     */
+    if (task.projectId !== null) {
+      const project = await resolveRunnableProject(task.projectId, task.userId)
+      lease = await acquireWorkspaceRunLease(project.workspaceId, 'SCHEDULED')
+      if (lease === null) {
+        // 只读持有者用于排障（不参与判定）：日志里能看出是"谁"（前台 / 定时）占着
+        const holder = await readWorkspaceRunLease(project.workspaceId)
+        getLogger().warn(
+          {
+            taskId: task.id,
+            workspaceId: project.workspaceId,
+            workspaceLock: true,
+            holderSource: holder?.source ?? null,
+            holderStartedAt: holder?.startedAt ?? null,
+          },
+          '定时任务本轮未执行：工作区运行锁已被占用',
+        )
+        throw AppError.busy(appMsg('app.m370'), {
+          code: 'WORKSPACE_BUSY',
+          workspaceId: project.workspaceId,
+        })
+      }
+    }
+    const created = await createConversation(
+      { agentId: task.agentId, ...(task.projectId === null ? {} : { projectId: task.projectId }) },
+      { id: task.userId },
+    )
     conversationId = created.id
     // 通知渠道登记到本次会话上（`send_notification` 工具与跑完自动推送都按 conversationId 取）
     const target = notifyTargetOf(task)
@@ -156,14 +227,19 @@ async function startRun(task: RunnableTask): Promise<{ conversationId: string }>
         lastConversationId: created.id,
       },
     })
-    // 后台驱动：整轮可能几分钟，不 await
-    void performRun(task, created.id, target).catch((error: unknown) => {
+    // 后台驱动：整轮可能几分钟，不 await。锁的归属随之交给 performRun（它负责 finally 释放）
+    void performRun(task, created.id, target, lease).catch((error: unknown) => {
       getLogger().error({ err: error, taskId: task.id }, '定时任务运行收尾时抛出（已吞，见 performRun）')
     })
     return { conversationId: created.id }
   } catch (error) {
-    // 建会话/置 RUNNING 就失败了：没有后台任务接手，这里必须自己从 inFlight 摘掉
+    // 建会话/置 RUNNING 就失败了：没有后台任务接手，这里必须自己收尾（释放工作区锁、摘 inFlight）
     if (conversationId !== null) clearNotifyTarget(conversationId)
+    if (lease !== null) {
+      await releaseWorkspaceRunLease(lease).catch((releaseError: unknown) => {
+        getLogger().warn({ err: releaseError, taskId: task.id }, '释放工作区运行锁失败（TTL 会兜底）')
+      })
+    }
     inFlight.delete(task.id)
     throw error
   }
@@ -174,6 +250,7 @@ async function performRun(
   task: RunnableTask,
   conversationId: string,
   target: NotifyTarget | null,
+  lease: WorkspaceRunLease | null,
 ): Promise<void> {
   const db = getPrisma()
   try {
@@ -183,6 +260,8 @@ async function performRun(
       agentId: task.agentId,
       content: task.prompt,
       autoApprove: task.autoApprove,
+      // P1-26d：本轮期间续期工作区锁；丢了就中断（否则等于无锁并发写）
+      workspaceRun: lease,
     })
     await db.scheduledTask.update({
       where: { id: task.id },
@@ -221,6 +300,12 @@ async function performRun(
   } finally {
     clearNotifyTarget(conversationId)
     inFlight.delete(task.id)
+    // 释放工作区锁（本轮唯一持有者；比较整串值后删，别人拿走的不会被误删）
+    if (lease !== null) {
+      await releaseWorkspaceRunLease(lease).catch((error: unknown) => {
+        getLogger().warn({ err: error, taskId: task.id, workspaceId: lease?.workspaceId }, '释放工作区运行锁失败（TTL 会兜底）')
+      })
+    }
   }
 }
 
@@ -264,7 +349,26 @@ export async function runScheduledTaskTick(now: Date = new Date()): Promise<{ du
       await startRun(task)
     } catch (error) {
       failed += 1
-      getLogger().warn({ err: error, taskId: task.id }, '定时任务触发失败（会话/闸门），本轮到点已跳过')
+      /**
+       * P1-26d：**工作区被占用 / 项目已软删**是"这一轮本来就不该跑"的明确结论，必须落到任务状态
+       * （否则界面还显示上一次的 SUCCESS，用户会以为跑了）。其余触发失败（建会话失败等）维持原口径：
+       * 只记日志、不覆盖上次状态 —— 那些失败可能下一轮就自愈，不该把任务染成"失败"。
+       */
+      const blocked = runBlockedCode(error)
+      if (blocked !== undefined && RUN_BLOCKED_CODES.has(blocked)) {
+        await db.scheduledTask
+          .update({
+            where: { id: task.id },
+            data: { lastRunAt: new Date(), lastRunStatus: 'FAILED' },
+          })
+          .catch(() => undefined)
+        getLogger().warn(
+          { err: error, taskId: task.id, reason: blocked, workspaceLock: blocked === 'WORKSPACE_BUSY' },
+          BLOCKED_RUN_LOG[blocked],
+        )
+      } else {
+        getLogger().warn({ err: error, taskId: task.id }, '定时任务触发失败（会话/闸门），本轮到点已跳过')
+      }
     }
   }
 

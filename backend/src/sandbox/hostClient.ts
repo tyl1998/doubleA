@@ -486,16 +486,22 @@ export async function gcArtifactsOnHost(input: {
 
 // ═════════════════════════════ workspace 数据面（P1-25d） ═════════════════════════════
 
-/** `POST /host/workspace/root`：宿主根 / 本会话目录 / 是否为空（d-3 控制面切换） */
+/**
+ * `POST /host/workspace/root`：宿主根 / 本工作区目录 / 是否为空（d-3 控制面切换）。
+ *
+ * `kind=workspace` 传 `workspaceId`；`kind=skill` 仍按**会话**传 `conversationId`（P1-26b 定案）。
+ */
 export async function workspaceRootOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId?: string
+  conversationId?: string
   kind?: HostWorkspaceRoot
 }): Promise<HostWorkspaceRootResult> {
   const body = {
     contractVersion: HOST_API_CONTRACT_VERSION,
-    conversationId: input.conversationId,
     ...(input.kind === undefined ? {} : { kind: input.kind }),
+    ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+    ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
   }
   hostWorkspaceRootRequestSchema.parse(body)
   const data = await callHostJson<unknown>({ host: input.host, method: 'POST', path: HOST_API_ROUTES.workspaceRoot, body })
@@ -505,14 +511,14 @@ export async function workspaceRootOnHost(input: {
 /** `POST /host/workspace/stat`（严格解析） */
 export async function statWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path: string
 }): Promise<HostWorkspaceStatResult> {
   const data = await callHostJson<unknown>({
     host: input.host,
     method: 'POST',
     path: HOST_API_ROUTES.workspaceStat,
-    body: { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: input.conversationId, path: input.path },
+    body: { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: input.workspaceId, path: input.path },
   })
   return hostWorkspaceStatResultSchema.parse(data)
 }
@@ -520,7 +526,7 @@ export async function statWorkspaceOnHost(input: {
 /** `POST /host/workspace/list`（严格解析） */
 export async function listWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path?: string
   recursive?: boolean
   includeVersions?: boolean
@@ -528,7 +534,7 @@ export async function listWorkspaceOnHost(input: {
 }): Promise<HostWorkspaceListResult> {
   const body = {
     contractVersion: HOST_API_CONTRACT_VERSION,
-    conversationId: input.conversationId,
+    workspaceId: input.workspaceId,
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.recursive === undefined ? {} : { recursive: input.recursive }),
     ...(input.includeVersions === undefined ? {} : { includeVersions: input.includeVersions }),
@@ -542,7 +548,7 @@ export async function listWorkspaceOnHost(input: {
 /** `POST /host/workspace/write-bytes`（二进制 / 上传） */
 export async function writeWorkspaceBytesOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path: string
   data: Buffer
   baseVersion: string | null
@@ -550,7 +556,7 @@ export async function writeWorkspaceBytesOnHost(input: {
 }): Promise<HostWorkspaceWriteResult> {
   const body = {
     contractVersion: HOST_API_CONTRACT_VERSION,
-    conversationId: input.conversationId,
+    workspaceId: input.workspaceId,
     path: input.path,
     contentBase64: input.data.toString('base64'),
     baseVersion: input.baseVersion,
@@ -570,13 +576,13 @@ export async function writeWorkspaceBytesOnHost(input: {
 /** `POST /host/workspace/delete`（删前 host 归档当前字节） */
 export async function deleteWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path: string
   recursive?: boolean
 }): Promise<HostWorkspaceDeleteResult> {
   const body = {
     contractVersion: HOST_API_CONTRACT_VERSION,
-    conversationId: input.conversationId,
+    workspaceId: input.workspaceId,
     path: input.path,
     ...(input.recursive === true ? { recursive: true } : {}),
   }
@@ -588,11 +594,11 @@ export async function deleteWorkspaceOnHost(input: {
 /** `POST /host/workspace/move`（目标已存在 ⇒ host 回 409 `target-exists`） */
 export async function moveWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   from: string
   to: string
 }): Promise<HostWorkspaceMoveResult> {
-  const body = { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: input.conversationId, from: input.from, to: input.to }
+  const body = { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: input.workspaceId, from: input.from, to: input.to }
   hostWorkspaceMoveRequestSchema.parse(body)
   const data = await callHostJson<unknown>({ host: input.host, method: 'POST', path: HOST_API_ROUTES.workspaceMove, body })
   return hostWorkspaceMoveResultSchema.parse(data)
@@ -601,7 +607,7 @@ export async function moveWorkspaceOnHost(input: {
 /** `POST /host/workspace/preview`：当前文件 / 历史 hash 的**原始字节**（恰好一个） */
 export async function previewWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path?: string
   hash?: string
   timeoutMs?: number
@@ -611,7 +617,7 @@ export async function previewWorkspaceOnHost(input: {
   }
   const body = {
     contractVersion: HOST_API_CONTRACT_VERSION,
-    conversationId: input.conversationId,
+    workspaceId: input.workspaceId,
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.hash === undefined ? {} : { hash: input.hash }),
   }
@@ -635,7 +641,7 @@ export async function previewWorkspaceOnHost(input: {
 /** `POST /host/workspace/zip`：目录打包（原始字节响应；文件名在响应头里） */
 export async function zipWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId: string
+  workspaceId: string
   path?: string
   timeoutMs?: number
   fetch?: typeof fetch
@@ -644,7 +650,7 @@ export async function zipWorkspaceOnHost(input: {
     host: input.host,
     method: 'POST',
     path: HOST_API_ROUTES.workspaceZip,
-    body: { contractVersion: HOST_API_CONTRACT_VERSION, conversationId: input.conversationId, ...(input.path === undefined ? {} : { path: input.path }) },
+    body: { contractVersion: HOST_API_CONTRACT_VERSION, workspaceId: input.workspaceId, ...(input.path === undefined ? {} : { path: input.path }) },
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
     ...(input.fetch === undefined ? {} : { fetch: input.fetch }),
   })
@@ -695,7 +701,7 @@ export async function applySkillsOnHost(input: {
 /** `POST /host/workspace/flush`（turn 结束 / 停容器 / drain / 退出） */
 export async function flushWorkspaceOnHost(input: {
   host: HostTarget
-  conversationId?: string
+  workspaceId?: string
   timeoutMs?: number
 }): Promise<HostWorkspaceFlushResult> {
   const data = await callHostJson<unknown>({
@@ -704,7 +710,7 @@ export async function flushWorkspaceOnHost(input: {
     path: HOST_API_ROUTES.workspaceFlush,
     body: {
       contractVersion: HOST_API_CONTRACT_VERSION,
-      ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
     },
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })
@@ -744,13 +750,13 @@ export async function restoreWorkspaceOnHost(input: {
 /** `POST /host/workspace/gc`（控制面下发清理计划，host 删字节 + S3 并回执） */
 export async function gcWorkspaceOnHost(input: {
   host: HostTarget
-  conversations: readonly HostWorkspaceGcPlan[]
+  workspaces: readonly HostWorkspaceGcPlan[]
 }): Promise<HostWorkspaceGcResult> {
   const data = await callHostJson<unknown>({
     host: input.host,
     method: 'POST',
     path: HOST_API_ROUTES.workspaceGc,
-    body: { contractVersion: HOST_API_CONTRACT_VERSION, conversations: input.conversations },
+    body: { contractVersion: HOST_API_CONTRACT_VERSION, workspaces: input.workspaces },
   })
   return hostWorkspaceGcResultSchema.parse(data)
 }

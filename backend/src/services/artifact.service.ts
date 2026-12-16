@@ -60,6 +60,7 @@ import { appMsg,
   type ArtifactListResult,
   type ArtifactListItem,
   type ListArtifactsQuery,
+  type ListMyArtifactsQuery,
 } from '@doubulea/shared'
 
 import { config } from '../config.js'
@@ -187,10 +188,14 @@ export async function listArtifacts(
  */
 export async function listMyArtifacts(
   userId: string,
-  query: ListArtifactsQuery,
+  query: ListMyArtifactsQuery,
 ): Promise<ArtifactListResult> {
   const db = getPrisma()
-  const where = { userId } as const
+  const keyword = query.q?.trim() ?? ''
+  const where = {
+    userId,
+    ...(keyword === '' ? {} : { fileName: { contains: keyword, mode: 'insensitive' as const } }),
+  }
   const [rows, total] = await db.$transaction([
     db.artifact.findMany({
       where,

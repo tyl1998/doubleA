@@ -208,30 +208,38 @@ export function registerSandboxInternalRoutes(app: FastifyInstance): void {
     if (envelope.hostId !== batch.hostId) {
       return reply.code(400).send({ error: { code: 'HOST_ID_MISMATCH', message: '批次里的 hostId 与签名信封不一致' } })
     }
-    // host 目录可能是孤儿（会话已删 / 从未在此控制面建过）⇒ 200 + unknownConversation，让 host 清队列
-    const conversation = await getPrisma().conversation.findUnique({ where: { id: batch.conversationId }, select: { id: true } })
-    if (conversation === null) {
-      return reply.send({
-        ok: true,
-        data: { contractVersion: HOST_API_CONTRACT_VERSION, applied: 0, unknownConversation: true },
+    // host 目录可能是孤儿（工作区 / 会话已删 / 从未在此控制面建过）⇒ 200 + unknownWorkspace，让 host 清队列
+    const workspace = await getPrisma().workspace.findUnique({ where: { id: batch.workspaceId }, select: { id: true } })
+    if (workspace === null) {
+      // 旧数据：工作区行懒创建，会话 id = 工作区 id；第一条回调先落行（见 applyHostWorkspaceChange）
+      const conversation = await getPrisma().conversation.findUnique({
+        where: { id: batch.workspaceId },
+        select: { id: true },
       })
+      if (conversation === null) {
+        return reply.send({
+          ok: true,
+          data: { contractVersion: HOST_API_CONTRACT_VERSION, applied: 0, unknownWorkspace: true },
+        })
+      }
     }
     // ★ P1-25d-3：回调带 hostId —— 工作区首次被 host 触达时把钉机记录写成 hostId（而不是控制面 id），
     //   否则后续读 / 写 / 清理找不到字节在哪台 host（多机下是硬错误）。
-    await ensureWorkspaceOwnerFor(batch.conversationId, batch.hostId).catch((error: unknown) => {
-      getLogger().warn({ err: error, conversationId: batch.conversationId }, 'host 回调时写工作区钉机记录失败（多机路由可能不粘性）')
+    //   ★ P1-26b：钉机键按 `workspaceId`（`workspace:owner:{workspaceId}`）。
+    await ensureWorkspaceOwnerFor(batch.workspaceId, batch.hostId).catch((error: unknown) => {
+      getLogger().warn({ err: error, workspaceId: batch.workspaceId }, 'host 回调时写工作区钉机记录失败（多机路由可能不粘性）')
     })
     let applied = 0
     try {
       for (const event of batch.events) {
-        const created = await applyHostWorkspaceChange(batch.conversationId, batch.rootPath, event)
+        const created = await applyHostWorkspaceChange(batch.workspaceId, batch.rootPath, event)
         if (created !== null) applied += 1
       }
     } catch (error) {
-      getLogger().warn({ err: error, conversationId: batch.conversationId, batchId: batch.batchId }, 'workspace 回调落库失败（host 会重试，幂等）')
+      getLogger().warn({ err: error, workspaceId: batch.workspaceId, batchId: batch.batchId }, 'workspace 回调落库失败（host 会重试，幂等）')
       return reply.code(500).send({ error: { code: 'WORKSPACE_EVENT_FAILED', message: error instanceof Error ? error.message : String(error) } })
     }
-    return reply.send({ ok: true, data: { contractVersion: HOST_API_CONTRACT_VERSION, applied, unknownConversation: false } })
+    return reply.send({ ok: true, data: { contractVersion: HOST_API_CONTRACT_VERSION, applied, unknownWorkspace: false } })
   }
 
   const handle = async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {

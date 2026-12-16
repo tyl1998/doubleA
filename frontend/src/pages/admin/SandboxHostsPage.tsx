@@ -313,7 +313,7 @@ export function SandboxHostsPage() {
             expandable={{
               expandedRowRender: (item) => <HostDetail host={item} catalog={data?.catalog} />,
             }}
-            scroll={{ x: 1300 }}
+            scroll={{ x: 1300, y: 440 }}
           />
         )}
       </section>
@@ -561,7 +561,7 @@ function ContractsPanel({ view }: { view: SandboxContractsView }) {
         dataSource={rows}
         pagination={false}
         locale={{ emptyText: t('sandboxObservability.none') }}
-        scroll={{ x: 620 }}
+        scroll={{ x: 620, y: 320 }}
       />
     </div>
   )
@@ -657,7 +657,7 @@ function CapacityPanel({ view }: { view: SandboxCapacityView }) {
         dataSource={view.hosts}
         pagination={false}
         locale={{ emptyText: t('sandboxObservability.none') }}
-        scroll={{ x: 900 }}
+        scroll={{ x: 900, y: 320 }}
       />
     </div>
   )
@@ -740,7 +740,7 @@ function EgressPanel({ view }: { view: SandboxEgressView }) {
         dataSource={view.hosts}
         pagination={false}
         locale={{ emptyText: t('sandboxObservability.none') }}
-        scroll={{ x: 820 }}
+        scroll={{ x: 820, y: 320 }}
       />
     </div>
   )
@@ -880,7 +880,7 @@ function BuildAuditPanel({ view, now }: { view: SandboxBuildAuditView; now: numb
         dataSource={view.jobs}
         pagination={false}
         locale={{ emptyText: t('sandboxObservability.none') }}
-        scroll={{ x: 1500 }}
+        scroll={{ x: 1500, y: 360 }}
       />
     </div>
   )

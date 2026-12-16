@@ -419,9 +419,10 @@ export function SkillListPage() {
 
   return (
     <>
-      {head}
+      <div className="list-shell">
+        {head}
 
-      {pendingReviewTotal > 0 && (
+        {pendingReviewTotal > 0 && (
         <Alert
           type="warning"
           showIcon
@@ -477,14 +478,14 @@ export function SkillListPage() {
           />
         </div>
       ) : (
-        <div className="card">
+        <div className="card list-shell__table-card">
           <Table<SkillItem>
             rowKey="id"
             size="middle"
             columns={columns}
             dataSource={items}
             loading={false}
-            scroll={{ x: 1340 }}
+            scroll={{ x: 1340, y: 'calc(100vh - 340px)' }}
             pagination={{
               pageSize: 20,
               showSizeChanger: false,
@@ -493,6 +494,7 @@ export function SkillListPage() {
           />
         </div>
       )}
+      </div>
 
       <Modal
         open={createOpen}

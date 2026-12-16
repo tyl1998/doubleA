@@ -26,6 +26,7 @@ import {
   useUpdateScheduledTask,
 } from '../../api/tasks.js'
 import { useAgents } from '../../api/agents.js'
+import { PROJECTS_PAGE_LIMIT_MAX, useProjects } from '../../api/projects.js'
 import { useFeedback } from '../../app/feedback.js'
 import { useT } from '../../app/i18n.js'
 import { AGENTS_PATH, chatPath } from '../../app/paths.js'
@@ -50,6 +51,8 @@ export function TasksPage() {
   const [tab, setTab] = useState<TasksTabKey>('tasks')
   const query = useScheduledTasks(offset, limit)
   const agentsQuery = useAgents({ limit: 100 })
+  // 项目（连续工作空间，P1-26e）：任务表单可绑定一个项目，到点新建的会话挂同一工作区、续用已装环境
+  const projectsQuery = useProjects({ offset: 0, limit: PROJECTS_PAGE_LIMIT_MAX })
   const feedback = useFeedback()
   const { t, locale } = useT()
 
@@ -65,6 +68,7 @@ export function TasksPage() {
   const total = query.data?.total ?? 0
   // ChatBot 与 TaskAgent 都可被定时派活（ChatBot 也能调 MCP 工具）⇒ 全部智能体都可选
   const agents: AgentItem[] = agentsQuery.data?.items ?? []
+  const projects = projectsQuery.data?.items ?? []
 
   function openCreate() {
     setEditing(null)
@@ -76,14 +80,25 @@ export function TasksPage() {
   }
 
   function submit(values: TaskFormValues) {
+    // 工作空间只对任务型智能体有意义；且绑定了其他智能体的工作空间不能被本任务使用
+    const selectedAgent = agents.find((agent) => agent.id === values.agentId)
+    const projectSupported = selectedAgent?.type === 'TASK_AGENT'
+    const selectedProject = projects.find((project) => project.id === values.projectId)
+    const projectUsable =
+      projectSupported &&
+      selectedProject !== undefined &&
+      (selectedProject.agentId === null || selectedProject.agentId === values.agentId)
     if (editing === null) {
-      create.mutate(values, {
-        onSuccess: () => {
-          feedback.ok(t('tasks.createdOk'))
-          setFormOpen(false)
+      create.mutate(
+        { ...values, ...(projectUsable ? {} : { projectId: undefined }) },
+        {
+          onSuccess: () => {
+            feedback.ok(t('tasks.createdOk'))
+            setFormOpen(false)
+          },
+          onError: (error) => feedback.fail(error, t('tasks.createFailed')),
         },
-        onError: (error) => feedback.fail(error, t('tasks.createFailed')),
-      })
+      )
       return
     }
     // 编辑：url/secret 留空 = 保持不变（不发送该字段）；要清空就把「通知渠道」改为「不通知」
@@ -95,6 +110,8 @@ export function TasksPage() {
       autoApprove: values.autoApprove,
       notifyType: values.notifyType,
       notifyTemplate: values.notifyTemplate.trim(),
+      // 工作空间绑定（P1-26e）：仅 TaskAgent 且该工作空间未被其他智能体占用；否则解绑
+      projectId: projectUsable ? values.projectId : null,
     }
     if (values.notifyUrl.trim() !== '') body.notifyUrl = values.notifyUrl.trim()
     if (values.notifySecret.trim() !== '') body.notifySecret = values.notifySecret.trim()
@@ -117,7 +134,20 @@ export function TasksPage() {
       render: (_value, task) => (
         <div className="agent-cell">
           <span className="agent-cell__name">{task.name}</span>
-          <span className="agent-cell__sub">{task.agentName}</span>
+          <span className="agent-cell__sub">
+            {task.agentName}
+            {task.projectId !== null
+              ? (() => {
+                  const projectName = projects.find((project) => project.id === task.projectId)?.name
+                  return (
+                    <>
+                      {' · '}
+                      <Tag className="tag--accent">{t('tasks.projectBadge', { name: projectName ?? task.projectId })}</Tag>
+                    </>
+                  )
+                })()
+              : null}
+          </span>
         </div>
       ),
     },
@@ -250,7 +280,8 @@ export function TasksPage() {
 
   return (
     <>
-      <div className="page__head">
+      <div className="list-shell">
+        <div className="page__head">
         <div>
           <h1>{t('tasks.title')}</h1>
           <p className="page__lead">{t('tasks.lead')}</p>
@@ -309,14 +340,14 @@ export function TasksPage() {
                     <p className="ratio" style={{ marginBottom: 'var(--sp-3)' }}>
                       {t('tasks.totalCount', { total })}
                     </p>
-                    <div className="card" data-testid="scheduled-task-table">
+                    <div className="card list-shell__table-card" data-testid="scheduled-task-table">
                       <Table
                         rowKey="id"
                         columns={columns}
                         dataSource={items}
                         pagination={false}
                         size="middle"
-                        scroll={{ x: 1220 }}
+                        scroll={{ x: 1220, y: 'calc(100vh - 380px)' }}
                       />
                     </div>
                     {total > limit ? (
@@ -341,11 +372,13 @@ export function TasksPage() {
           { key: 'memory', label: t('tasks.tabMemory'), children: <MemoryPanel /> },
         ]}
       />
+      </div>
 
       <TaskFormModal
         open={formOpen}
         task={editing}
         agents={agents}
+        projects={projects}
         submitting={create.isPending || update.isPending}
         onCancel={() => setFormOpen(false)}
         onSubmit={submit}

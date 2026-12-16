@@ -46,13 +46,11 @@ import { Link, Outlet, useLocation } from 'react-router-dom'
 
 import { useCurrentUser } from '../api/auth.js'
 import { ConvRail } from '../features/chat/ConvRail.js'
+import { useUiStore } from '../stores/ui.js'
 import { PageCrumbContext } from './crumbContext.js'
 import { useT } from './i18n.js'
 import { crumbBaseForPath, matchNavItem } from './nav.js'
 import { conversationIdFromPath, isChatHomePath } from './paths.js'
-
-/** 会话栏收起状态的 `localStorage` 键（刷新后保持收起 / 展开） */
-const RAIL_HIDDEN_STORAGE_KEY = 'doubulea.railHidden'
 
 /**
  * 顶栏的「快捷页面导航」（面包屑）。
@@ -101,23 +99,11 @@ export function AppShell() {
   /**
    * 会话栏是否**整体隐藏**（默认显示）。P1-15 修订 R3：收起/展开按钮从会话栏内部搬到**主区左上角浮层**
    * （见下面的 `.app-shell__toggle`），点击即在"显示 / 完全隐藏"之间切换（不再收成图标条）。
-   * 本组件跨路由常驻，故状态天然保持 —— 切聊天/管理页都不复位。
-   * ⚠️ 2026-12：用户要求**刷新后保持收起态** ⇒ 写进 `localStorage`（`doubulea.railHidden`）。
+   * ⚠️ 2026-12：状态上移到 `stores/ui.ts`（持久化键 `doubulea.railHidden` 不变）——
+   *   除了这个开关，Code 模式把工作区拖宽到对话区最小宽度时也要收起会话栏（`ChatPage`）。
    */
-  const [railHidden, setRailHidden] = useState(() => {
-    try {
-      return window.localStorage.getItem(RAIL_HIDDEN_STORAGE_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(RAIL_HIDDEN_STORAGE_KEY, railHidden ? '1' : '0')
-    } catch {
-      // 隐私模式 / 存储被禁用：忽略（记忆是锦上添花）
-    }
-  }, [railHidden])
+  const railHidden = useUiStore((state) => state.railHidden)
+  const setRailHidden = useUiStore((state) => state.setRailHidden)
   /**
    * 会话栏**收起后的悬停预览**：收起时把鼠标移到左上角的开关按钮上，会话栏从左侧悬浮滑入，
    * 让用户不用整体展开也能看到 / 点选历史（移开即滑出）。仅在 `railHidden` 时生效。
@@ -185,11 +171,9 @@ export function AppShell() {
             className="app-shell__toggle"
             type="button"
             onClick={() => {
-              setRailHidden((value) => {
-                const next = !value
-                if (!next) setRailPeek(false)
-                return next
-              })
+              const next = !railHidden
+              if (!next) setRailPeek(false)
+              setRailHidden(next)
             }}
             onMouseEnter={openRailPeek}
             onMouseLeave={scheduleRailPeekClose}

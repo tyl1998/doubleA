@@ -40,6 +40,7 @@ import {
   parseControlPlaneRegistration,
   registrationHeartbeatMs,
   registrationTtlSec,
+  workspaceOwnerKey,
   type InstanceLoad,
 } from '@doubulea/shared'
 
@@ -303,14 +304,14 @@ export async function registerSandboxOwnerFor(conversationId: string, instanceId
  *
  * @returns 目录里最终生效的实例 id
  */
-export async function ensureWorkspaceOwner(conversationId: string): Promise<string> {
+export async function ensureWorkspaceOwner(workspaceId: string): Promise<string> {
   const redis = await ensureRedisConnected()
-  const key = sandboxOwnerKey(conversationId)
-  const existing = await readSandboxOwner(conversationId)
+  const key = workspaceOwnerKey(workspaceId)
+  const existing = await readWorkspaceOwner(workspaceId)
   if (existing === undefined) {
     const record: OwnerRecord = { instanceId: config.sandbox.controlPlaneId, at: Date.now() }
     await redis.set(key, JSON.stringify(record), 'EX', workspaceOwnerTtlSec(), 'NX')
-    return (await readSandboxOwner(conversationId)) ?? config.sandbox.controlPlaneId
+    return (await readWorkspaceOwner(workspaceId)) ?? config.sandbox.controlPlaneId
   }
   if (existing === config.sandbox.controlPlaneId) {
     await redis.expire(key, workspaceOwnerTtlSec())
@@ -325,14 +326,14 @@ export async function ensureWorkspaceOwner(conversationId: string): Promise<stri
  * 是别人 ⇒ 不动），只把"用什么 id"变成显式参数。host 模式下工作区字节在 host 本机，
  * 控制面 id 写进这个键会让后续读 / 删都找不到 host。
  */
-export async function ensureWorkspaceOwnerFor(conversationId: string, instanceId: string): Promise<string> {
+export async function ensureWorkspaceOwnerFor(workspaceId: string, instanceId: string): Promise<string> {
   const redis = await ensureRedisConnected()
-  const key = sandboxOwnerKey(conversationId)
-  const existing = await readSandboxOwner(conversationId)
+  const key = workspaceOwnerKey(workspaceId)
+  const existing = await readWorkspaceOwner(workspaceId)
   if (existing === undefined) {
     const record: OwnerRecord = { instanceId, at: Date.now() }
     await redis.set(key, JSON.stringify(record), 'EX', workspaceOwnerTtlSec(), 'NX')
-    return (await readSandboxOwner(conversationId)) ?? instanceId
+    return (await readWorkspaceOwner(workspaceId)) ?? instanceId
   }
   if (existing === instanceId) {
     await redis.expire(key, workspaceOwnerTtlSec())
@@ -340,10 +341,20 @@ export async function ensureWorkspaceOwnerFor(conversationId: string, instanceId
   return existing
 }
 
+/** 读工作区归属（`workspace:owner:{workspaceId}`；值坏 / 不存在一律 `undefined`） */
+export async function readWorkspaceOwner(workspaceId: string): Promise<string | undefined> {
+  return await readOwnerRecord(workspaceOwnerKey(workspaceId))
+}
+
 /** 读目录（值坏 / 不存在 / 键里没有 instanceId 一律 `undefined`） */
 export async function readSandboxOwner(conversationId: string): Promise<string | undefined> {
+  return await readOwnerRecord(sandboxOwnerKey(conversationId))
+}
+
+/** 读一个归属键里的 instanceId（键不存在 / 值坏 / 形状不符一律 `undefined`） */
+async function readOwnerRecord(key: string): Promise<string | undefined> {
   const redis = await ensureRedisConnected()
-  const payload = await redis.get(sandboxOwnerKey(conversationId))
+  const payload = await redis.get(key)
   if (payload === null) return undefined
   try {
     const parsed: unknown = JSON.parse(payload)
@@ -412,6 +423,15 @@ export async function pinSandboxOwner(
  */
 export async function clearSandboxOwner(conversationId: string): Promise<boolean> {
   return await clearSandboxOwnerFor(conversationId, config.sandbox.controlPlaneId)
+}
+
+/** 按**指定归属**清工作区钉机记录（只删自己的那一份） */
+export async function clearWorkspaceOwnerFor(workspaceId: string, instanceId: string): Promise<boolean> {
+  const existing = await readWorkspaceOwner(workspaceId)
+  if (existing !== instanceId) return false
+  const redis = await ensureRedisConnected()
+  const removed = await redis.del(workspaceOwnerKey(workspaceId))
+  return removed > 0
 }
 
 /** 按**指定归属**清目录（host 模式下值是 hostId；只删自己的那一份） */

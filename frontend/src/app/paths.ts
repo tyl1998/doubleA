@@ -38,6 +38,13 @@ export const AGENTS_PATH = '/agents'
 /** 智能体（`/agents/new` 建、`/agents/:id/edit` 改；列表见 {@link AGENTS_PATH}） */
 export const AGENTS_NEW_PATH = '/agents/new'
 
+/**
+ * 项目（连续工作空间，P1-26e）：列表 / 新建 / 改名 / 软删。
+ *
+ * 项目是"一份长期工作区"的持有者；从项目可以「接着用这个环境新建会话」（带 `projectId` 建会话）。
+ */
+export const PROJECTS_PATH = '/projects'
+
 /** 知识库列表（`03` §二：`/knowledge`，登录即可 —— 与模型池相反，**不是** ADMIN） */
 export const KNOWLEDGE_PATH = '/knowledge'
 
@@ -176,6 +183,15 @@ export function conversationPath(conversationId: string): string {
  */
 export function newConversationPath(agentId: string): string {
   return `/new/${encodeURIComponent(agentId)}`
+}
+
+/**
+ * 「接着用这个环境新建会话」（P1-26e）：与 {@link newConversationPath} 同一条路径，
+ * 额外带 `?projectId=` —— 首条消息建会话时 `createConversation(agentId, projectId)` 会把会话
+ * 绑到该项目的同一工作区（`workspaceId`），从而续接已装好的依赖 / 环境。
+ */
+export function newConversationWithProjectPath(agentId: string, projectId: string): string {
+  return `${newConversationPath(agentId)}?projectId=${encodeURIComponent(projectId)}`
 }
 
 /**

@@ -282,7 +282,7 @@ export function UserGroupsPanel() {
         </div>
       </div>
 
-      <div className="card">
+      <div className="card list-shell__table-card">
         <Table<UserGroupItem>
           rowKey="id"
           size="middle"
@@ -290,7 +290,7 @@ export function UserGroupsPanel() {
           dataSource={groups.data?.items ?? []}
           loading={false}
           pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-          scroll={{ x: 800 }}
+          scroll={{ x: 800, y: 'calc(100vh - 380px)' }}
           locale={{ emptyText: groups.isFetching ? t('common.loading') : t('userGroups.emptyTable') }}
         />
       </div>

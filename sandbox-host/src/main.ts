@@ -371,9 +371,9 @@ async function main(): Promise<void> {
   const workspaceGc = new WorkspaceGc({
     root: config.workspace.root,
     store: objectStore,
-    beforeRemove: (conversationId) => {
-      workspaceBackup.dropConversation(conversationId)
-      workspaceWatcher.forget(conversationId)
+    beforeRemove: (workspaceId) => {
+      workspaceBackup.dropWorkspace(workspaceId)
+      workspaceWatcher.forget(workspaceId)
     },
     log: { warn: (fields, message) => logger.warn({ event: 'workspace-gc', ...fields }, message) },
   })

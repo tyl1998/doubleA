@@ -115,6 +115,11 @@ export const scheduledTaskItemSchema = z.object({
   lastRunStatus: z.enum(SCHEDULED_RUN_STATUSES),
   /** 最近一次运行产生的会话 id（去对话页看过程/产物）；从未跑过为 `null` */
   lastConversationId: z.string().nullable(),
+  /**
+   * 绑定的连续工作空间项目（P1-26d；`null` = 每轮跑在会话私有工作区）。
+   * 有值时到点仍新建会话，但该轮会话挂到 `project.workspace`（与前台会话共用工作区运行锁）。
+   */
+  projectId: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 })
@@ -184,6 +189,11 @@ export const createScheduledTaskBodySchema = z.object({
     .trim()
     .max(NOTIFY_TEMPLATE_MAX, validationMessage('validation.task.notifyTemplateTooLong', { max: NOTIFY_TEMPLATE_MAX }))
     .optional(),
+  /**
+   * 绑定的连续工作空间项目（P1-26d；省略 = 每轮跑在会话私有工作区）。
+   * 服务层校验：项目必须属于本人且未软删（否则 404）。
+   */
+  projectId: z.string().uuid(validationMessage('validation.task.projectIdNotUuid')).optional(),
 })
 export type CreateScheduledTaskBody = z.infer<typeof createScheduledTaskBodySchema>
 
@@ -218,6 +228,11 @@ export const updateScheduledTaskBodySchema = z
     notifySecret: z.string().trim().max(512).optional(),
     /** 传空串 = 清除模板（回落内置默认）；省略 = 不改 */
     notifyTemplate: z.string().trim().max(NOTIFY_TEMPLATE_MAX).optional(),
+    /**
+     * 绑定的连续工作空间项目（P1-26d）：省略 = 不改；`null` = 解绑（回到会话私有工作区）。
+     * 非 `null` 时服务层校验项目属于本人且未软删。
+     */
+    projectId: z.string().uuid(validationMessage('validation.task.projectIdNotUuid')).nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, validationMessage('validation.task.atLeastOneChange'))
 export type UpdateScheduledTaskBody = z.infer<typeof updateScheduledTaskBodySchema>

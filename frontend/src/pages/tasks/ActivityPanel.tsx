@@ -105,7 +105,7 @@ function Timeline({
     )
   }
   return (
-    <div className="card card--pad" data-testid="activity-timeline">
+    <div className="card card--pad list-shell__scroll" data-testid="activity-timeline">
       {items.map((item) => (
         <div key={item.conversationId} className="row" style={{ alignItems: 'flex-start', gap: 'var(--sp-4)', padding: 'var(--sp-3) 0', borderBottom: '1px solid var(--rule)' }}>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -161,7 +161,7 @@ function SearchResults({
     )
   }
   return (
-    <div className="card card--pad" data-testid="activity-search">
+    <div className="card card--pad list-shell__scroll" data-testid="activity-search">
       {hits.map((hit, index) => (
         <div key={`${hit.conversationId}-${index}`} style={{ padding: 'var(--sp-3) 0', borderBottom: '1px solid var(--rule)' }}>
           <div className="row" style={{ gap: 'var(--sp-2)' }}>

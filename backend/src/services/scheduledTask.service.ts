@@ -32,6 +32,7 @@ import { encryptSecret } from '../infra/crypto.js'
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
 import type { ConversationViewer } from './conversation.service.js'
+import { findMyProject } from './project.service.js'
 
 const SCHEDULED_TASK_SELECT = {
   id: true,
@@ -49,6 +50,7 @@ const SCHEDULED_TASK_SELECT = {
   lastRunAt: true,
   lastRunStatus: true,
   lastConversationId: true,
+  projectId: true,
   createdAt: true,
   updatedAt: true,
   agent: { select: { name: true } },
@@ -71,6 +73,7 @@ export interface ScheduledTaskRow {
   lastRunAt: Date | null
   lastRunStatus: ScheduledTaskItem['lastRunStatus']
   lastConversationId: string | null
+  projectId: string | null
   createdAt: Date
   updatedAt: Date
   agent: { name: string }
@@ -95,6 +98,7 @@ export function toScheduledTaskItem(row: ScheduledTaskRow): ScheduledTaskItem {
     lastRunAt: row.lastRunAt === null ? null : row.lastRunAt.toISOString(),
     lastRunStatus: row.lastRunStatus,
     lastConversationId: row.lastConversationId,
+    projectId: row.projectId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -118,6 +122,16 @@ async function assertSchedulableAgent(agentId: string): Promise<void> {
     select: { id: true },
   })
   if (agent === null) throw AppError.notFound(appMsg('app.m000'))
+}
+
+/** 工作空间只对任务型智能体（TaskAgent）有意义（ChatBot 无沙箱 / `/work` / 已装环境） */
+async function assertAgentSupportsWorkspace(agentId: string): Promise<void> {
+  const agent = await getPrisma().agent.findFirst({
+    where: { id: agentId, deletedAt: null },
+    select: { type: true },
+  })
+  if (agent === null) throw AppError.notFound(appMsg('app.m000'))
+  if (agent.type !== 'TASK_AGENT') throw AppError.validation(appMsg('app.m372'))
 }
 
 /** webhook 地址 / 密钥的加密：`undefined` = 不改（update）；空串 = 清除；非空 = 加密存储 */
@@ -181,11 +195,28 @@ export async function findMyScheduledTask(
 
 // ───────────────────────────── 建 ─────────────────────────────
 
+/**
+ * 校验任务可绑定的项目（P1-26d）：属于本人且未软删（否则 404，与项目端点同口径）。
+ *
+ * ⚠️ 这里**不**强制把工作区建出来（那是到点运行时的事）：建任务只登记"以后挂哪个项目"，
+ * 不该因为项目工作区还没被任何会话用过就拒绝。
+ */
+async function assertBindableProject(projectId: string, viewer: ConversationViewer): Promise<string | null> {
+  const project = await findMyProject(projectId, viewer)
+  return project.agentId
+}
+
 export async function createScheduledTask(
   body: CreateScheduledTaskBody,
   viewer: ConversationViewer,
 ): Promise<ScheduledTaskItem> {
   await assertSchedulableAgent(body.agentId)
+  if (body.projectId !== undefined) {
+    const boundAgentId = await assertBindableProject(body.projectId, viewer)
+    await assertAgentSupportsWorkspace(body.agentId)
+    // 工作空间绑定了某个智能体 ⇒ 只有该智能体的任务能用；留空（null）= 任意 TaskAgent 共享
+    if (boundAgentId !== null && boundAgentId !== body.agentId) throw AppError.validation(appMsg('app.m373'))
+  }
   const nextRunAt = nextRunAtFor(body.cronExpr, body.enabled)
   const notifyUrl = encryptOrNull(body.notifyUrl) ?? null
   const notifySecret = encryptOrNull(body.notifySecret) ?? null
@@ -203,6 +234,7 @@ export async function createScheduledTask(
       notifyUrl,
       notifySecret,
       notifyTemplate: body.notifyTemplate === undefined || body.notifyTemplate === '' ? null : body.notifyTemplate,
+      projectId: body.projectId ?? null,
       nextRunAt,
     },
     select: SCHEDULED_TASK_SELECT,
@@ -219,6 +251,12 @@ export async function updateScheduledTask(
   viewer: ConversationViewer,
 ): Promise<ScheduledTaskItem> {
   const existing = await findMyScheduledTask(id, viewer)
+  // P1-26d：`null` = 解绑（回到会话私有工作区）；给了 id 才校验归属与未软删
+  if (body.projectId !== undefined && body.projectId !== null) {
+    const boundAgentId = await assertBindableProject(body.projectId, viewer)
+    await assertAgentSupportsWorkspace(existing.agentId)
+    if (boundAgentId !== null && boundAgentId !== existing.agentId) throw AppError.validation(appMsg('app.m373'))
+  }
   const enabled = body.enabled ?? existing.enabled
   const cronExpr = body.cronExpr ?? existing.cronExpr
   // 只有"启用态**真的变了**或 cron 变了"才重排下一次 —— 改个名字（或把同一个 enabled 原样回传）
@@ -247,6 +285,7 @@ export async function updateScheduledTask(
       ...(body.notifyTemplate === undefined
         ? {}
         : { notifyTemplate: body.notifyTemplate === '' ? null : body.notifyTemplate }),
+      ...(body.projectId === undefined ? {} : { projectId: body.projectId }),
       ...(scheduleChanged ? { nextRunAt: nextRunAtFor(cronExpr, enabled) } : {}),
     },
     select: SCHEDULED_TASK_SELECT,

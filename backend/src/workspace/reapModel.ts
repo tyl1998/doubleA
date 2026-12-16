@@ -29,3 +29,15 @@ export function workspaceRetentionCutoff(now: Date, retentionDays: number): Date
 export function isWorkspaceExpired(updatedAt: Date, now: Date, retentionDays: number): boolean {
   return updatedAt.getTime() < workspaceRetentionCutoff(now, retentionDays).getTime()
 }
+
+/**
+ * 一个**已软删项目**的工作区是否到回收期（P1-26c）。
+ *
+ * 口径与 {@link isWorkspaceExpired} 同型但计时起点不同：项目按 `deleted_at`（软删那一刻）
+ * 计时，不是 `workspaces.updated_at`（后者是"最后一次内容写入"，项目可能删后还被人写过）。
+ * 同样**严格 `<`**：恰好等于 cutoff 不算到期。
+ */
+export function isProjectWorkspaceReapable(deletedAt: Date, now: Date, retentionDays: number): boolean {
+  return deletedAt.getTime() < workspaceRetentionCutoff(now, retentionDays).getTime()
+}
+

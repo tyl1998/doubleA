@@ -42,7 +42,7 @@ import {
   writeWorkspaceBytesOnHost,
   zipWorkspaceOnHost,
 } from '../sandbox/hostClient.js'
-import { readSandboxOwner } from '../sandbox/owner.js'
+import { readWorkspaceOwner } from '../sandbox/owner.js'
 import { scheduleWorkspaceBlobBackup } from './cold.js'
 import { planWorkspaceRestore } from './coldModel.js'
 import { readWorkspaceBlob, putWorkspaceBlob } from './blob.js'
@@ -58,13 +58,13 @@ import {
   writeWorkspaceBytes as localWrite,
 } from './store.js'
 
-/** 一个会话的字节面（两条腿共用；`host` 只在 host 模式存在） */
+/** 一个工作区的字节面（两条腿共用；`host` 只在 host 模式存在） */
 export interface WorkspaceBytePlane {
   mode: 'local' | 'host'
-  conversationId: string
+  workspaceId: string
   /** 工作区**根**（本地 `WORKSPACE_ROOT` / host 报回来的根；历史字节一层用） */
   baseRootPath: string
-  /** 本会话目录（= bind mount 的 `Source`；与 v1 `WorkspaceHandle.rootPath` 同义） */
+  /** 本工作区目录（= bind mount 的 `Source`；与 v1 `WorkspaceHandle.rootPath` 同义） */
   rootPath: string
   host?: HostTarget
 }
@@ -76,18 +76,19 @@ export function workspaceDataPlaneMode(): 'host' {
 /**
  * 选一台能承载本会话工作区的 host。
  *
- * 顺序：显式传入 → `sandbox:owner`（hostId）→ `sandboxes` 行 → **唯一**一台就绪 host。
+ * 顺序：显式传入 → `workspace:owner`（hostId）→ 会话私有沙箱行（旧数据）→ **唯一**一台就绪 host。
  * 多台 host 且没有归属时**不猜**（猜错会让字节落在 A、容器建在 B）—— 如实报不可用。
  */
-export async function resolveWorkspaceHost(conversationId: string, explicit?: HostTarget): Promise<HostTarget> {
+export async function resolveWorkspaceHost(workspaceId: string, explicit?: HostTarget): Promise<HostTarget> {
   if (explicit !== undefined) return explicit
-  const owner = await readSandboxOwner(conversationId).catch(() => undefined)
+  const owner = await readWorkspaceOwner(workspaceId).catch(() => undefined)
   if (owner !== undefined) {
     const pinned = await resolveHostTarget(owner).catch(() => undefined)
     if (pinned !== undefined) return pinned
   }
+  // 旧数据 / 未绑项目的私有工作区：目录名仍等于会话 id，可回落到沙箱行。
   const row = await getPrisma().sandbox.findFirst({
-    where: { conversationId, status: { in: ['CREATING', 'RUNNING'] } },
+    where: { conversationId: workspaceId, status: { in: ['CREATING', 'RUNNING'] } },
     orderBy: { createdAt: 'desc' },
     select: { instanceId: true },
   })
@@ -100,30 +101,30 @@ export async function resolveWorkspaceHost(conversationId: string, explicit?: Ho
   throw AppError.upstreamError(appMsg('app.m358'), { hosts: hosts.map((host) => host.hostId) })
 }
 
-/** 打开一个会话的字节面（先向 host 要根并建目录） */
-export async function openWorkspacePlane(conversationId: string, explicitHost?: HostTarget): Promise<WorkspaceBytePlane> {
-  const host = await resolveWorkspaceHost(conversationId, explicitHost)
-  const root = await workspaceRootOnHost({ host, conversationId, kind: 'workspace' }).catch((error: unknown) => {
+/** 打开一个工作区的字节面（先向 host 要根并建目录） */
+export async function openWorkspacePlane(workspaceId: string, explicitHost?: HostTarget): Promise<WorkspaceBytePlane> {
+  const host = await resolveWorkspaceHost(workspaceId, explicitHost)
+  const root = await workspaceRootOnHost({ host, workspaceId, kind: 'workspace' }).catch((error: unknown) => {
     throw mapHostWorkspaceError(error, host.hostId)
   })
   return {
     mode: 'host',
-    conversationId,
+    workspaceId,
     baseRootPath: root.rootPath,
-    rootPath: root.conversationRoot,
+    rootPath: root.targetRoot,
     host,
   }
 }
 
-/** host 模式下会话根是否为空（= 需要从冷备恢复）；local 模式等价判据 */
+/** host 模式下工作区根是否为空（= 需要从冷备恢复）；local 模式等价判据 */
 export async function planeIsEmpty(plane: WorkspaceBytePlane): Promise<boolean> {
   if (plane.mode === 'local') return await localDirIsEmpty(plane.rootPath)
-  const root = await workspaceRootOnHost({ host: plane.host as HostTarget, conversationId: plane.conversationId, kind: 'workspace' })
+  const root = await workspaceRootOnHost({ host: plane.host as HostTarget, workspaceId: plane.workspaceId, kind: 'workspace' })
   return root.empty
 }
 
 /**
- * 把任意入参解析成**会话内相对路径**。
+ * 把任意入参解析成**工作区内相对路径**。
  * local 走 `resolveWorkspacePath`（realpath 包含性）；host 只做归一化（host 自己再 realpath）。
  */
 export function planeRelativeOf(plane: WorkspaceBytePlane, rawPath: unknown): string {
@@ -145,7 +146,7 @@ export async function planeStat(
 ): Promise<{ kind: 'file' | 'dir' | 'symlink' | 'missing'; size: number | null }> {
   if (plane.mode === 'host') {
     try {
-      const stat = await statWorkspaceOnHost({ host: plane.host as HostTarget, conversationId: plane.conversationId, path: relative })
+      const stat = await statWorkspaceOnHost({ host: plane.host as HostTarget, workspaceId: plane.workspaceId, path: relative })
       return { kind: stat.kind, size: stat.size }
     } catch (error) {
       if (error instanceof HostCallError && error.status === 404) return { kind: 'missing', size: null }
@@ -161,7 +162,7 @@ export async function planeStat(
 /** 读当前文件字节（host 用 preview 原始字节；本地 readFile） */
 export async function planeReadBytes(plane: WorkspaceBytePlane, relative: string): Promise<Buffer> {
   if (plane.mode === 'host') {
-    const preview = await previewWorkspaceOnHost({ host: plane.host as HostTarget, conversationId: plane.conversationId, path: relative, timeoutMs: 5 * 60_000 }).catch((error: unknown) => {
+    const preview = await previewWorkspaceOnHost({ host: plane.host as HostTarget, workspaceId: plane.workspaceId, path: relative, timeoutMs: 5 * 60_000 }).catch((error: unknown) => {
       throw mapHostWorkspaceError(error, plane.host?.hostId ?? '?')
     })
     return preview.body
@@ -173,21 +174,21 @@ export async function planeReadBytes(plane: WorkspaceBytePlane, relative: string
 export async function planeReadHistory(plane: WorkspaceBytePlane, hash: string): Promise<Buffer | null> {
   if (plane.mode === 'host') {
     try {
-      const preview = await previewWorkspaceOnHost({ host: plane.host as HostTarget, conversationId: plane.conversationId, hash, timeoutMs: 5 * 60_000 })
+      const preview = await previewWorkspaceOnHost({ host: plane.host as HostTarget, workspaceId: plane.workspaceId, hash, timeoutMs: 5 * 60_000 })
       return preview.body
     } catch (error) {
       if (error instanceof HostCallError && error.status === 404) return null
       throw mapHostWorkspaceError(error, plane.host?.hostId ?? '?')
     }
   }
-  return await readWorkspaceBlob(plane.baseRootPath, plane.conversationId, hash)
+  return await readWorkspaceBlob(plane.baseRootPath, plane.workspaceId, hash)
 }
 
 /** 当前文件的 host version（`sha256:<hex>`；不存在 ⇒ `null`）。local 模式返回 `null`（CAS 用 DB 数字版本） */
 export async function planeHostVersionOf(plane: WorkspaceBytePlane, relative: string): Promise<string | null> {
   if (plane.mode === 'local') return null
   try {
-    const stat: HostWorkspaceStatResult = await statWorkspaceOnHost({ host: plane.host as HostTarget, conversationId: plane.conversationId, path: relative })
+    const stat: HostWorkspaceStatResult = await statWorkspaceOnHost({ host: plane.host as HostTarget, workspaceId: plane.workspaceId, path: relative })
     return stat.version
   } catch (error) {
     if (error instanceof HostCallError && error.status === 404) return null
@@ -205,7 +206,7 @@ export async function planeWriteBytes(
   if (plane.mode === 'host') {
     const result: HostWorkspaceWriteResult = await writeWorkspaceBytesOnHost({
       host: plane.host as HostTarget,
-      conversationId: plane.conversationId,
+      workspaceId: plane.workspaceId,
       path: relative,
       data,
       baseVersion: options.baseVersion ?? null,
@@ -228,8 +229,8 @@ export async function planeStashCurrent(plane: WorkspaceBytePlane, relative: str
   try {
     const bytes = await localRead(join(plane.rootPath, relative))
     const hash = sha256Of(bytes)
-    await putWorkspaceBlob(plane.baseRootPath, plane.conversationId, hash, bytes)
-    scheduleWorkspaceBlobBackup(plane.conversationId, hash, bytes)
+    await putWorkspaceBlob(plane.baseRootPath, plane.workspaceId, hash, bytes)
+    scheduleWorkspaceBlobBackup(plane.workspaceId, hash, bytes)
   } catch {
     // 盘上没有（新建 / 已被外部删）——无需备份，静默
   }
@@ -239,15 +240,15 @@ export async function planeStashCurrent(plane: WorkspaceBytePlane, relative: str
 export async function planeStashNew(plane: WorkspaceBytePlane, data: Buffer): Promise<void> {
   if (plane.mode === 'host') return
   const hash = sha256Of(data)
-  await putWorkspaceBlob(plane.baseRootPath, plane.conversationId, hash, data)
-  scheduleWorkspaceBlobBackup(plane.conversationId, hash, data)
+  await putWorkspaceBlob(plane.baseRootPath, plane.workspaceId, hash, data)
+  scheduleWorkspaceBlobBackup(plane.workspaceId, hash, data)
 }
 
 export async function planeRemove(plane: WorkspaceBytePlane, relative: string, recursive: boolean): Promise<boolean> {
   if (plane.mode === 'host') {
     const result = await deleteWorkspaceOnHost({
       host: plane.host as HostTarget,
-      conversationId: plane.conversationId,
+      workspaceId: plane.workspaceId,
       path: relative,
       ...(recursive ? { recursive: true } : {}),
     }).catch((error: unknown) => {
@@ -262,7 +263,7 @@ export async function planeMove(plane: WorkspaceBytePlane, from: string, to: str
   if (plane.mode === 'host') {
     const result = await moveWorkspaceOnHost({
       host: plane.host as HostTarget,
-      conversationId: plane.conversationId,
+      workspaceId: plane.workspaceId,
       from,
       to,
     }).catch((error: unknown) => {
@@ -282,7 +283,7 @@ export async function planeListFiles(
   if (plane.mode === 'host') {
     const list: HostWorkspaceListResult = await listWorkspaceOnHost({
       host: plane.host as HostTarget,
-      conversationId: plane.conversationId,
+      workspaceId: plane.workspaceId,
       path: relativeDir,
       recursive: true,
       maxEntries: config.workspace.maxFiles + 1,
@@ -310,7 +311,7 @@ export async function planeZip(
   if (plane.mode === 'host') {
     return await zipWorkspaceOnHost({
       host: plane.host as HostTarget,
-      conversationId: plane.conversationId,
+      workspaceId: plane.workspaceId,
       path: relativeDir,
       timeoutMs: 10 * 60_000,
     }).catch((error: unknown) => {
@@ -319,7 +320,7 @@ export async function planeZip(
   }
   const { buildZip } = await import('./zip.js')
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId: plane.conversationId, deletedAt: null, ...(relativeDir === '' ? {} : { path: { startsWith: `${relativeDir}/` } }) },
+    where: { workspaceId: plane.workspaceId, deletedAt: null, ...(relativeDir === '' ? {} : { path: { startsWith: `${relativeDir}/` } }) },
     orderBy: { path: 'asc' },
     select: { path: true },
     take: config.workspace.zipMaxFiles + 1,
@@ -339,18 +340,18 @@ export async function planeZip(
 export async function planeRestoreFromCold(plane: WorkspaceBytePlane): Promise<void> {
   if (plane.mode === 'local') {
     const { restoreWorkspaceFromCold } = await import('./cold.js')
-    await restoreWorkspaceFromCold(plane.conversationId)
+    await restoreWorkspaceFromCold(plane.workspaceId)
     return
   }
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId: plane.conversationId, deletedAt: null },
+    where: { workspaceId: plane.workspaceId, deletedAt: null },
     select: { path: true, contentHash: true, mime: true, size: true },
   })
   const plan = planWorkspaceRestore(rows)
   if (plan.items.length === 0) return
   await restoreWorkspaceOnHost({
     host: plane.host as HostTarget,
-    request: { conversationId: plane.conversationId, items: plan.items.map((item) => ({ path: item.path, hash: item.hash })) },
+    request: { workspaceId: plane.workspaceId, items: plan.items.map((item) => ({ path: item.path, hash: item.hash })) },
   }).catch((error: unknown) => {
     throw mapHostWorkspaceError(error, plane.host?.hostId ?? '?')
   })

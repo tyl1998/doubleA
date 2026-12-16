@@ -12,7 +12,7 @@
  *     **协作提示**，读不到 / 过期了都不该让写入失败（TTL + 心跳防死锁）。
  * ⇒ 所以本文件只在写/读路径**尽力**登记与刷新，**取不到锁也照常写**（CAS 会拦真正的冲突）。
  *
- * ⚠️ 唯一键 `(conversationId, path, holder)`：`USER` 与 `AGENT` 可各持一份（人开着编辑器时，
+ * ⚠️ 唯一键 `(workspaceId, path, holder)`：`USER` 与 `AGENT` 可各持一份（人开着编辑器时，
  * agent 同一文件仍可登记"我在改"）。holder 只有 `USER` / `AGENT` 两种（不做跨用户协作，§七 4）。
  */
 
@@ -29,7 +29,7 @@ export interface WorkspaceClaimInfo {
 }
 
 export interface ClaimWorkspaceFileInput {
-  conversationId: string
+  workspaceId: string
   path: string
   holder: WorkspaceActor
   /** userId（USER）/ agentId（AGENT）—— claim 的持有者身份 */
@@ -49,14 +49,14 @@ export async function claimWorkspaceFile(input: ClaimWorkspaceFileInput): Promis
   try {
     const row = await getPrisma().workspaceClaim.upsert({
       where: {
-        conversationId_path_holder: {
-          conversationId: input.conversationId,
+        workspaceId_path_holder: {
+          workspaceId: input.workspaceId,
           path: input.path,
           holder: input.holder,
         },
       },
       create: {
-        conversationId: input.conversationId,
+        workspaceId: input.workspaceId,
         path: input.path,
         holder: input.holder,
         holderId: input.holderId,
@@ -75,12 +75,12 @@ export async function claimWorkspaceFile(input: ClaimWorkspaceFileInput): Promis
 
 /** 释放一个 claim（写成功后调用；不存在视为成功） */
 export async function releaseWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   path: string,
   holder: WorkspaceActor,
 ): Promise<boolean> {
   try {
-    const deleted = await getPrisma().workspaceClaim.deleteMany({ where: { conversationId, path, holder } })
+    const deleted = await getPrisma().workspaceClaim.deleteMany({ where: { workspaceId: workspaceId, path, holder } })
     return deleted.count > 0
   } catch {
     return false
@@ -88,9 +88,9 @@ export async function releaseWorkspaceFile(
 }
 
 /** 列出一个会话当前**未过期**的 claim（UI 锁标记用） */
-export async function listWorkspaceClaims(conversationId: string): Promise<WorkspaceClaimInfo[]> {
+export async function listWorkspaceClaims(workspaceId: string): Promise<WorkspaceClaimInfo[]> {
   const rows = await getPrisma().workspaceClaim.findMany({
-    where: { conversationId, expiresAt: { gt: new Date() } },
+    where: { workspaceId: workspaceId, expiresAt: { gt: new Date() } },
     orderBy: { path: 'asc' },
     select: { path: true, holder: true, holderId: true, expiresAt: true },
   })
@@ -103,12 +103,12 @@ export async function listWorkspaceClaims(conversationId: string): Promise<Works
 }
 
 /**
- * 清理过期 claim（周期任务 / 惰性调用）。**无 `conversationId` 时清全表**（reaper 用）。
+ * 清理过期 claim（周期任务 / 惰性调用）。**无 `workspaceId` 时清全表**（reaper 用）。
  * @returns 删掉的行数
  */
-export async function pruneExpiredWorkspaceClaims(conversationId?: string): Promise<number> {
+export async function pruneExpiredWorkspaceClaims(workspaceId?: string): Promise<number> {
   const deleted = await getPrisma().workspaceClaim.deleteMany({
-    where: { expiresAt: { lt: new Date() }, ...(conversationId === undefined ? {} : { conversationId }) },
+    where: { expiresAt: { lt: new Date() }, ...(workspaceId === undefined ? {} : { workspaceId }) },
   })
   return deleted.count
 }

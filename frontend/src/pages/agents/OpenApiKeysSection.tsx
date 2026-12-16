@@ -196,7 +196,7 @@ export function OpenApiKeysSection({ initialAgentId }: OpenApiKeysSectionProps) 
             loading={listQuery.isPending}
             dataSource={items}
             pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-            scroll={{ x: 1290 }}
+            scroll={{ x: 1290, y: 420 }}
             locale={{ emptyText: t('openApi.emptyTable') }}
             columns={[
               {

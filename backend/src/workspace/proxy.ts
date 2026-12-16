@@ -57,7 +57,7 @@ import { claimWorkspaceFile, releaseWorkspaceFile } from './claims.js'
 import { applyWorkspaceEdit, applyWorkspaceEdits } from './edit.js'
 import { resolveWorkspacePath } from './paths.js'
 import { assertWorkspaceWriteRate } from './rateLimit.js'
-import { ensureWorkspace, openWorkspaceFileSource, writeWorkspaceFile } from './service.js'
+import { ensureWorkspace, openWorkspaceFileSource, workspaceIdOfConversation, writeWorkspaceFile } from './service.js'
 import { workspaceContentIsBinary } from './store.js'
 
 /** 200 那一类的结果（见文件头"状态码的分界"） */
@@ -241,7 +241,8 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
       if (skillRead !== null) return reply.send(skillRead)
       // ② 容器里 `/work` 是工作区根：接受 `/work/foo`，等价于相对路径 `foo`（不改变相对路径语义）
       const path = workspacePathForContainer(parsed.data.path)
-      const source = await openWorkspaceFileSource(auth.record.conversationId, path)
+      const workspaceId = await workspaceIdOfConversation(auth.record.conversationId)
+      const source = await openWorkspaceFileSource(workspaceId, path)
       // 二进制闸门（P6 · R6）：扩展名说文本、**内容**却含二进制字节 ⇒ 同样不交给引擎当文本（乱码）
       if (!isWorkspaceTextMime(source.mime) || source.binary) {
         return reply.send({
@@ -280,23 +281,24 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
     try {
       // 写入限流（P6 · R6）：超限抛 BUSY，由 `toFailure` 翻成 200 + `{ok:false,code:'BUSY'}` 回给引擎
       await assertWorkspaceWriteRate(auth.record.conversationId)
+      const workspaceId = await workspaceIdOfConversation(auth.record.conversationId)
       // 先尽力登记 AGENT claim（拿不到不影响写，见 claims.ts 文件头）
       const claimedPath = await resolveWritablePath(auth.record.conversationId, path)
       await claimWorkspaceFile({
-        conversationId: auth.record.conversationId,
+        workspaceId,
         path: claimedPath,
         holder: 'AGENT',
         holderId: auth.record.agentId,
       })
-      const current = await currentVersion(auth.record.conversationId, claimedPath)
+      const current = await currentVersion(workspaceId, claimedPath)
       const entry = await writeWorkspaceFile(
-        auth.record.conversationId,
+        workspaceId,
         claimedPath,
         content,
         baseVersion ?? current,
         agentAuthor(auth.record.agentId),
       )
-      await releaseWorkspaceFile(auth.record.conversationId, entry.path, 'AGENT')
+      await releaseWorkspaceFile(workspaceId, entry.path, 'AGENT')
       return reply.send({ ok: true, path: entry.path, version: entry.version, mime: entry.mime, size: entry.size })
     } catch (error) {
       if (error instanceof AppError) {
@@ -325,7 +327,8 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
     try {
       // 写入限流（P6 · R6）：edit 也是一次写
       await assertWorkspaceWriteRate(auth.record.conversationId)
-      const source = await openWorkspaceFileSource(auth.record.conversationId, path)
+      const workspaceId = await workspaceIdOfConversation(auth.record.conversationId)
+      const source = await openWorkspaceFileSource(workspaceId, path)
       if (!isWorkspaceTextMime(source.mime) || source.binary) {
         return reply.send({
           ok: false,
@@ -343,19 +346,19 @@ export function registerWorkspaceProxyRoutes(app: FastifyInstance): void {
         return reply.send({ ok: false, code: 'VALIDATION', message: applied.reason } satisfies WorkspaceProxyResult)
       }
       await claimWorkspaceFile({
-        conversationId: auth.record.conversationId,
+        workspaceId,
         path: source.path,
         holder: 'AGENT',
         holderId: auth.record.agentId,
       })
       const entry = await writeWorkspaceFile(
-        auth.record.conversationId,
+        workspaceId,
         source.path,
         applied.text,
         baseVersion ?? source.version,
         agentAuthor(auth.record.agentId),
       )
-      await releaseWorkspaceFile(auth.record.conversationId, entry.path, 'AGENT')
+      await releaseWorkspaceFile(workspaceId, entry.path, 'AGENT')
       return reply.send({ ok: true, path: entry.path, version: entry.version, mime: entry.mime, size: entry.size })
     } catch (error) {
       if (error instanceof AppError) return reply.send(toFailure(error))
@@ -371,9 +374,9 @@ async function resolveWritablePath(conversationId: string, rawPath: string): Pro
 }
 
 /** 当前版本（文件不存在 ⇒ 0，表示"新建"） */
-async function currentVersion(conversationId: string, relativePath: string): Promise<number> {
+async function currentVersion(workspaceId: string, relativePath: string): Promise<number> {
   const row = await getPrisma().workspaceFile.findUnique({
-    where: { conversationId_path: { conversationId, path: relativePath } },
+    where: { workspaceId_path: { workspaceId, path: relativePath } },
     select: { version: true, deletedAt: true },
   })
   return row === null || row.deletedAt !== null ? 0 : row.version

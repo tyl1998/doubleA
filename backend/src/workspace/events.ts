@@ -44,7 +44,7 @@ import type { WorkspaceActor, WorkspaceEventItem, WorkspaceEventType } from '@do
 
 /** 发一条事件的输入（`version` 对 `claim`/`release` 留空） */
 export interface WorkspaceEventInput {
-  conversationId: string
+  workspaceId: string
   type: WorkspaceEventType
   path: string
   version?: number | null
@@ -56,34 +56,34 @@ export interface WorkspaceEventInput {
 
 type WorkspaceEventListener = (event: WorkspaceEventItem) => void
 
-/** 进程内订阅表（键 = conversationId）。⚠️ 模块级单例：订阅与发布必须看同一份 */
+/** 进程内订阅表（键 = workspaceId）。⚠️ 模块级单例：订阅与发布必须看同一份 */
 const listeners = new Map<string, Set<WorkspaceEventListener>>()
 
 /** 订阅某个会话的工作区事件；返回取消订阅的函数 */
-export function subscribeWorkspaceEvents(conversationId: string, listener: WorkspaceEventListener): () => void {
-  let set = listeners.get(conversationId)
+export function subscribeWorkspaceEvents(workspaceId: string, listener: WorkspaceEventListener): () => void {
+  let set = listeners.get(workspaceId)
   if (set === undefined) {
     set = new Set()
-    listeners.set(conversationId, set)
+    listeners.set(workspaceId, set)
   }
   set.add(listener)
   // 第一个订阅者到达 ⇒ 让广播订阅跟上这个会话（最后一个订阅者离开时退订，见下）
-  ensureWorkspaceEventBroadcast(conversationId)
+  ensureWorkspaceEventBroadcast(workspaceId)
   return () => {
-    const current = listeners.get(conversationId)
+    const current = listeners.get(workspaceId)
     if (current === undefined) return
     current.delete(listener)
     if (current.size === 0) {
-      listeners.delete(conversationId)
+      listeners.delete(workspaceId)
       // 本进程已没人听这个会话 ⇒ 停掉广播订阅（不让 Redis 连接订阅一场空会话）
-      releaseWorkspaceEventBroadcast(conversationId)
+      releaseWorkspaceEventBroadcast(workspaceId)
     }
   }
 }
 
 /** 当前订阅者数量（观测/验收用） */
-export function workspaceEventSubscriberCount(conversationId?: string): number {
-  if (conversationId !== undefined) return listeners.get(conversationId)?.size ?? 0
+export function workspaceEventSubscriberCount(workspaceId?: string): number {
+  if (workspaceId !== undefined) return listeners.get(workspaceId)?.size ?? 0
   let total = 0
   for (const set of listeners.values()) total += set.size
   return total
@@ -103,14 +103,14 @@ export async function emitWorkspaceEvent(input: WorkspaceEventInput): Promise<Wo
     })
     // headVersion 只增（补发游标）：与事件行同一事务，见文件头
     await tx.workspace.updateMany({
-      where: { conversationId: input.conversationId },
+      where: { id: input.workspaceId },
       data: { headVersion: { increment: 1 } },
     })
     return created
   })
 
   const item = toWorkspaceEventItem(row)
-  publish(input.conversationId, item)
+  publish(input.workspaceId, item)
   return item
 }
 
@@ -120,7 +120,7 @@ export async function emitWorkspaceEvent(input: WorkspaceEventInput): Promise<Wo
  * `emitWorkspaceEvent` 自带事务、不能嵌套）。
  */
 export function workspaceEventCreateData(input: WorkspaceEventInput): {
-  conversationId: string
+  workspaceId: string
   type: WorkspaceEventType
   path: string
   version: number | null
@@ -129,7 +129,7 @@ export function workspaceEventCreateData(input: WorkspaceEventInput): {
   at: Date
 } {
   return {
-    conversationId: input.conversationId,
+    workspaceId: input.workspaceId,
     type: input.type,
     path: input.path,
     version: input.version ?? null,
@@ -145,10 +145,10 @@ export function workspaceEventCreateData(input: WorkspaceEventInput): {
  * 两条通道，顺序是**正确性的一部分**（见文件头）：本地同步投递先行（调用方紧跟其后的
  * `reloadChanges()` 之类的后续动作看到的就是"事件已经到订阅者手里"），广播随后异步进行。
  */
-export function publishWorkspaceEventItem(conversationId: string, item: WorkspaceEventItem): void {
-  publish(conversationId, item)
+export function publishWorkspaceEventItem(workspaceId: string, item: WorkspaceEventItem): void {
+  publish(workspaceId, item)
   // 尽力而为：广播失败只是"别的实例这一拍没刷到"，重连仍会按 `headVersion` 补齐
-  broadcastWorkspaceEvent(conversationId, item)
+  broadcastWorkspaceEvent(workspaceId, item)
 }
 
 /**
@@ -156,8 +156,8 @@ export function publishWorkspaceEventItem(conversationId: string, item: Workspac
  *
  * ⚠️ 不落库、不回广播，只投递 —— 否则会形成"A 广播 → B 投递 → B 再广播"的回声循环。
  */
-export function deliverBroadcastWorkspaceEvent(conversationId: string, item: WorkspaceEventItem): void {
-  publish(conversationId, item)
+export function deliverBroadcastWorkspaceEvent(workspaceId: string, item: WorkspaceEventItem): void {
+  publish(workspaceId, item)
 }
 
 /** 把 DB 行转成契约形状（`at` → ISO 8601）。纯函数，便于核对 */
@@ -182,14 +182,14 @@ export function toWorkspaceEventItem(row: {
 }
 
 /** 通知实时订阅者（**同步**，单个订阅者抛错只 warn —— 见文件头） */
-function publish(conversationId: string, event: WorkspaceEventItem): void {
-  const set = listeners.get(conversationId)
+function publish(workspaceId: string, event: WorkspaceEventItem): void {
+  const set = listeners.get(workspaceId)
   if (set === undefined) return
   for (const listener of set) {
     try {
       listener(event)
     } catch (error) {
-      getLogger().warn({ err: error, conversationId, path: event.path }, '工作区事件订阅者抛错（已忽略）')
+      getLogger().warn({ err: error, workspaceId, path: event.path }, '工作区事件订阅者抛错（已忽略）')
     }
   }
 }

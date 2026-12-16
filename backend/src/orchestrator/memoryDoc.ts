@@ -75,20 +75,35 @@ export const MEMORY_DOC_MAX_ARTIFACTS = 50
 /** 单条消息正文进记忆时的**码点**上限（超长回答只留开头，够 agent 认出"聊过这件事"即可） */
 export const MEMORY_DOC_MESSAGE_MAX_CHARS = 2000
 
-/** 记忆文档在容器里的目录与文件名（以 `.` 开头 ⇒ 产物扫描天然排除，见文件头） */
+/** 记忆文档根目录（容器内 `.doubulea`；以 `.` 开头 ⇒ 产物扫描天然排除，见文件头） */
 export const MEMORY_DOC_DIR = `${SANDBOX_WORK_DIR}/.doubulea`
-/** 绝对路径（容器内；`writeMemoryDoc` 写盘、日志用） */
-export const MEMORY_DOC_PATH = `${MEMORY_DOC_DIR}/memory.md`
+
+/**
+ * 一轮会话的记忆文档**目录**（容器内绝对路径）。
+ *
+ * ★ P1-26c：改为 `.doubulea/runs/{conversationId}/memory.md`。以前是 `.doubulea/memory.md`，
+ *   在**共享工作区**（同一项目被多个会话绑同一 `workspaceId`）里会被不同会话**互相覆盖** ——
+ *   每轮写完 A 的记忆，B 一跑就盖掉。按会话分子目录后，各轮只读自己那份。
+ *   私有工作区（一个会话一份）同样适用，行为只是路径更深一层，读写判据不变。
+ */
+export function memoryDocDir(conversationId: string): string {
+  return `${MEMORY_DOC_DIR}/runs/${conversationId}`
+}
+/** 记忆文档绝对路径（容器内；`writeMemoryDoc` 写盘、日志用） */
+export function memoryDocPath(conversationId: string): string {
+  return `${memoryDocDir(conversationId)}/memory.md`
+}
 /**
  * **工作区相对路径**（= 相对 `/work`）—— 给 agent 读的**唯一**形态。
  *
- * ⚠️ 必须用它、不能把 {@link MEMORY_DOC_PATH}（绝对）写进阅读指令：Code 模式下引擎的 `read`
+ * ⚠️ 必须用它、不能把 {@link memoryDocPath}（绝对）写进阅读指令：Code 模式下引擎的 `read`
  * 工具被 `pi-agent/extensions/workspace` **同名覆盖**（版本感知版），参数是**工作区相对路径**，
- * 后端 `normalizeWorkspacePath` 直接拒绝以 `/` 开头的绝对路径（`workspace/paths.ts:55`）
- * ⇒ agent 拿着 `/work/.doubulea/memory.md` 去 read 会**每次都失败**（`ok:false` 校验错误）。
+ * 后端 `normalizeWorkspacePath` 直接拒绝以 `/` 开头的绝对路径（`workspace/paths.ts:55`）。
  * 相对路径在两种形态下都对：中介 `read` 认它；非中介的内置 `read` 以 cwd=`/work` 解析它。
  */
-export const MEMORY_DOC_RELATIVE_PATH = '.doubulea/memory.md'
+export function memoryDocRelativePath(conversationId: string): string {
+  return `.doubulea/runs/${conversationId}/memory.md`
+}
 
 /** {@link buildMemoryDoc} 的产物：文档正文 + "这份文档值不值得让引擎去读" */
 export interface MemoryDocResult {
@@ -199,20 +214,23 @@ export async function buildMemoryDoc(conversationId: string): Promise<MemoryDocR
  *   （`recall_memory` 仍然可随时查）。
  *   ⚠️ 判据仍由 `taskAgent.ts` 决定**要不要把这段拼进 prompt**；本函数只负责"拼进去时说什么"。
  */
-export function memoryDocReadInstruction(): string {
+export function memoryDocReadInstruction(conversationId: string): string {
+  const relative = memoryDocRelativePath(conversationId)
   return (
     '【会话记忆】本会话在容器之外保存了一份记忆文档（此前对话摘要 + 已产出文件清单 + ' +
     '用户上传过的附件清单 + 按需取回文件的方法），路径：`' +
-    MEMORY_DOC_RELATIVE_PATH +
+    relative +
     '`（**工作区相对路径**，即 `/work/` 下的 ' +
-    MEMORY_DOC_RELATIVE_PATH +
+    relative +
     '）。\n' +
     '**何时读它**：只有当这一轮你**缺少**此前对话/产物的上下文时（例如容器刚重建、这是本次运行的第一轮、' +
     '或用户提到的内容在上下文里找不到）才用 read 工具读一次；**上下文还在时不要重复读** —— 它在同一轮内' +
     '不会变化，重复读只会浪费 token。需要回忆具体事实时优先用 `recall_memory` 按关键词检索。\n' +
     '⚠️ read 工具只接受**工作区相对路径**：请传 `' +
-    MEMORY_DOC_RELATIVE_PATH +
-    '`，不要传 `/work/.doubulea/memory.md` 这类绝对路径（会被拒绝）。'
+    relative +
+    '`，不要传 `' +
+    memoryDocPath(conversationId) +
+    '` 这类绝对路径（会被拒绝）。'
   )
 }
 
@@ -441,6 +459,7 @@ export const NODE_FETCH_ATTACHMENT_COMMAND =
  */
 export async function writeMemoryDoc(
   containerId: string,
+  conversationId: string,
   doc: string,
 ): Promise<{ written: boolean }> {
   const encoded = Buffer.from(doc, 'utf8').toString('base64')
@@ -468,7 +487,7 @@ export async function writeMemoryDoc(
         'fi',
       ].join('\n'),
       'sh',
-      MEMORY_DOC_DIR,
+      memoryDocDir(conversationId),
       encoded,
       expected,
     ],
@@ -483,7 +502,7 @@ export async function writeMemoryDoc(
   getLogger().debug(
     {
       containerId,
-      path: MEMORY_DOC_PATH,
+      path: memoryDocPath(conversationId),
       bytes: Buffer.byteLength(doc, 'utf8'),
       written,
     },

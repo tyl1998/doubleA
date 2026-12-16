@@ -409,14 +409,14 @@ export function MemoryPanel() {
           />
         </div>
       ) : (
-        <div className="card" data-testid="memory-table">
+        <div className="card list-shell__table-card" data-testid="memory-table">
           <Table
             rowKey="id"
             columns={columns}
             dataSource={items}
             pagination={false}
             size="middle"
-            scroll={{ x: 1140 }}
+            scroll={{ x: 1140, y: 'calc(100vh - 420px)' }}
           />
         </div>
       )}

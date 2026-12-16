@@ -224,9 +224,9 @@ it('B2 分组契约不变：拼接各组 = 入参原序（一列都不动）', (
 
 console.log(`\n${c.b}── C Code 模式列宽 / 体积口径（§七）──${c.x}`)
 
-it('C1 面板默认 640 / 下限 300（可收窄以拉宽对话区）', () => {
+it('C1 面板默认 640 / 下限 440（顶部按钮不挤；再窄即收起）', () => {
   eq(WORKSPACE_PANEL_DEFAULT_W, 640, '默认宽度')
-  eq(WORKSPACE_PANEL_MIN_W, 300, '下限')
+  eq(WORKSPACE_PANEL_MIN_W, 440, '下限')
   assert(WORKSPACE_PANEL_DEFAULT_W >= WORKSPACE_PANEL_MIN_W, '默认不得低于下限')
 })
 

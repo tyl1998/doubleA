@@ -657,7 +657,11 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceRoot}`, async (service) => {
       const parsed = parseBody(body, hostWorkspaceRootRequestSchema)
       if (!parsed.ok) return parsed.result
-      const data = await service.rootInfo({ conversationId: parsed.value.conversationId, kind: parsed.value.kind })
+      const data = await service.rootInfo({
+        workspaceId: parsed.value.workspaceId,
+        conversationId: parsed.value.conversationId,
+        kind: parsed.value.kind,
+      })
       return { ok: true, data: hostWorkspaceRootResultSchema.parse(data) }
     })
   }
@@ -667,7 +671,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceWriteBytesRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.writeBytes({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         contentBase64: parsed.value.contentBase64,
         baseVersion: parsed.value.baseVersion,
@@ -682,7 +686,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceDeleteRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.remove({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         recursive: parsed.value.recursive,
       })
@@ -695,7 +699,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceMoveRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.move({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         from: parsed.value.from,
         to: parsed.value.to,
       })
@@ -733,7 +737,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceRead}`, async (service) => {
       const parsed = parseBody(body, hostWorkspacePathSchema)
       if (!parsed.ok) return parsed.result
-      const data = await service.read({ conversationId: parsed.value.conversationId, path: parsed.value.path })
+      const data = await service.read({ workspaceId: parsed.value.workspaceId, path: parsed.value.path })
       return { ok: true, data: hostWorkspaceReadResultSchema.parse(data) }
     })
   }
@@ -743,7 +747,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceWriteRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.write({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         content: parsed.value.content,
         baseVersion: parsed.value.baseVersion,
@@ -757,7 +761,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceEditRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.edit({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         baseVersion: parsed.value.baseVersion,
         edits: parsed.value.edits,
@@ -771,7 +775,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspaceListRequestSchema)
       if (!parsed.ok) return parsed.result
       const data = await service.list({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         recursive: parsed.value.recursive,
         includeVersions: parsed.value.includeVersions,
@@ -785,7 +789,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceStat}`, async (service) => {
       const parsed = parseBody(body, hostWorkspacePathSchema)
       if (!parsed.ok) return parsed.result
-      const data = await service.stat({ conversationId: parsed.value.conversationId, path: parsed.value.path })
+      const data = await service.stat({ workspaceId: parsed.value.workspaceId, path: parsed.value.path })
       return { ok: true, data: hostWorkspaceStatResultSchema.parse(data) }
     })
   }
@@ -794,7 +798,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceZip}`, async (service) => {
       const parsed = parseBody(body, hostWorkspaceZipRequestSchema)
       if (!parsed.ok) return parsed.result
-      const zipped = await service.zip({ conversationId: parsed.value.conversationId, path: parsed.value.path })
+      const zipped = await service.zip({ workspaceId: parsed.value.workspaceId, path: parsed.value.path })
       return {
         ok: true,
         raw: {
@@ -813,7 +817,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceArchive}`, async (service) => {
       const parsed = parseBody(body, hostWorkspaceArchiveRequestSchema)
       if (!parsed.ok) return parsed.result
-      const data = await service.archive({ conversationId: parsed.value.conversationId, path: parsed.value.path })
+      const data = await service.archive({ workspaceId: parsed.value.workspaceId, path: parsed.value.path })
       return { ok: true, data: hostWorkspaceArchiveResultSchema.parse(data) }
     })
   }
@@ -823,7 +827,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
       const parsed = parseBody(body, hostWorkspacePreviewRequestSchema)
       if (!parsed.ok) return parsed.result
       const preview = await service.preview({
-        conversationId: parsed.value.conversationId,
+        workspaceId: parsed.value.workspaceId,
         path: parsed.value.path,
         hash: parsed.value.hash,
       })
@@ -871,7 +875,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceGc}`, async (service) => {
       const parsed = parseBody(body, hostWorkspaceGcRequestSchema)
       if (!parsed.ok) return parsed.result
-      return { ok: true, data: hostWorkspaceGcResultSchema.parse(await service.collectGc(parsed.value.conversations)) }
+      return { ok: true, data: hostWorkspaceGcResultSchema.parse(await service.collectGc(parsed.value.workspaces)) }
     })
   }
 
@@ -879,7 +883,7 @@ export function createHostServer(options: HostServerOptions): HostServer {
     return await withWorkspace(`POST ${HOST_API_ROUTES.workspaceQuota}`, async (service) => {
       const parsed = parseBody(body, hostWorkspaceQuotaRequestSchema)
       if (!parsed.ok) return parsed.result
-      const data = await service.quota({ conversationId: parsed.value.conversationId })
+      const data = await service.quota({ workspaceId: parsed.value.workspaceId })
       return { ok: true, data: hostWorkspaceQuotaSchema.parse(data) }
     })
   }

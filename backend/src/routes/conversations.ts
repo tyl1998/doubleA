@@ -682,6 +682,10 @@ export function registerConversationRoutes(app: FastifyInstance): void {
           : { reasoningEffort: sendable.reasoningEffort }),
         // ⚠️ 判据来自闸门（= 库里的 `agents.type`），**不是请求体** —— 见 `ChatSendContext#agentType`
         producer: resolveChatProducer(sendable.agentType),
+        // P1-26d：共享（项目）工作区要先抢 `workspace.run:{workspaceId}`（顺序：工作区锁 → 会话锁）
+        ...(sendable.sharedWorkspaceId === undefined
+          ? {}
+          : { workspaceRun: { workspaceId: sendable.sharedWorkspaceId } }),
       })
     },
   )
@@ -731,6 +735,10 @@ export function registerConversationRoutes(app: FastifyInstance): void {
           ? {}
           : { reasoningEffort: regenerable.reasoningEffort }),
         producer: resolveChatProducer(regenerable.agentType),
+        // P1-26d：共享（项目）工作区要先抢 `workspace.run:{workspaceId}`（顺序：工作区锁 → 会话锁）
+        ...(regenerable.sharedWorkspaceId === undefined
+          ? {}
+          : { workspaceRun: { workspaceId: regenerable.sharedWorkspaceId } }),
         // ★ 锁已就绪 ⇒ 撤掉上一轮（在锁之后删才安全，见 `StreamChatReplyInput#onLockAcquired`）
         onLockAcquired: async () => {
           await recallLastRound(regenerable.conversationId, viewer)

@@ -21,7 +21,7 @@
 import { Button } from 'antd'
 import { useMemo, useState } from 'react'
 import { isConversationReadOnly } from '@doubulea/shared'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { MY_CONVERSATIONS_PAGE_LIMIT_MAX, useMyConversations } from '../../api/conversations.js'
 import { useT } from '../../app/i18n.js'
@@ -37,6 +37,9 @@ export function ChatHomePage() {
   const navigate = useNavigate()
   const conversationId = params.conversationId
   const routeAgentId = params.agentId
+  const [searchParams] = useSearchParams()
+  // 「接着用这个环境新建会话」（P1-26e）：`/new/:agentId?projectId=…` 带上要绑定的项目 id
+  const projectId = searchParams.get('projectId') ?? undefined
   const [ctaExcited, setCtaExcited] = useState(false)
 
   // 只有 `/c/:id` 才需要靠列表反查 agentId；`/` 与 `/new/:agentId` 直接有（或没有）会话上下文。
@@ -129,6 +132,7 @@ export function ChatHomePage() {
         agentName={conversationItem?.agentName}
         agentType={conversationItem?.agentType}
         readOnly={readOnly}
+        projectId={projectId}
       />
     )
   })()

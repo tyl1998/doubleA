@@ -606,7 +606,7 @@ export function ModelsPage() {
               dataSource={providers}
               loading={false}
               pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('models.total', { count }) }}
-              scroll={{ x: 1280 }}
+              scroll={{ x: 1280, y: 360 }}
             />
           </div>
         )}
@@ -714,7 +714,7 @@ export function ModelsPage() {
               dataSource={filteredModels}
               loading={false}
               pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('models.total', { count }) }}
-              scroll={{ x: 1220 }}
+              scroll={{ x: 1220, y: 480 }}
             />
           </div>
         )}

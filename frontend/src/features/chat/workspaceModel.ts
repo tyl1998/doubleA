@@ -658,11 +658,14 @@ export function workspaceLanguageLabel(language: WorkspaceEditorLanguage, locale
 /**
  * 第三列（IDE 面板）宽度下限（px）。
  *
- * ⚠️ **2026-12（用户反馈「拖动范围有限」）从 560 降到 300**：560 的下限让面板无法收窄，
- * 对话区就永远拉不到"专注对话"那种宽屏效果。降到 300 后，用户可以把工作区拉窄、把对话区拉宽。
- * 编辑器太窄时资源管理器自己也能再收窄（见 `WORKSPACE_EXPLORER_*`），不至于不可用。
+ * ⚠️ **2026-12（用户反馈「工作区顶部按钮被挤歪」）从 300 提到 440**：300 时头部
+ * （专注三选一 + 运行环境选择 + 撤销本轮）会换行 / 被压扁。440 是中文控件单行排下的宽度；
+ * 英文更宽时仍按原有的 `flex-wrap` 换行 —— **不改头部控件的摆放规则**，只抬高下限。
+ *
+ * 低于该值**不再夹到下限**：拖拽到下限以内直接收起工作区（`shouldCollapseWorkspacePanel`），
+ * 否则用户会以为"把手卡住了"。注意这只影响 Code 模式第三列，产物面板的宽度不用它。
  */
-export const WORKSPACE_PANEL_MIN_W = 300
+export const WORKSPACE_PANEL_MIN_W = 440
 /** 第三列宽度上限（px；兜底，实际上限还受视口与对话区最小宽度约束） */
 export const WORKSPACE_PANEL_MAX_W = 1400
 /**
@@ -689,6 +692,29 @@ export function clampWorkspacePanelWidth(width: number, viewportWidth: number): 
     Math.min(WORKSPACE_PANEL_MAX_W, Math.floor(viewportWidth - WORKSPACE_CHAT_MIN_W)),
   )
   return Math.round(Math.min(Math.max(width, WORKSPACE_PANEL_MIN_W), upper))
+}
+
+/**
+ * 拖拽目标宽度是否已经**小于下限**（纯函数）—— 是则收起工作区，而不是把宽度夹在下限。
+ *
+ * 用户口径（2026-12）：最小宽度是为了让顶部按钮保持可读；一旦拖到比它还窄，
+ * 继续夹在下限只会让把手"看起来卡住"，不如直接收起（恢复走专注三选一的「常规」）。
+ * 窄屏容器可能连下限都放不下（`clampWorkspacePanelWidth` 会兜底到下限），但拖拽本身的判据
+ * 只看用户拖出来的那个值 —— 不把"容器太窄"误判成"用户想收起"。
+ */
+export function shouldCollapseWorkspacePanel(rawWidth: number): boolean {
+  return rawWidth < WORKSPACE_PANEL_MIN_W
+}
+
+/**
+ * 拖拽目标是否已经把**对话区**压到最小宽度（纯函数）。
+ *
+ * 达到这个点之后面板再宽就要挤破对话区了 —— 此时先把左侧会话栏收起（让出它的宽度），
+ * 让面板还能继续跟着指针变宽；会话栏本身仍可由左上角开关唤回（`AppShell`）。
+ * 上限同时受绝对上限约束：`WORKSPACE_PANEL_MAX_W` 已经卡住时，对话区并没有被挤到最小。
+ */
+export function workspaceDragReachesChatMin(rawWidth: number, boxWidth: number): boolean {
+  return rawWidth > Math.min(WORKSPACE_PANEL_MAX_W, boxWidth - WORKSPACE_CHAT_MIN_W)
 }
 
 /** 「专注工作区」时给面板预置的宽度（让对话收窄到最小宽度） */

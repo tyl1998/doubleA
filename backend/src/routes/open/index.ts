@@ -545,6 +545,10 @@ export function registerOpenApiRoutes(app: FastifyInstance): void {
           attachments: sendable.attachments,
           target: sendable.target,
           producer: resolveChatProducer(sendable.agentType),
+          // P1-26d：共享（项目）工作区要先抢 `workspace.run:{workspaceId}`（顺序：工作区锁 → 会话锁）
+          ...(sendable.sharedWorkspaceId === undefined
+            ? {}
+            : { workspaceRun: { workspaceId: sendable.sharedWorkspaceId } }),
           openKeyId: context.keyId,
           ...(context.confirmTimeoutSec === config.mcp.confirmTimeoutSec
             ? {}
@@ -586,6 +590,10 @@ export function registerOpenApiRoutes(app: FastifyInstance): void {
           content: regenerable.content,
           target: regenerable.target,
           producer: resolveChatProducer(regenerable.agentType),
+          // P1-26d：共享（项目）工作区要先抢 `workspace.run:{workspaceId}`（顺序：工作区锁 → 会话锁）
+          ...(regenerable.sharedWorkspaceId === undefined
+            ? {}
+            : { workspaceRun: { workspaceId: regenerable.sharedWorkspaceId } }),
           openKeyId: context.keyId,
           ...(context.confirmTimeoutSec === config.mcp.confirmTimeoutSec
             ? {}
@@ -850,10 +858,12 @@ const CONVERSATION_OPEN_SELECT = {
   topic: true,
   status: true,
   runtime: true,
+  workspaceId: true,
   lastMessageAt: true,
   createdAt: true,
   updatedAt: true,
   agent: { select: { name: true, type: true } },
+  workspace: { select: { projectId: true } },
 } as const
 
 /** 与 `conversation.service.ts#toItem` 逐字段同形（**只在本文件用**，不导出） */
@@ -863,10 +873,12 @@ function toItemOf(row: {
   topic: string | null
   status: ConversationItem['status']
   runtime: string
+  workspaceId: string | null
   lastMessageAt: Date | null
   createdAt: Date
   updatedAt: Date
   agent: { name: string; type: ConversationItem['agentType'] }
+  workspace: { projectId: string | null } | null
 }): ConversationItem {
   return {
     id: row.id,
@@ -876,6 +888,8 @@ function toItemOf(row: {
     topic: row.topic,
     status: row.status,
     runtime: row.runtime,
+    workspaceId: row.workspaceId,
+    projectId: row.workspace?.projectId ?? null,
     lastMessageAt: row.lastMessageAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

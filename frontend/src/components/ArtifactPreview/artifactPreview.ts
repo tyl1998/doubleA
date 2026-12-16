@@ -89,8 +89,10 @@ export function artifactOutlineUrl(artifactId: string): string {
  * 放在本文件（与那两个 URL Builder 同处）只是因为 F 组那条源码级断言把"拼 `/api/artifacts/`
  * 前缀"这件事钉在**这一个文件**里 —— 不在这里加，别的模块就会各拼一次。
  */
-export function artifactsCollectionUrl(offset: number, limit: number): string {
+export function artifactsCollectionUrl(offset: number, limit: number, q?: string): string {
+  const trimmed = q?.trim() ?? ''
   const search = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (trimmed !== '') search.set('q', trimmed)
   return `/api/artifacts?${search.toString()}`
 }
 

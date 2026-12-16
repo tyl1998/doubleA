@@ -17,6 +17,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import {
   clampWorkspaceExplorerWidth,
   clampWorkspacePanelWidth,
+  shouldCollapseWorkspacePanel,
+  workspaceDragReachesChatMin,
   WORKSPACE_EXPLORER_DEFAULT_W,
   WORKSPACE_PANEL_DEFAULT_W,
 } from './workspaceModel.js'
@@ -80,6 +82,10 @@ export function useWorkspacePanelResize(
   enabled: boolean,
   storageKey?: string,
   containerWidth?: number,
+  /** 拖到下限以内时收起工作区（`ChatPage` 传 `setCodeFocus('chat')`） */
+  onCollapse?: () => void,
+  /** 拖到对话区最小宽度时收起左侧会话栏（给面板继续变宽腾空间） */
+  onChatMinReached?: () => void,
 ): WorkspacePanelResize {
   const key = storageKeyOf(storageKey)
   const boxWidth = boxWidthOf(containerWidth)
@@ -89,6 +95,15 @@ export function useWorkspacePanelResize(
   })
   const [dragging, setDragging] = useState(false)
   const startRef = useRef({ x: 0, width: 0 })
+  /** 回调放 ref：拖拽 effect 不因调用方每次渲染换个箭头函数而重建 */
+  const onCollapseRef = useRef(onCollapse)
+  onCollapseRef.current = onCollapse
+  const onChatMinReachedRef = useRef(onChatMinReached)
+  onChatMinReachedRef.current = onChatMinReached
+  /** 本次拖拽已触发收起（收起后到底前不再重复调用 / 不再改宽度） */
+  const collapsedRef = useRef(false)
+  /** 本次拖拽已因"对话区到最小宽度"收过会话栏（只收一次） */
+  const chatMinSqueezedRef = useRef(false)
 
   // 换会话 ⇒ 换记忆键，把该会话记下的宽度读回来（没有则回默认）
   useEffect(() => {
@@ -108,6 +123,8 @@ export function useWorkspacePanelResize(
       if (!enabled) return
       event.preventDefault()
       startRef.current = { x: event.clientX, width }
+      collapsedRef.current = false
+      chatMinSqueezedRef.current = false
       setDragging(true)
     },
     [enabled, width],
@@ -125,8 +142,23 @@ export function useWorkspacePanelResize(
   useEffect(() => {
     if (!dragging) return
     const onMove = (event: PointerEvent): void => {
+      if (collapsedRef.current) return
       const delta = startRef.current.x - event.clientX
-      setWidth(clampWorkspacePanelWidth(startRef.current.width + delta, boxWidth))
+      const next = startRef.current.width + delta
+      // 拖到下限以内 ⇒ 直接收起（不再夹在下限，否则把手看起来像卡住）
+      if (shouldCollapseWorkspacePanel(next)) {
+        collapsedRef.current = true
+        setDragging(false)
+        onCollapseRef.current?.()
+        return
+      }
+      // 对话区已被压到最小宽 ⇒ 先收起左侧会话栏，腾出的宽度让面板继续跟随指针（只触发一次；
+      // 容器宽度下一帧由 ResizeObserver 更新，后续 move 才会真的放宽上限）
+      if (!chatMinSqueezedRef.current && workspaceDragReachesChatMin(next, boxWidth)) {
+        chatMinSqueezedRef.current = true
+        onChatMinReachedRef.current?.()
+      }
+      setWidth(clampWorkspacePanelWidth(next, boxWidth))
     }
     const onUp = (): void => setDragging(false)
     window.addEventListener('pointermove', onMove)

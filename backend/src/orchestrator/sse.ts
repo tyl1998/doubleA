@@ -119,6 +119,13 @@ import {
 } from '../infra/redis.js'
 import { LlmAbortError, type LlmTarget } from '../llm/client.js'
 import type { ChatAttachmentContext } from '../services/file.service.js'
+import {
+  acquireWorkspaceRunLease,
+  readWorkspaceRunLease,
+  releaseWorkspaceRunLease,
+  renewWorkspaceRunLease,
+  type WorkspaceRunLease,
+} from '../workspace/runLock.js'
 import { closeRun, openRun, publishFrame } from './frameBus.js'
 
 // ═════════════════════════════════════════════════════════════════════
@@ -891,12 +898,26 @@ class SseChannel {
 
   /** 本轮确认卡的超时（秒，P1-22）：来自 `StreamChatReplyInput#confirmTimeoutSec`，缺省走全局配置 */
   readonly #confirmTimeoutSec: number
+  /**
+   * 本轮持有的**工作区运行锁**（P1-26d；会话私有工作区为 `null`）。
+   *
+   * 只在心跳里续期（{@link #beat}），**不在 dispose 里释放** —— 释放归 `streamChatReply` 的
+   * 外层 `finally`（那里与获取点在同一个函数，收尾顺序可读：先会话锁、后工作区锁）。
+   */
+  readonly #workspaceRun: WorkspaceRunLease | null
 
-  constructor(raw: ServerResponse, conversationId: string, startedAt: string, confirmTimeoutSec?: number) {
+  constructor(
+    raw: ServerResponse,
+    conversationId: string,
+    startedAt: string,
+    confirmTimeoutSec?: number,
+    workspaceRun?: WorkspaceRunLease | null,
+  ) {
     this.#raw = raw
     this.#conversationId = conversationId
     this.#startedAt = startedAt
     this.#confirmTimeoutSec = confirmTimeoutSec ?? config.mcp.confirmTimeoutSec
+    this.#workspaceRun = workspaceRun ?? null
     this.#controller = new AbortController()
   }
 
@@ -1089,6 +1110,11 @@ class SseChannel {
       getLogger().warn({ err: error, conversationId: this.#conversationId }, '活跃流锁续期失败（本轮跳过）')
     }
     try {
+      await this.#renewWorkspaceRunLock()
+    } catch (error) {
+      getLogger().warn({ err: error, conversationId: this.#conversationId }, '工作区运行锁续期失败（本轮跳过）')
+    }
+    try {
       await this.emit({ name: 'ping', data: { ts: new Date().toISOString() } })
     } catch (error) {
       getLogger().debug({ err: error, conversationId: this.#conversationId }, 'SSE 心跳帧写入失败')
@@ -1110,6 +1136,25 @@ class SseChannel {
       getLogger().warn({ conversationId: this.#conversationId }, '活跃流锁已丢失（过期或已被清理），中断本次流')
       this.abort('lock-lost', LOCK_LOST_MESSAGE)
     }
+  }
+
+  /**
+   * 续期**工作区运行锁**（P1-26d）。
+   *
+   * `false` = 锁已不在我们手上（过期 / 被另一个会话或定时任务拿走）⇒ 必须中断本轮：
+   * 没有工作区锁还继续写，就是两个人并发改同一份工作区（安装依赖、改同名文件）。
+   * 这与 {@link #renewLock} 的中断是同一条纪律，只是粒度从"这一条会话流"升到"这个工作区"。
+   */
+  async #renewWorkspaceRunLock(): Promise<void> {
+    if (this.#closed || this.#controller.signal.aborted) return
+    if (this.#workspaceRun === null) return
+    const renewed = await renewWorkspaceRunLease(this.#workspaceRun)
+    if (renewed) return
+    getLogger().warn(
+      { conversationId: this.#conversationId, workspaceId: this.#workspaceRun.workspaceId },
+      '工作区运行锁已丢失（过期或已被接管），中断本次流',
+    )
+    this.abort('lock-lost', LOCK_LOST_MESSAGE)
   }
 
   /** 轮询停止信号（`02` §5.2：`/stop` 写键、编排循环检查） */
@@ -1608,6 +1653,14 @@ export interface StreamChatReplyInput {
    * 不传 ⇒ 走 `config.mcp.confirmTimeoutSec`（内部路径零改动）。
    */
   confirmTimeoutSec?: number
+  /**
+   * 会话所在的**共享（项目）工作区**（P1-26d）：有值 ⇒ 本函数要先抢
+   * `workspace.run:{workspaceId}`，再抢会话锁（顺序固定：工作区锁 → 会话锁）。
+   *
+   * `undefined` = 会话私有工作区（只有它一个使用者），只需会话锁。
+   * 前台会话与定时运行共用这把工作区锁 —— 抢不到 ⇒ 流内 `error{code:BUSY}`。
+   */
+  workspaceRun?: { workspaceId: string }
 }
 
 /**
@@ -1662,6 +1715,40 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
   const logger = getLogger()
   const startedAt = new Date().toISOString()
 
+  /**
+   * ⓪ **工作区运行锁**（P1-26d；只有共享工作区需要）。
+   *
+   * 顺序固定：工作区锁 → 会话锁（见设计稿 §4.2）。抢不到 ⇒ 流内 `error{code:BUSY}`：
+   * 主语是"这一轮生成"，与同会话的 `CONFLICT` 同一出口（`shared/src/sse.ts` 文件头 ③）。
+   * ⚠️ 失败分支**不持有任何锁**（工作区锁没拿到），故直接收尾。
+   */
+  const workspaceRunLease =
+    input.workspaceRun === undefined
+      ? null
+      : await acquireWorkspaceRunLease(input.workspaceRun.workspaceId, 'CONVERSATION')
+  if (input.workspaceRun !== undefined && workspaceRunLease === null) {
+    // 只读持有者用于排障（不参与判定）：日志里能看出是"谁"（前台 / 定时）占着
+    const holder = await readWorkspaceRunLease(input.workspaceRun.workspaceId)
+    logger.info(
+      {
+        conversationId,
+        agentId,
+        workspaceId: input.workspaceRun.workspaceId,
+        workspaceLock: true,
+        holderSource: holder?.source ?? null,
+        holderStartedAt: holder?.startedAt ?? null,
+      },
+      '同工作区已有运行在跑，本次发送被拒（BUSY）',
+    )
+    const busy = appMsg('app.m370')
+    await writeSseErrorReply(reply, {
+      code: 'BUSY',
+      message: busy.text,
+      msgKey: busy.params === undefined ? { key: busy.key } : { key: busy.key, params: busy.params },
+    })
+    return
+  }
+
   // ① 会话互斥（`02` §5.2）。`streaming` 与锁是同一件事（`infra/redis.ts#chatActiveKey`）
   // ⚠️ 用 `EMPTY_ACTIVE_SNAPSHOT` 铺底而**不是**逐字段手写（P0-2-10 改这里时正好踩过）：
   //    手写的版本在加第四个字段 `pendingConfirmId` 时**不会报错也不会漂** —— 它只是少一个键，
@@ -1672,15 +1759,32 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
   //   判据是"有没有 Key 上下文"（`openKeyId` 由开放层透传，见 `StreamChatReplyInput#openKeyId`）。
   // ★ `controlPlaneId`（P1-25a-1，设计稿 §四）：记下**持有本流的控制面副本**，供 v2 的
   //   「确认类回调」粘性转发用（gateway 阶段 e 起读它）。阶段 a~d 只写不读 —— 旧上游表照常工作。
-  const locked = await acquireConversationLock(conversationId, {
-    ...EMPTY_ACTIVE_SNAPSHOT,
-    startedAt,
-    startedBy: input.openKeyId === undefined ? 'UI' : 'OPEN_API',
-    controlPlaneId: boundaryControlPlaneId(),
-  })
+  let locked: boolean
+  try {
+    locked = await acquireConversationLock(conversationId, {
+      ...EMPTY_ACTIVE_SNAPSHOT,
+      startedAt,
+      startedBy: input.openKeyId === undefined ? 'UI' : 'OPEN_API',
+      controlPlaneId: boundaryControlPlaneId(),
+    })
+  } catch (error) {
+    // 会话锁的 `SET NX` 自己失败（Redis 抖动）⇒ 异常照常上抛，但**已经拿到的工作区锁必须还回去**
+    if (workspaceRunLease !== null) {
+      await releaseWorkspaceRunLease(workspaceRunLease).catch((releaseError: unknown) => {
+        logger.warn({ err: releaseError, conversationId }, '释放工作区运行锁失败（TTL 会兜底）')
+      })
+    }
+    throw error
+  }
   if (!locked) {
     // 被拒的这次**不进**下面的 finally（没拿锁就没什么可释放的），但必须走 SSE 事件收尾：
     // 见 {@link writeSseErrorReply} 的注释（`02` §5.2 / `03` §五 / `06` 验收原文都是 `error` 事件）
+    // ⚠️ P1-26d：工作区锁已经拿到 ⇒ 在这里显式释放（顺序的逆序），否则它会一直占着直到 TTL。
+    if (workspaceRunLease !== null) {
+      await releaseWorkspaceRunLease(workspaceRunLease).catch((error: unknown) => {
+        logger.warn({ err: error, conversationId }, '释放工作区运行锁失败（TTL 会兜底）')
+      })
+    }
     logger.info({ conversationId, agentId }, '同会话已有流在跑，本次发送被拒（CONFLICT）')
     await writeSseErrorReply(reply, {
       code: 'CONFLICT',
@@ -1707,7 +1811,13 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
     reply.raw.writeHead(200, SSE_RESPONSE_HEADERS)
     reply.raw.flushHeaders()
 
-    channel = new SseChannel(reply.raw, conversationId, startedAt, input.confirmTimeoutSec)
+    channel = new SseChannel(
+      reply.raw,
+      conversationId,
+      startedAt,
+      input.confirmTimeoutSec,
+      workspaceRunLease,
+    )
     /**
      * 非空别名：`channel` 是 `let`（外层 `finally` 要读它），而 TS 在**闭包**里会把它重置为
      * `SseChannel | undefined` ⇒ `channel.awaitConfirm(...)` 编不过。用 `const` 取一次，
@@ -1840,6 +1950,15 @@ export async function streamChatReply(input: StreamChatReplyInput): Promise<void
       await releaseConversationLock(conversationId, startedAt)
     } catch (error) {
       logger.warn({ err: error, conversationId }, '活跃流锁释放失败（键会在 TTL 后自行过期）')
+    }
+    // ★ P1-26d：工作区锁在会话锁**之后**释放（获取顺序的逆序：工作区锁 → 会话锁）。
+    //   先放会话锁再放工作区锁，最坏只是一小段时间里"会话可进、工作区仍被占"，不会出现反序死锁。
+    if (workspaceRunLease !== null) {
+      try {
+        await releaseWorkspaceRunLease(workspaceRunLease)
+      } catch (error) {
+        logger.warn({ err: error, conversationId }, '工作区运行锁释放失败（键会在 TTL 后自行过期）')
+      }
     }
   }
 }

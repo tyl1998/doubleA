@@ -149,6 +149,7 @@ export function McpServerToolsModal({ server, onClose }: McpServerToolsModalProp
             size="small"
             columns={columns}
             dataSource={data.tools}
+            scroll={{ y: 420 }}
             pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
           />
           <p className="ratio" style={{ marginTop: 'var(--sp-3)' }}>

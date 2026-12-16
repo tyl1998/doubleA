@@ -28,8 +28,9 @@
  */
 
 import { DeleteOutlined } from '@ant-design/icons'
+import { ARTIFACT_SEARCH_KEYWORD_MAX_CHARS } from '@doubulea/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Button, Checkbox, Pagination, Popconfirm } from 'antd'
+import { Button, Checkbox, Input, Pagination, Popconfirm } from 'antd'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -54,7 +55,8 @@ import { useArtifactPreviewStore } from '../../stores/artifactPreview.js'
 export function ArtifactCollectionPage() {
   const limit = ARTIFACTS_PAGE_LIMIT
   const [offset, setOffset] = useState(0)
-  const query = useMyArtifacts(offset, limit)
+  const [keyword, setKeyword] = useState('')
+  const query = useMyArtifacts(offset, limit, keyword)
   const feedback = useFeedback()
   const { t, locale } = useT()
   const queryClient = useQueryClient()
@@ -156,115 +158,165 @@ export function ArtifactCollectionPage() {
     setSelectedIds(checked ? new Set(items.map((item) => item.artifactId)) : new Set())
   }
 
+  const trimmedKeyword = keyword.trim()
+
   return (
     <>
-      <div className="page__head">
-        <div>
-          <h1>{t('artifacts.title')}</h1>
-          <p className="page__lead">{t('artifacts.lead')}</p>
+      <div className="list-shell">
+        <div className="page__head">
+          <div>
+            <h1>{t('artifacts.title')}</h1>
+            <p className="page__lead">{t('artifacts.lead')}</p>
+          </div>
         </div>
-      </div>
 
-      {query.isError ? (
-        <ErrorState
-          title={t('artifacts.loadFailed')}
-          error={query.error}
-          onRetry={() => {
-            void query.refetch()
-          }}
-          retrying={query.isFetching}
-        />
-      ) : query.isLoading ? (
-        <TableSkeleton />
-      ) : items.length === 0 ? (
-        <EmptyState
-          title={t('artifacts.emptyTitle')}
-          lead={t('artifacts.emptyLead')}
-          action={
-            <Link to={AGENTS_PATH}>
-              <Button type="primary">{t('artifacts.backToAgents')}</Button>
-            </Link>
-          }
-        />
-      ) : (
-        <>
-          <div className="artifact-toolbar">
-            <Checkbox
-              checked={allSelected}
-              indeterminate={someSelected}
-              onChange={(event) => {
-                toggleAll(event.target.checked)
-              }}
-            >
-              {t('artifacts.selectAllPage')}
-            </Checkbox>
-            <span className="artifact-toolbar__count">
-              {t('artifacts.totalCount', { total })}
-            </span>
-            <Popconfirm
-              title={t('artifacts.deleteSelectedTitle', { count: selectedOnPage.length })}
-              description={t('artifacts.deleteConfirmDescription')}
-              okText={t('common.delete')}
-              cancelText={t('common.cancel')}
-              okButtonProps={{ danger: true }}
-              disabled={selectedOnPage.length === 0}
-              onConfirm={async () => {
-                await removeBatch.mutateAsync([...selectedIds])
-              }}
-            >
-              <Button
-                danger
-                size="small"
-                className="artifact-batch-delete"
-                icon={<DeleteOutlined />}
-                disabled={selectedOnPage.length === 0}
-                loading={removeBatch.isPending}
-              >
-                {selectedOnPage.length > 0
-                  ? t('artifacts.batchDeleteWithCount', { count: selectedOnPage.length })
-                  : t('artifacts.batchDelete')}
-              </Button>
-            </Popconfirm>
-          </div>
-          <div className="artifact-collection-list" data-testid="artifact-collection-list">
-            {items.map((item) => (
-              <ArtifactCard
-                key={item.artifactId}
-                artifact={item}
-                timeText={artifactTimeText(item.createdAt, now, locale)}
-                // 2026-10-28：产物会过期 —— 卡片上直接给"还剩 N 天"，不用点开才知道
-                expiresText={artifactExpiresText(item.expiresAt, now, locale)}
-                selected={selectedIds.has(item.artifactId)}
-                onSelectedChange={(checked) => {
-                  toggleOne(item.artifactId, checked)
-                }}
-                onDelete={async () => {
-                  await remove.mutateAsync(item.artifactId)
-                }}
-                onExtend={async (choice) => {
-                  await extend.mutateAsync({ artifactId: item.artifactId, choice })
-                }}
-              />
-            ))}
-          </div>
-          {total > limit ? (
-            <div className="row" style={{ marginTop: 'var(--sp-4)', justifyContent: 'flex-end' }}>
-              <Pagination
-                current={Math.floor(offset / limit) + 1}
-                pageSize={limit}
-                total={total}
-                showSizeChanger={false}
-                onChange={(page) => {
-                  // 翻页时勾选集**清空**：选择面只有"当前页"（见文件头与 `selectedIds` 注释），
-                  // 让上一次的勾选跨页带过来会引出一个本页答不了的"到底删了哪几条"。
+        {query.isError ? (
+          <ErrorState
+            title={t('artifacts.loadFailed')}
+            error={query.error}
+            onRetry={() => {
+              void query.refetch()
+            }}
+            retrying={query.isFetching}
+          />
+        ) : (
+          <>
+            <div className="row row--wrap" style={{ marginBottom: 'var(--sp-4)' }}>
+              <Input.Search
+                allowClear
+                value={keyword}
+                maxLength={ARTIFACT_SEARCH_KEYWORD_MAX_CHARS}
+                onChange={(event) => {
+                  setKeyword(event.target.value)
+                  setOffset(0)
                   setSelectedIds(new Set())
-                  setOffset((page - 1) * limit)
                 }}
+                placeholder={t('artifacts.searchPlaceholder')}
+                style={{ width: 260 }}
+                aria-label={t('artifacts.searchAria')}
               />
             </div>
-          ) : null}
-        </>
-      )}
+
+            {query.isLoading ? (
+              <TableSkeleton />
+            ) : items.length === 0 ? (
+              <div className="card">
+                {trimmedKeyword === '' ? (
+                  <EmptyState
+                    title={t('artifacts.emptyTitle')}
+                    lead={t('artifacts.emptyLead')}
+                    action={
+                      <Link to={AGENTS_PATH}>
+                        <Button type="primary">{t('artifacts.backToAgents')}</Button>
+                      </Link>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    title={t('artifacts.noMatchTitle')}
+                    lead={t('artifacts.noMatchLead', { keyword: trimmedKeyword })}
+                    action={
+                      <Button
+                        onClick={() => {
+                          setKeyword('')
+                          setOffset(0)
+                          setSelectedIds(new Set())
+                        }}
+                      >
+                        {t('artifacts.clearFilter')}
+                      </Button>
+                    }
+                  />
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="artifact-toolbar">
+                  <Checkbox
+                    checked={allSelected}
+                    indeterminate={someSelected}
+                    onChange={(event) => {
+                      toggleAll(event.target.checked)
+                    }}
+                  >
+                    {t('artifacts.selectAllPage')}
+                  </Checkbox>
+                  <span className="artifact-toolbar__count">
+                    {t('artifacts.totalCount', { total })}
+                  </span>
+                  <Popconfirm
+                    title={t('artifacts.deleteSelectedTitle', { count: selectedOnPage.length })}
+                    description={t('artifacts.deleteConfirmDescription')}
+                    okText={t('common.delete')}
+                    cancelText={t('common.cancel')}
+                    okButtonProps={{ danger: true }}
+                    disabled={selectedOnPage.length === 0}
+                    onConfirm={async () => {
+                      await removeBatch.mutateAsync([...selectedIds])
+                    }}
+                  >
+                    <Button
+                      danger
+                      size="small"
+                      className="artifact-batch-delete"
+                      icon={<DeleteOutlined />}
+                      disabled={selectedOnPage.length === 0}
+                      loading={removeBatch.isPending}
+                    >
+                      {selectedOnPage.length > 0
+                        ? t('artifacts.batchDeleteWithCount', { count: selectedOnPage.length })
+                        : t('artifacts.batchDelete')}
+                    </Button>
+                  </Popconfirm>
+                </div>
+                <div
+                  className="artifact-collection-list list-shell__scroll"
+                  data-testid="artifact-collection-list"
+                >
+                  {items.map((item) => (
+                    <ArtifactCard
+                      key={item.artifactId}
+                      artifact={item}
+                      timeText={artifactTimeText(item.createdAt, now, locale)}
+                      // 2026-10-28：产物会过期 —— 卡片上直接给"还剩 N 天"，不用点开才知道
+                      expiresText={artifactExpiresText(item.expiresAt, now, locale)}
+                      selected={selectedIds.has(item.artifactId)}
+                      onSelectedChange={(checked) => {
+                        toggleOne(item.artifactId, checked)
+                      }}
+                      onDelete={async () => {
+                        await remove.mutateAsync(item.artifactId)
+                      }}
+                      onExtend={async (choice) => {
+                        await extend.mutateAsync({ artifactId: item.artifactId, choice })
+                      }}
+                    />
+                  ))}
+                </div>
+                {total > limit ? (
+                  <div
+                    className="row list-shell__foot"
+                    style={{ marginTop: 'var(--sp-4)', justifyContent: 'flex-end' }}
+                  >
+                    <Pagination
+                      current={Math.floor(offset / limit) + 1}
+                      pageSize={limit}
+                      total={total}
+                      showSizeChanger={false}
+                      onChange={(page) => {
+                        // 翻页时勾选集**清空**：选择面只有"当前页"（见文件头与 `selectedIds` 注释），
+                        // 让上一次的勾选跨页带过来会引出一个本页答不了的"到底删了哪几条"。
+                        setSelectedIds(new Set())
+                        setOffset((page - 1) * limit)
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       {/* 预览弹层（与对话页同一台机器；见文件头"必须在本页也渲染一次"） */}
       <ArtifactPreviewDrawer

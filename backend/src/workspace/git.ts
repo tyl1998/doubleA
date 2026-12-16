@@ -32,6 +32,7 @@ import type {
 
 import { config } from '../config.js'
 import { getPrisma } from '../infra/prisma.js'
+import { workspaceIdOfConversation } from './service.js'
 
 /** 一层子目录里**最多**看多少个目录（防异常宽的工作区把一次探测拖慢；正常远到不了） */
 const GIT_SCAN_MAX_DIRS = 200
@@ -193,8 +194,9 @@ export async function readWorkspaceGitRepos(conversationId: string): Promise<Wor
  * @returns `expiresAt` = `workspaces.updated_at` + 保留期；`protected` = 到期也**不会**被清。
  */
 export async function readWorkspaceRetention(conversationId: string): Promise<WorkspaceRetentionInfo> {
+  const workspaceId = await workspaceIdOfConversation(conversationId)
   const row = await getPrisma().workspace.findUnique({
-    where: { conversationId },
+    where: { id: workspaceId },
     select: { updatedAt: true },
   })
   const retentionDays = config.workspace.retentionDays
@@ -208,7 +210,7 @@ export async function readWorkspaceRetention(conversationId: string): Promise<Wo
     protectDays > 0 &&
     (await getPrisma().workspaceFile.findFirst({
       where: {
-        conversationId,
+        workspaceId,
         updatedBy: 'USER',
         deletedAt: null,
         updatedAt: { gte: new Date(Date.now() - protectDays * 24 * 60 * 60 * 1000) },

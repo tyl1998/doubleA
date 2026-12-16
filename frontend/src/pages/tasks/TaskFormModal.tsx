@@ -11,7 +11,8 @@
 
 import { AutoComplete, Button, Form, Input, Modal, Select, Switch } from 'antd'
 import { useEffect } from 'react'
-import type { AgentItem, NotifyType, ScheduledTaskItem } from '@doubulea/shared'
+import type { AgentItem, NotifyType, ProjectItem, ScheduledTaskItem } from '@doubulea/shared'
+import { SANDBOX_VARIANT_EMPTY } from '@doubulea/shared'
 import type { MessageKey } from '@doubulea/shared'
 import { isValidCron, NOTIFY_TEMPLATE_PLACEHOLDERS, NOTIFY_TYPES } from '@doubulea/shared'
 
@@ -37,6 +38,8 @@ export interface TaskFormValues {
   notifyUrl: string
   notifySecret: string
   notifyTemplate: string
+  /** 绑定的连续工作空间项目（P1-26d/e）；`undefined` = 不绑定（每轮会话私有工作区） */
+  projectId?: string
 }
 
 export interface TaskFormModalProps {
@@ -45,15 +48,20 @@ export interface TaskFormModalProps {
   task: ScheduledTaskItem | null
   /** 可选的目标智能体（ChatBot / TaskAgent 都可被定时派活） */
   agents: readonly AgentItem[]
+  /** 可绑定的项目（P1-26d/e）：绑定后到点新建的会话挂到该项目同一工作区、续用已装环境 */
+  projects: readonly ProjectItem[]
   submitting: boolean
   onCancel: () => void
   onSubmit: (values: TaskFormValues) => void
 }
 
-export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubmit }: TaskFormModalProps) {
+export function TaskFormModal({ open, task, agents, projects, submitting, onCancel, onSubmit }: TaskFormModalProps) {
   const [form] = Form.useForm<TaskFormValues>()
   const { t, locale } = useT()
   const isEdit = task !== null
+  // 工作空间只对任务型智能体有意义（ChatBot 无沙箱/`/work`）：选中 ChatBot 时隐藏「绑定工作空间」
+  const watchedAgentId = Form.useWatch('agentId', form)
+  const workspaceSupported = agents.find((agent) => agent.id === watchedAgentId)?.type === 'TASK_AGENT'
   // 联动：只有选了具体渠道才显示 webhook 地址/密钥（`NONE` 时整块隐藏）
   const notifyType = Form.useWatch('notifyType', form)
   const notifySelected = notifyType !== undefined && notifyType !== 'NONE'
@@ -87,6 +95,7 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
         notifyUrl: '',
         notifySecret: '',
         notifyTemplate: '',
+        projectId: undefined,
       })
     } else {
       form.setFieldsValue({
@@ -100,6 +109,7 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
         notifyUrl: '',
         notifySecret: '',
         notifyTemplate: task.notifyTemplate ?? '',
+        projectId: task.projectId ?? undefined,
       })
     }
   }, [open, task, form])
@@ -148,6 +158,27 @@ export function TaskFormModal({ open, task, agents, submitting, onCancel, onSubm
             placeholder={t('tasks.form.agentPlaceholder')}
             disabled={isEdit}
             options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
+            showSearch
+            optionFilterProp="label"
+          />
+        </Form.Item>
+
+        <Form.Item name="projectId" label={t('tasks.form.projectLabel')} extra={t('tasks.form.projectExtra')} hidden={!workspaceSupported}>
+          <Select
+            allowClear
+            placeholder={t('tasks.form.projectPlaceholder')}
+            options={projects
+              // 绑定了其他智能体的工作空间不可选（agentId=null 表示共享）
+              .filter((project) => project.agentId === null || project.agentId === watchedAgentId)
+              .map((project) => ({
+                value: project.id,
+                label:
+                  project.runtime === null || project.runtime === ''
+                    ? project.name
+                    : project.runtime === SANDBOX_VARIANT_EMPTY
+                      ? `${project.name} · ${t('projects.runtimeEmpty')}`
+                      : `${project.name} · ${project.runtime}`,
+              }))}
             showSearch
             optionFilterProp="label"
           />

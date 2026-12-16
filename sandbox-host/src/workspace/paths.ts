@@ -15,8 +15,8 @@ import { dirname, join, sep } from 'node:path'
 
 import { normalizeWorkspacePath } from '@doubulea/shared'
 
-/** 会话 id 的宿主目录名判据（与 `shared#hostWorkspaceConversationIdSchema` 同口径；点开头会落进 `.blobs` 内部目录） */
-const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
+/** 工作区 / 会话 id 的宿主目录名判据（与 `shared#hostWorkspaceIdSchema` 同口径；点开头会落进 `.blobs` 内部目录） */
+const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 
 export class WorkspacePathError extends Error {
   constructor(
@@ -29,18 +29,27 @@ export class WorkspacePathError extends Error {
   }
 }
 
-/** 校验会话 id（防 `../` 逃出 `{root}`）；非法 ⇒ 403（契约层已挡一次，这里防直连 host） */
+/** 校验工作区 id（防 `../` 逃出 `{root}`）；非法 ⇒ 403（契约层已挡一次，这里防直连 host） */
+export function assertWorkspaceId(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 120 || !WORKSPACE_ID_PATTERN.test(trimmed)) {
+    throw new WorkspacePathError(403, 'invalid-workspace-id', `非法的 workspaceId：${raw}`)
+  }
+  return trimmed
+}
+
+/** 校验 Skill 副本的会话 id（仍按会话键；与工作区判据同一形状） */
 export function assertConversationId(raw: string): string {
   const trimmed = raw.trim()
-  if (trimmed.length === 0 || trimmed.length > 120 || !CONVERSATION_ID_PATTERN.test(trimmed)) {
+  if (trimmed.length === 0 || trimmed.length > 120 || !WORKSPACE_ID_PATTERN.test(trimmed)) {
     throw new WorkspacePathError(403, 'invalid-conversation-id', `非法的 conversationId：${raw}`)
   }
   return trimmed
 }
 
-/** 一个会话的 canonical 工作区目录（宿主绝对路径） */
-export function workspaceDirOf(root: string, conversationId: string): string {
-  return join(root, assertConversationId(conversationId))
+/** 一个工作区的 canonical 目录（宿主绝对路径） */
+export function workspaceDirOf(root: string, workspaceId: string): string {
+  return join(root, assertWorkspaceId(workspaceId))
 }
 
 export interface ResolvedWorkspacePath {
@@ -54,16 +63,16 @@ export interface ResolvedWorkspacePath {
  * @param allowRoot `true` 时允许空路径 = 工作区根本身（list / zip 用）
  * @throws WorkspacePathError 400（归一化失败）/ 403（realpath 逃逸）
  */
-export function resolveWorkspacePath(conversationRoot: string, rawPath: unknown, allowRoot = false): ResolvedWorkspacePath {
+export function resolveWorkspacePath(rootDir: string, rawPath: unknown, allowRoot = false): ResolvedWorkspacePath {
   const text = typeof rawPath === 'string' ? rawPath.trim() : ''
-  if (allowRoot && text === '') return { relative: '', absolute: conversationRoot }
+  if (allowRoot && text === '') return { relative: '', absolute: rootDir }
 
   const relative = normalizeWorkspacePath(rawPath)
   if (relative === null) {
     throw new WorkspacePathError(400, 'invalid-path', '工作区路径不合法（相对路径、无 `..`、长度 ≤ 1024）')
   }
-  const absolute = join(conversationRoot, relative)
-  assertRealPathInside(conversationRoot, absolute)
+  const absolute = join(rootDir, relative)
+  assertRealPathInside(rootDir, absolute)
   return { relative, absolute }
 }
 

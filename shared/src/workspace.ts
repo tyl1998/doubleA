@@ -135,18 +135,18 @@ export const WORKSPACE_BLOB_DIR = '.blobs'
 export const WORKSPACE_COLD_ROOT = 'workspaces'
 
 /**
- * 一个会话的冷备对象前缀（`workspaces/{conversationId}/blobs/`）。
+ * 一个工作区的冷备对象前缀（`workspaces/{workspaceId}/blobs/`）。
  *
  * ⚠️ **尾随 `/`** 是刻意的：`listObjectsV2(prefix)` 是**字符串前缀**匹配 —— 少了它，
  * `ws-1` 会把 `ws-10/...` 也列进来（跨会话误删）。
  */
-export function workspaceColdPrefix(conversationId: string): string {
-  return `${WORKSPACE_COLD_ROOT}/${conversationId}/blobs/`
+export function workspaceColdPrefix(workspaceId: string): string {
+  return `${WORKSPACE_COLD_ROOT}/${workspaceId}/blobs/`
 }
 
 /** 某个内容 hash 的冷备对象键（内容寻址；`workspaceColdPrefix` + sha256） */
-export function workspaceColdKey(conversationId: string, hash: string): string {
-  return `${workspaceColdPrefix(conversationId)}${hash}`
+export function workspaceColdKey(workspaceId: string, hash: string): string {
+  return `${workspaceColdPrefix(workspaceId)}${hash}`
 }
 
 /**
@@ -156,6 +156,8 @@ export function workspaceColdKey(conversationId: string, hash: string): string {
  * 口径与理由见 `docs/子方案/Code模式工作区.md` §五之二 3：依赖目录不进文件树 / 配额 / 冷备 / 产物。
  */
 export const WORKSPACE_DEPENDENCY_DIRS: readonly string[] = [
+  // P1-26e：`/work/.doubulea-env` 是环境续接的包管理器前缀/缓存根（五语言共享），与既有依赖目录同罪
+  '.doubulea-env',
   'node_modules',
   'bower_components',
   'venv',

@@ -282,7 +282,7 @@ export function DocumentTable({ kbId, documents, rebuildRequired = false, onReup
           documents.length > 20 ? { pageSize: 20, showSizeChanger: false, showTotal: (n) => t('docTable.total', { count: n }) } : false
         }
         locale={{ emptyText: t('docTable.emptyTable') }}
-        scroll={{ x: 900 }}
+        scroll={{ x: 900, y: 460 }}
       />
 
       {/* 重命名弹窗（2026-10-16）：整表一个，`renameTarget` 决定打开与目标 */}

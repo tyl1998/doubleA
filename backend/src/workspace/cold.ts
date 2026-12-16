@@ -2,14 +2,14 @@
  * 工作区 **S3 冷备与恢复**（P1-9 · P5 · R3）—— 内容寻址的字节冷备 + 换机/重建还原
  *
  * 依据：`docs/子方案/Code模式工作区.md` §四 4（同步/恢复/GC 三个时机）、§三（S3 键规则
- *      `workspaces/{conversationId}/blobs/{sha256}`）、§十三 已决 7（`.git` 进冷备）、
+ *      `workspaces/{workspaceId}/blobs/{sha256}`）、§十三 已决 7（`.git` 进冷备）、
  *      §十二 P5（"容器回收后工作区仍在；宿主迁移后从 S3 重建"）。
  *
  * ─────────────────────────────────────────────────────────────────────
  * 与 `blob.ts`（本地历史字节）的关系：这是它的 **S3 另一半**
  * ─────────────────────────────────────────────────────────────────────
  * `blob.ts` 把"将要被覆盖/删除的旧字节"按 sha256 落到**宿主本地**（P4 R2 撤销本轮据此）。
- * 本模块把**同一批内容**再镜像到 S3：`workspaces/{conversationId}/blobs/{sha256}`。两条线
+ * 本模块把**同一批内容**再镜像到 S3：`workspaces/{workspaceId}/blobs/{sha256}`。两条线
  * 共用"内容寻址"这一条判据 ⇒ 冷备对象即历史字节对象的远端副本，恢复只需按 hash 取字节。
  *
  * ⚠️ **上行是异步去抖的（尽力而为）**：写盘是热路径，不该等一个跨网络的对象存储往返
@@ -33,7 +33,7 @@ import { ensureWorkspaceDir, writeWorkspaceBytes } from './store.js'
 
 /** 一次待上行的内容（按对象键去重） */
 interface PendingBackup {
-  conversationId: string
+  workspaceId: string
   hash: string
   data: Buffer
 }
@@ -50,10 +50,10 @@ let flushTimer: NodeJS.Timeout | undefined
  * 由工作区服务（`service.ts`）在**每次内容版本落盘后**调用 —— 覆盖写 / 删除前的**旧**内容与
  * **新**内容都各自会被排队 ⇒ 任一历史版本都能在 S3 找到。
  */
-export function scheduleWorkspaceBlobBackup(conversationId: string, hash: string, data: Buffer): void {
-  const key = workspaceColdKey(conversationId, hash)
+export function scheduleWorkspaceBlobBackup(workspaceId: string, hash: string, data: Buffer): void {
+  const key = workspaceColdKey(workspaceId, hash)
   if (backedUpKeys.has(key)) return
-  pendingBackups.set(key, { conversationId, hash, data })
+  pendingBackups.set(key, { workspaceId, hash, data })
   if (flushTimer === undefined) {
     flushTimer = setTimeout(() => {
       flushTimer = undefined
@@ -69,17 +69,17 @@ export function scheduleWorkspaceBlobBackup(conversationId: string, hash: string
  *
  * @returns 尝试上行 / 成功上行的条数（`uploaded` 不含"对象已存在、跳过"的）
  */
-export async function flushWorkspaceColdBackups(conversationId?: string): Promise<{ attempted: number; uploaded: number }> {
+export async function flushWorkspaceColdBackups(workspaceId?: string): Promise<{ attempted: number; uploaded: number }> {
   if (flushTimer !== undefined) {
     clearTimeout(flushTimer)
     flushTimer = undefined
   }
-  const prefix = conversationId === undefined ? undefined : workspaceColdPrefix(conversationId)
+  const prefix = workspaceId === undefined ? undefined : workspaceColdPrefix(workspaceId)
   const batch = [...pendingBackups.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix))
   for (const [key] of batch) pendingBackups.delete(key)
   let uploaded = 0
   for (const [, item] of batch) {
-    if (await backupWorkspaceBlob(item.conversationId, item.hash, item.data)) uploaded += 1
+    if (await backupWorkspaceBlob(item.workspaceId, item.hash, item.data)) uploaded += 1
   }
   return { attempted: batch.length, uploaded }
 }
@@ -92,8 +92,8 @@ export async function flushWorkspaceColdBackups(conversationId?: string): Promis
  *   ② 记进本进程的"已上行"集合（省后续 HEAD 探测）；
  *   ③ 回填 `workspace_files` / `workspace_file_versions` 的 `s3Key`（可观测：这一版是否已冷备）。
  */
-export async function backupWorkspaceBlob(conversationId: string, hash: string, data: Buffer): Promise<boolean> {
-  const key = workspaceColdKey(conversationId, hash)
+export async function backupWorkspaceBlob(workspaceId: string, hash: string, data: Buffer): Promise<boolean> {
+  const key = workspaceColdKey(workspaceId, hash)
   if (backedUpKeys.has(key)) return false
   const logger = getLogger()
   try {
@@ -104,23 +104,23 @@ export async function backupWorkspaceBlob(conversationId: string, hash: string, 
       await s3.putObject(bucket, key, data, data.byteLength, { 'Content-Type': 'application/octet-stream' })
     }
     backedUpKeys.add(key)
-    await backfillS3Key(conversationId, hash, key)
+    await backfillS3Key(workspaceId, hash, key)
     return true
   } catch (error) {
-    logger.warn({ err: error, conversationId, hash }, '工作区冷备上行失败（内容仍在宿主本地，下次再试）')
+    logger.warn({ err: error, workspaceId, hash }, '工作区冷备上行失败（内容仍在宿主本地，下次再试）')
     return false
   }
 }
 
 /** 回填 `s3Key`（对象键可由内容 hash 推导，回填只为"这一版是否已冷备"在库结构上可查） */
-async function backfillS3Key(conversationId: string, hash: string, key: string): Promise<void> {
+async function backfillS3Key(workspaceId: string, hash: string, key: string): Promise<void> {
   const prisma = getPrisma()
   await prisma.workspaceFile.updateMany({
-    where: { conversationId, contentHash: hash, s3Key: null },
+    where: { workspaceId: workspaceId, contentHash: hash, s3Key: null },
     data: { s3Key: key },
   })
   await prisma.workspaceFileVersion.updateMany({
-    where: { contentHash: hash, s3Key: null, file: { conversationId } },
+    where: { contentHash: hash, s3Key: null, file: { workspaceId: workspaceId } },
     data: { s3Key: key },
   })
 }
@@ -148,34 +148,34 @@ const restoreInflight = new Map<string, Promise<WorkspaceRestoreReport>>()
  * ⚠️ 调用方只在"目录缺失/为空"时调（见 `service#ensureWorkspace` 的判据）；这里不再自判，
  *    以免"目录里有一部分内容"时把缺的部分当正常并静默不回填。
  */
-export function restoreWorkspaceFromCold(conversationId: string): Promise<WorkspaceRestoreReport> {
-  const existing = restoreInflight.get(conversationId)
+export function restoreWorkspaceFromCold(workspaceId: string): Promise<WorkspaceRestoreReport> {
+  const existing = restoreInflight.get(workspaceId)
   if (existing !== undefined) return existing
-  const promise = doRestoreWorkspaceFromCold(conversationId).finally(() => {
-    restoreInflight.delete(conversationId)
+  const promise = doRestoreWorkspaceFromCold(workspaceId).finally(() => {
+    restoreInflight.delete(workspaceId)
   })
-  restoreInflight.set(conversationId, promise)
+  restoreInflight.set(workspaceId, promise)
   return promise
 }
 
-async function doRestoreWorkspaceFromCold(conversationId: string): Promise<WorkspaceRestoreReport> {
+async function doRestoreWorkspaceFromCold(workspaceId: string): Promise<WorkspaceRestoreReport> {
   const report: WorkspaceRestoreReport = { restored: 0, missing: 0, failed: 0, skipped: 0 }
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId, deletedAt: null },
+    where: { workspaceId: workspaceId, deletedAt: null },
     select: { path: true, contentHash: true, mime: true, size: true },
   })
   const plan = planWorkspaceRestore(rows)
   report.skipped = plan.skipped.length
   if (plan.items.length === 0) return report
 
-  const rootPath = workspaceDirOf(config.workspace.root, conversationId)
+  const rootPath = workspaceDirOf(config.workspace.root, workspaceId)
   await ensureWorkspaceDir(rootPath)
   const bucket = config.s3.bucket
   const s3 = getS3Client()
 
   for (const item of plan.items) {
     try {
-      const key = workspaceColdKey(conversationId, item.hash)
+      const key = workspaceColdKey(workspaceId, item.hash)
       let bytes: Buffer
       try {
         // ⚠️ `getObject` 对不存在的键**不在 await 时抛错**（错误发生在读流时，同产物取流口径）
@@ -192,10 +192,10 @@ async function doRestoreWorkspaceFromCold(conversationId: string): Promise<Works
       report.restored += 1
     } catch (error) {
       report.failed += 1
-      getLogger().warn({ err: error, conversationId, path: item.path }, '工作区冷备恢复：文件还原失败（继续其余）')
+      getLogger().warn({ err: error, workspaceId, path: item.path }, '工作区冷备恢复：文件还原失败（继续其余）')
     }
   }
-  getLogger().info({ conversationId, ...report }, '工作区冷备恢复完成')
+  getLogger().info({ workspaceId, ...report }, '工作区冷备恢复完成')
   return report
 }
 
@@ -219,14 +219,14 @@ export interface WorkspaceColdDeleteReport {
  *   返回 `failed: true`，调用方**保留 DB 行**、下一轮再试 —— 否则会留下"行没了、对象还在"的暗账。
  *   桶不存在 ⇒ 没有对象可删，不算失败（`failed: false`）。
  */
-export async function deleteWorkspaceColdBlobs(conversationId: string): Promise<WorkspaceColdDeleteReport> {
+export async function deleteWorkspaceColdBlobs(workspaceId: string): Promise<WorkspaceColdDeleteReport> {
   const logger = getLogger()
   const bucket = config.s3.bucket
   try {
     const s3 = getS3Client()
     if (!(await s3.bucketExists(bucket))) return { removed: 0, failed: false }
     const names: string[] = []
-    const stream = s3.listObjectsV2(bucket, workspaceColdPrefix(conversationId), true)
+    const stream = s3.listObjectsV2(bucket, workspaceColdPrefix(workspaceId), true)
     for await (const item of stream) {
       if (typeof item.name === 'string' && item.name !== '') names.push(item.name)
     }
@@ -234,12 +234,12 @@ export async function deleteWorkspaceColdBlobs(conversationId: string): Promise<
     const results = await s3.removeObjects(bucket, names)
     const failed = results.filter((entry) => entry != null && entry.Error != null).length
     if (failed > 0) {
-      logger.warn({ conversationId, failed }, '工作区冷备清理：部分对象删除失败（保留行，下一轮再试）')
+      logger.warn({ workspaceId, failed }, '工作区冷备清理：部分对象删除失败（保留行，下一轮再试）')
       return { removed: names.length - failed, failed: true }
     }
     return { removed: names.length, failed: false }
   } catch (error) {
-    logger.warn({ err: error, conversationId }, '工作区冷备清理失败（保留行，下一轮再试）')
+    logger.warn({ err: error, workspaceId }, '工作区冷备清理失败（保留行，下一轮再试）')
     return { removed: 0, failed: true }
   }
 }
@@ -251,8 +251,8 @@ export async function deleteWorkspaceColdBlobs(conversationId: string): Promise<
  *   · 不丢 `pendingBackups` ⇒ 去抖定时器稍后仍会把这批内容传上去（刚删完 S3 又冒出来）；
  *   · 不清 `backedUpKeys` ⇒ 将来同内容的工作区会以为"已上行"而**跳过上传**（S3 缺对象）。
  */
-export function dropPendingWorkspaceBackups(conversationId: string): void {
-  const prefix = workspaceColdPrefix(conversationId)
+export function dropPendingWorkspaceBackups(workspaceId: string): void {
+  const prefix = workspaceColdPrefix(workspaceId)
   for (const key of [...pendingBackups.keys()]) {
     if (key.startsWith(prefix)) pendingBackups.delete(key)
   }

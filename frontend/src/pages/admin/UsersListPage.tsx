@@ -326,7 +326,7 @@ export function UsersListPage() {
           />
         </div>
       ) : (
-        <div className="card">
+        <div className="card list-shell__table-card">
           <Table<UserListItem>
             rowKey="id"
             size="middle"
@@ -335,7 +335,7 @@ export function UsersListPage() {
             // 加载态由页面骨架屏承担，这里不再叠一层 AntD 遮罩转圈
             loading={false}
             pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('users.total', { count }) }}
-            scroll={{ x: 1000 }}
+            scroll={{ x: 1000, y: 'calc(100vh - 380px)' }}
           />
         </div>
       )}
@@ -360,16 +360,18 @@ export function UsersListPage() {
 
   return (
     <>
-      {head}
+      <div className="list-shell">
+        {head}
 
-      <Tabs
-        activeKey={tab}
-        onChange={(key) => setTab(key as 'users' | 'groups')}
-        items={[
-          { key: 'users', label: t('users.tabUsers'), children: usersTab },
-          { key: 'groups', label: t('users.tabGroups'), children: <UserGroupsPanel /> },
-        ]}
-      />
+        <Tabs
+          activeKey={tab}
+          onChange={(key) => setTab(key as 'users' | 'groups')}
+          items={[
+            { key: 'users', label: t('users.tabUsers'), children: usersTab },
+            { key: 'groups', label: t('users.tabGroups'), children: <UserGroupsPanel /> },
+          ]}
+        />
+      </div>
 
       <UserFormModal
         user={null}

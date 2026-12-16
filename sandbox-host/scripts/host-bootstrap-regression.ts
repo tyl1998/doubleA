@@ -91,8 +91,8 @@ function makeManifest(overrides: { release?: string; platforms?: string[]; signe
   const contracts = {
     agent: overrides.contracts?.agent ?? [1],
     sandboxSpec: overrides.contracts?.sandboxSpec ?? 1,
-    // f-1 起本 host 实现 hostApi=8 ⇒ 夹具必须声明 8（声明更旧会被当作契约偏斜拒启，见 B9）
-    hostApi: overrides.contracts?.hostApi ?? 8,
+    // P1-26b 起本 host 实现 hostApi=9 ⇒ 夹具必须声明 9（声明更旧会被当作契约偏斜拒启，见 B9）
+    hostApi: overrides.contracts?.hostApi ?? 9,
     buildApi: 1,
   }
   return {
@@ -269,10 +269,10 @@ async function main(): Promise<void> {
     const baseShapeCheck = releaseManifestSchema.safeParse(sneaked).success
     check('B3 zod 已在形状层挡住坏 digest（host 的 bad-digest 是第二道闸）', baseShapeCheck && loadManifest({ text: JSON.stringify(sneaked), source: 'memory', requireSignature: false }).ok, baseShapeCheck)
 
-    const ahead = loadManifest({ text: JSON.stringify(makeManifest({ contracts: { hostApi: 9 } })), source: 'memory', requireSignature: true })
+    const ahead = loadManifest({ text: JSON.stringify(makeManifest({ contracts: { hostApi: 10 } })), source: 'memory', requireSignature: true })
     check('B4 manifest 契约比 host 新 ⇒ 仍读（只 warning，向后兼容）', ahead.ok && ahead.warnings.length > 0, ahead.ok ? ahead.warnings : ahead.detail)
 
-    // f-1 起 host 实现 hostApi=8：声明 5 的旧 manifest 必须**明确拒绝**（不是静默按 5 解释）
+    // P1-26b 起 host 实现 hostApi=9：声明 5 的旧 manifest 必须**明确拒绝**（不是静默按 5 解释）
     const behind = loadManifest({ text: JSON.stringify(makeManifest({ contracts: { hostApi: 5 } })), source: 'memory', requireSignature: true })
     // 再验**退一版**：声明 1（更旧的）同样被拒 —— 判据是"低于本 host"，不是"差正好一版"
     check('B9 manifest 的 hostApi 比 host 旧 ⇒ contract-ahead（拒绝，§十二）', !behind.ok && behind.reason === 'contract-ahead', behind.ok ? 'accepted' : behind.reason)

@@ -281,9 +281,10 @@ export function AgentsListPage() {
 
   return (
     <>
-      {head}
+      <div className="list-shell">
+        {head}
 
-      <div className="row row--wrap" style={{ marginBottom: 'var(--sp-5)' }}>
+        <div className="row row--wrap" style={{ marginBottom: 'var(--sp-5)' }}>
         <Input.Search
           allowClear
           value={keyword}
@@ -358,7 +359,7 @@ export function AgentsListPage() {
           />
         </div>
       ) : (
-        <div className="card">
+        <div className="card list-shell__table-card">
           <Table<AgentItem>
             rowKey="id"
             size="middle"
@@ -366,11 +367,12 @@ export function AgentsListPage() {
             dataSource={filtered}
             // 加载态已由 TableSkeleton 承担 ⇒ 这里不再叠一层 AntD 的遮罩转圈
             loading={false}
-            scroll={{ x: 1350 }}
+            scroll={{ x: 1350, y: 'calc(100vh - 340px)' }}
             pagination={{ pageSize: 20, showSizeChanger: false, showTotal: (count) => t('agents.pageTotal', { count }) }}
           />
         </div>
       )}
+      </div>
 
       <DeleteAgentModal agent={pendingDelete} onClose={() => setPendingDelete(null)} />
       <TransferOwnershipModal

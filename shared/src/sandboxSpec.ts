@@ -74,8 +74,12 @@ export const SANDBOX_CONTRACTS = Object.freeze({
    *
    * 8（P1-25f-1）：制品 GC —— 新增 `POST /host/artifacts/gc`（控制面下发动态 runtime 存活集，
    * host 按 manifest + 容器 label 引用计数回收 runtime / toolbox / agent）。旧 host 恒 501。
+   *
+   * 9（P1-26b）：工作区归属键泛化 —— `/host/workspace/*` 的入参由 `conversationId` 改为
+   * `workspaceId`（目录 / `.blobs` / 冷备键 / watcher 回调 / GC / flush）；Skill 副本仍按会话。
+   * 旧 v8 host 会被契约闸挡下（不静默写错目录）。
    */
-  hostApi: 8,
+  hostApi: 9,
   buildApi: 1,
 })
 
@@ -262,6 +266,100 @@ export const SANDBOX_SPEC_AGENT_UID = 10_001
 
 /** 容器内 skill 宿主副本的只读挂载点（与 v1 `SANDBOX_SKILLS_DIR` 同值；`$HOME/.skills`） */
 export const SANDBOX_SPEC_SKILLS_DIR = `${SANDBOX_SPEC_USER_HOME}/.skills`
+
+// ───────────────────────────── 环境续接（/work/.doubulea-env，P1-26e）─────────────────────────────
+
+/**
+ * 环境续接根目录的**目录名**（工作区相对；`/work` 下）。
+ *
+ * ★ 这是"装到工作区、跨会话续接"的唯一载体：五种语言（Node / Python / Java / Go / Rust）的
+ *   包管理器前缀与缓存都重定向到它，容器仍一次性，只有 `/work` 持久（设计稿 §4.6）。
+ * ★ 它同时**必须**进 `WORKSPACE_DEPENDENCY_DIRS`（不进索引 / 配额 / 产物 / 冷备，watcher 跳过）——
+ *   否则一装依赖就会把几万条文件拉进索引、把源码配额吃满、把冷备塞爆。
+ */
+export const SANDBOX_ENV_DIR = '.doubulea-env'
+
+/** 容器内环境续接根（`/work/.doubulea-env`）；所有重定向变量的值都以它为根 */
+export const SANDBOX_ENV_ROOT = `${SANDBOX_SPEC_WORK_DIR}/${SANDBOX_ENV_DIR}`
+
+/** 约定的 venv 目录（`/work/.venv`）—— 存在即自动进 `PATH`（用户 `python -m venv /work/.venv` 后可直接用） */
+export const SANDBOX_VENV_DIR = `${SANDBOX_SPEC_WORK_DIR}/.venv`
+
+/**
+ * 以 {@link SANDBOX_ENV_ROOT} 为根的**相对路径**变量表（值会被拼成绝对路径）。
+ *
+ * 依据设计稿 §4.6 的五语言表；本表是**唯一一份**（host / 后端 / 回归共用），不写死在 `spec.ts`。
+ * ⚠️ `PIP_USER` / `MAVEN_OPTS` 不是「根 + 子路径」形态，分别在 {@link sandboxEnvContinuation} 里单列。
+ */
+export const SANDBOX_ENV_RELATIVE_VARS = Object.freeze({
+  // Node：`npm i -g` / npx 缓存 / pnpm / yarn / corepack（本地 `npm i` 本就落 `/work/node_modules`）
+  NPM_CONFIG_PREFIX: 'node',
+  NPM_CONFIG_CACHE: 'cache/npm',
+  PNPM_HOME: 'pnpm',
+  YARN_CACHE_FOLDER: 'cache/yarn',
+  YARN_GLOBAL_FOLDER: 'node',
+  COREPACK_HOME: 'node/corepack',
+  // Python：`pip install` 落 `py/`，pip / uv 缓存进工作区；toolbox 的 python3 刻意不带 pip（需 python runtime 变体）
+  PYTHONUSERBASE: 'py',
+  PIP_CACHE_DIR: 'cache/pip',
+  UV_CACHE_DIR: 'cache/uv',
+  UV_PYTHON_INSTALL_DIR: 'uv-python',
+  // Java：Maven 本地仓库 / Gradle 缓存 / SDKMAN 装的 JDK 全进工作区（`JAVA_HOME` 仍指镜像 JDK）
+  GRADLE_USER_HOME: 'gradle',
+  SDKMAN_DIR: 'sdkman',
+  // Go：`go install` 落 `bin`，模块 / 构建缓存进工作区
+  GOPATH: 'go',
+  GOMODCACHE: 'go/pkg/mod',
+  GOCACHE: 'cache/go-build',
+  GOBIN: 'bin',
+  // Rust：`cargo install` 落 `cargo/bin`
+  CARGO_HOME: 'cargo',
+  RUSTUP_HOME: 'rustup',
+} as const)
+
+/** Maven 本地仓库相对 `SANDBOX_ENV_ROOT` 的子路径（要拼进 `MAVEN_OPTS=-Dmaven.repo.local=<abs>`） */
+export const SANDBOX_ENV_MAVEN_REPO = 'm2/repository'
+
+/**
+ * 要被**前置进 `PATH`** 的环境 bin 目录（相对 {@link SANDBOX_ENV_ROOT}）；
+ * 另外还会追加约定的 {@link SANDBOX_VENV_DIR}`/bin`。
+ *
+ * ⚠️ 顺序有意义（左优先）：`bin` 同时承载 `go install`（`GOBIN`）与其它全局可执行。
+ */
+export const SANDBOX_ENV_BIN_DIRS = Object.freeze(['bin', 'node/bin', 'pnpm', 'py/bin', 'cargo/bin'] as const)
+
+/**
+ * 环境续接要注入容器的**完整 env**（纯函数，唯一构造处）。
+ *
+ * 值全部是绝对路径（以 {@link SANDBOX_ENV_ROOT} 为根），另含两处非路径项：
+ * · `PIP_USER=1` —— 让**系统级** `pip install` 落 `PYTHONUSERBASE`（`py/`）而不是只读 rootfs；
+ * · `MAVEN_OPTS=-Dmaven.repo.local=<abs>` —— Maven 本地仓库进工作区。
+ *
+ * ⚠️ **venv 里必须去掉 `PIP_USER`**：`python -m venv` 后 `PIP_USER=1` 会让 `pip install` 报
+ *   "Can not perform a '--user' install ... in this virtualenv"。本仓不改镜像分层（无 `pip` shim），
+ *   故取设计稿给出的"文档约定"口径：**在 venv 内显式 `PIP_USER=0`**（见设计稿 §4.6 的说明）。
+ */
+export function sandboxEnvContinuation(): Record<string, string> {
+  const root = SANDBOX_ENV_ROOT
+  const env: Record<string, string> = {}
+  for (const [name, sub] of Object.entries(SANDBOX_ENV_RELATIVE_VARS)) {
+    env[name] = `${root}/${sub}`
+  }
+  env.PIP_USER = '1'
+  env.MAVEN_OPTS = `-Dmaven.repo.local=${root}/${SANDBOX_ENV_MAVEN_REPO}`
+  return env
+}
+
+/**
+ * 环境续接要**前置进 `PATH`** 的 bin 目录（绝对路径，含约定的 `/work/.venv/bin`）。
+ * 调用方（`buildSandboxHostSpec`）把它排在 toolbox / pi-tools 之后、系统目录之前。
+ */
+export function sandboxEnvPathPrefix(): string[] {
+  return [
+    ...SANDBOX_ENV_BIN_DIRS.map((dir) => `${SANDBOX_ENV_ROOT}/${dir}`),
+    `${SANDBOX_VENV_DIR}/bin`,
+  ]
+}
 
 /** 一条 bind 挂载（host 只接受 bind，**不接受具名卷** —— 设计稿 §8.1） */
 export const sandboxMountSchema = z.object({

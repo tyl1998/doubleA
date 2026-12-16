@@ -241,8 +241,11 @@ export function useRecallLastRound(agentId: string) {
  *
  * 返回**裸 `ConversationItem`**（见文件头的信封表）。
  */
-export function createConversation(agentId: string): Promise<ConversationItem> {
-  return request<ConversationItem>('/api/conversations', { method: 'POST', body: { agentId } })
+export function createConversation(agentId: string, projectId?: string): Promise<ConversationItem> {
+  return request<ConversationItem>('/api/conversations', {
+    method: 'POST',
+    body: projectId === undefined ? { agentId } : { agentId, projectId },
+  })
 }
 
 // ───────────────────────────── 消息历史（游标分页） ─────────────────────────────

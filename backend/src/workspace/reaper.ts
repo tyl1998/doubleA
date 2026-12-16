@@ -20,7 +20,7 @@
  * §八 明写"本地目录 + DB 行 + S3 冷备一起收"。⚠️ **S3 对象删成功才删行**（与 `reapExpiredArtifacts`
  * 同款纪律）：冷备删失败则**保留行**、下一轮再试 —— 否则会留下"行没了、对象还在"的暗账。
  *
- * ⚠️ 单机形态下目录名 = conversationId（UUID）。非 UUID 名的目录**不是我们的**，一律跳过
+ * ⚠️ 单机形态下目录名 = workspaceId（旧数据 = conversationId，均为 UUID）。非 UUID 名的目录**不是我们的**，一律跳过
  * （与沙箱"只删带 role 标签的"是同一条纪律：判据要能回答"这东西是不是我的"）。
  *
  * ⚠️ **有活体容器时不删**（{@link hasActiveSandbox}）：容器把工作区 bind mount 成 `/work`，
@@ -30,7 +30,7 @@
 import { config } from '../config.js'
 import { getLogger } from '../infra/logger.js'
 import { getPrisma } from '../infra/prisma.js'
-import { clearSandboxOwner, readSandboxOwner } from '../sandbox/owner.js'
+import { clearWorkspaceOwnerFor, readWorkspaceOwner } from '../sandbox/owner.js'
 import { gcWorkspaceOnHost, resolveHostTarget } from '../sandbox/hostClient.js'
 import { dropPendingWorkspaceBackups } from './cold.js'
 import { workspaceRetentionCutoff } from './reapModel.js'
@@ -69,6 +69,20 @@ export interface WorkspaceRetentionReport {
   failed: number
 }
 
+/** 一次"软删项目工作区回收"的计数（P1-26c，观测 / 验收用） */
+export interface ProjectRetentionReport {
+  /** 回收截止时刻（ISO）：`projects.deleted_at < cutoff` 即到期 */
+  cutoff: string
+  /** 本轮扫到的到期项目数 */
+  scanned: number
+  /** 真的收掉项目工作区的项目数 */
+  removed: number
+  /** 因"还有活体容器"而跳过的项目数（下一轮再判） */
+  skippedActive: number
+  /** 回收失败、留待下一轮的项目数 */
+  failed: number
+}
+
 // 保留期判据（截止时刻 / 是否过期）在 `reapModel.ts`（纯函数，零 config 依赖）——
 // 这里 import 只为就近使用，不在此重定义（自证脚本 `workspace-regression` 直接测 reapModel）。
 
@@ -84,43 +98,70 @@ export interface WorkspaceRetentionReport {
  *
  * @returns `true` = 已清干净；`false` = 本地或 S3 删除失败、本轮放弃（下一轮重试）
  */
-async function purgeWorkspace(conversationId: string): Promise<boolean> {
+async function purgeWorkspace(workspaceId: string): Promise<boolean> {
   // §8.2：字节在 host 本机，控制面**不碰 FS** —— 下发清理计划等回执，回执成功后才删 DB 行。
-  return await purgeWorkspaceOnHost(conversationId)
+  return await purgeWorkspaceOnHost(workspaceId)
 }
 
-/** host 模式下的整份清理：控制面下发计划 → host 删本地 + `.blobs` + S3 → 回执 → 删 DB 行 */
-async function purgeWorkspaceOnHost(conversationId: string): Promise<boolean> {
-  stopWorkspaceWatcher(conversationId)
-  dropPendingWorkspaceBackups(conversationId)
-  const owner = await readSandboxOwner(conversationId).catch(() => undefined)
+/**
+ * **删除一个私有工作区**（行 + 目录 + 历史字节 + 冷备）—— 供 `removeConversation` 在
+ * "私有时删会话即删工作区"分支调用（P1-26c）。幂等：
+ *   · 工作区行不存在 ⇒ 返回 `false`（没什么可删；不是错误）；
+ *   · host / S3 删失败 ⇒ 返回 `false`，**保留行**（reaper 下一轮兜底）。
+ *
+ * ⚠️ 只用于 `project_id IS NULL` 的私有工作区；连续工作空间不随会话删除而回收。
+ */
+export async function purgeWorkspaceById(workspaceId: string): Promise<boolean> {
+  const row = await getPrisma().workspace.findUnique({ where: { id: workspaceId }, select: { id: true } })
+  if (row === null) return false
+  return await purgeWorkspaceOnHost(workspaceId)
+}
+
+/**
+ * 只在 host 侧删字节（目录 + `.blobs` + S3），**不动 DB 行、不撤销钉机**。回执成功返回
+ * `{ ok: true, hostId }`；否则 `{ ok: false }`（调用方保留行 / 下一轮重试）。
+ *
+ * 拆出来是为了让"项目工作区回收"能在删 DB 行之前**先释放会话引用**（见
+ * {@link reapExpiredProjects}）：`conversations.workspace_id` 是 `Restrict`，不清引用就删不掉行。
+ */
+async function gcWorkspaceBytesOnHost(workspaceId: string): Promise<{ ok: true; hostId: string } | { ok: false }> {
+  stopWorkspaceWatcher(workspaceId)
+  dropPendingWorkspaceBackups(workspaceId)
+  const owner = await readWorkspaceOwner(workspaceId).catch(() => undefined)
   if (owner === undefined) {
-    getLogger().warn({ conversationId }, '清理工作区：host 模式下没有钉机记录 ⇒ 无法定位 host（保留行，下一轮重试）')
-    return false
+    getLogger().warn({ workspaceId }, '清理工作区：host 模式下没有钉机记录 ⇒ 无法定位 host（保留行，下一轮重试）')
+    return { ok: false }
   }
   const host = await resolveHostTarget(owner).catch(() => undefined)
   if (host === undefined) {
-    getLogger().warn({ conversationId, hostId: owner }, '清理工作区：host 不在线 ⇒ 保留行，下一轮重试')
-    return false
+    getLogger().warn({ workspaceId, hostId: owner }, '清理工作区：host 不在线 ⇒ 保留行，下一轮重试')
+    return { ok: false }
   }
   let receipt: Awaited<ReturnType<typeof gcWorkspaceOnHost>>['items'][number] | undefined
   try {
     const result = await gcWorkspaceOnHost({
       host,
-      conversations: [{ conversationId, deleteLocal: true, deleteBlobs: true, deleteCold: true }],
+      workspaces: [{ workspaceId, deleteLocal: true, deleteBlobs: true, deleteCold: true }],
     })
-    receipt = result.items.find((item) => item.conversationId === conversationId)
+    receipt = result.items.find((item) => item.workspaceId === workspaceId)
   } catch (error) {
-    getLogger().warn({ err: error, conversationId, hostId: owner }, '清理工作区：host GC 调用失败（保留行，下一轮重试）')
-    return false
+    getLogger().warn({ err: error, workspaceId, hostId: owner }, '清理工作区：host GC 调用失败（保留行，下一轮重试）')
+    return { ok: false }
   }
   if (receipt === undefined || receipt.failed) {
-    getLogger().warn({ conversationId, hostId: owner, receipt }, '清理工作区：host 回执失败（保留行，下一轮重试）')
-    return false
+    getLogger().warn({ workspaceId, hostId: owner, receipt }, '清理工作区：host 回执失败（保留行，下一轮重试）')
+    return { ok: false }
   }
-  await getPrisma().workspace.deleteMany({ where: { conversationId } })
-  await clearSandboxOwner(conversationId).catch((error: unknown) => {
-    getLogger().warn({ err: error, conversationId }, '清理工作区后撤销钉机记录失败（TTL 会兜底）')
+  return { ok: true, hostId: owner }
+}
+
+/** host 模式下的整份清理：控制面下发计划 → host 删本地 + `.blobs` + S3 → 回执 → 删 DB 行 */
+async function purgeWorkspaceOnHost(workspaceId: string): Promise<boolean> {
+  const cleared = await gcWorkspaceBytesOnHost(workspaceId)
+  if (!cleared.ok) return false
+  await getPrisma().workspace.deleteMany({ where: { id: workspaceId } })
+  await clearWorkspaceOwnerFor(workspaceId, cleared.hostId).catch((error: unknown) => {
+    getLogger().warn({ err: error, workspaceId }, '清理工作区后撤销钉机记录失败（TTL 会兜底）')
   })
   return true
 }
@@ -135,6 +176,8 @@ async function purgeWorkspaceOnHost(conversationId: string): Promise<boolean> {
 export async function reapOrphanWorkspaceDirs(): Promise<WorkspaceReapReport> {
   // ★ 字节不在控制面盘上 —— 本地扫描只能看到空目录（删了会误伤 DB 行）。
   //   孤儿字节由 host 的周期对账 / 显式 GC 计划处理（§8.2「清理决策在控制面，执行在 host」）。
+  // ★ P1-26c：即便将来在此做孤儿对账，**绝不能按"没有会话"判死 `project_id IS NOT NULL`
+  //   的工作区** —— 项目工作区由项目行判死（`reapExpiredProjects`），不是"还有没有会话"。
   return { scanned: 0, removed: 0, removedBlobDirs: 0 }
 }
 
@@ -168,18 +211,22 @@ export async function reapExpiredWorkspaceDirs(
   const logger = getLogger()
 
   const expired = await getPrisma().workspace.findMany({
-    where: { updatedAt: { lt: cutoff } },
-    select: { conversationId: true },
+    // ★ P1-26c：会话私有工作区才归"会话保留期"管（`project_id IS NULL`）。
+    //   `project_id IS NOT NULL` 的连续工作空间是长期空间：不按"最后写入"到期，
+    //   只由 {@link reapExpiredProjects} 在**项目软删后**按独立保留期回收。
+    where: { updatedAt: { lt: cutoff }, projectId: null },
+    select: { id: true },
     orderBy: { updatedAt: 'asc' },
     take: WORKSPACE_REAP_MAX_PER_TICK,
   })
   report.scanned = expired.length
 
   for (const row of expired) {
-    const conversationId = row.conversationId
+    const workspaceId = row.id
     try {
+      const conversationIds = await conversationIdsForWorkspace(workspaceId)
       // v2 的 owner 是 hostId ⇒ 不再按"本实例"过滤；`purgeWorkspaceOnHost` 会按 owner 定位 host。
-      if (await hasActiveSandbox(conversationId)) {
+      if (await hasActiveSandbox(conversationIds)) {
         report.skippedActive += 1
         continue
       }
@@ -187,16 +234,16 @@ export async function reapExpiredWorkspaceDirs(
       //   到期**不等于**可以删。两条保护，任一命中就跳过这一轮：
       //   ① 该会话还有**未过期的产物**（`artifacts` 行）—— 产物是交付物，清掉工作区会让它读不到内容；
       //   ② 该会话有**用户手写过**的文件、且最近一次在保护期内 —— 手打的东西不该和中间产物同命。
-      const guard = await retentionGuard(conversationId, now)
+      const guard = await retentionGuard(workspaceId, conversationIds, now)
       if (guard !== undefined) {
         report.skippedProtected += 1
-        logger.info({ conversationId, reason: guard }, '工作区 reaper：到保留期但有保护，跳过（下轮再判）')
+        logger.info({ workspaceId, reason: guard }, '工作区 reaper：到保留期但有保护，跳过（下轮再判）')
         continue
       }
-      if (await purgeWorkspace(conversationId)) {
+      if (await purgeWorkspace(workspaceId)) {
         report.removed += 1
         logger.info(
-          { conversationId, cutoff: report.cutoff, retentionDays: config.workspace.retentionDays },
+          { workspaceId, cutoff: report.cutoff, retentionDays: config.workspace.retentionDays },
           '工作区 reaper：删掉超保留期工作区（会话仍在）',
         )
       } else {
@@ -204,13 +251,86 @@ export async function reapExpiredWorkspaceDirs(
       }
     } catch (error) {
       report.failed += 1
-      logger.warn({ err: error, conversationId }, '工作区 reaper：删超期工作区失败（下一轮再试）')
+      logger.warn({ err: error, workspaceId }, '工作区 reaper：删超期工作区失败（下一轮再试）')
     }
   }
 
   if (report.scanned > 0) {
     logger.info({ ...report }, '工作区保留期清理完成')
   }
+  return report
+}
+
+/**
+ * **软删项目工作区回收**（P1-26c）：`projects.deleted_at < now - PROJECT_WORKSPACE_RETENTION_DAYS`
+ * 且仍有工作区的项目 ⇒ 收掉它的工作区（目录 + `.blobs` + S3 冷备 + DB 行）。
+ *
+ * 与 {@link reapExpiredWorkspaceDirs} 的区别：
+ *   · 计时起点是 `projects.deleted_at`（软删那一刻），**不是** `workspaces.updated_at`；
+ *   · 只处理 `project_id IS NOT NULL` 的工作区（会话私有工作区不受项目保留期影响）。
+ *
+ * ⚠️ **先释放会话引用再删行**：`conversations.workspace_id` 是 `Restrict`，项目工作区可能仍被
+ *    若干历史运行会话引用。删字节成功后，在**同一个事务**里把这些会话的 `workspace_id` 置空
+ *    （它们此后按自身 id 解析成空私有工作区，不再指向已回收的项目目录），再删 `workspaces` 行。
+ *    会话行与消息**保留**（只是不再共享那份目录）。
+ * ⚠️ 有活体容器时跳过（下一轮再判）。回收失败（host/S3）保留行、下一轮重试（幂等）。
+ *
+ * @param options.now 注入"现在"（自证 / 测试用；缺省 = 真实时间）
+ */
+export async function reapExpiredProjects(options: { now?: Date } = {}): Promise<ProjectRetentionReport> {
+  const now = options.now ?? new Date()
+  const cutoff = workspaceRetentionCutoff(now, config.project.workspaceRetentionDays)
+  const report: ProjectRetentionReport = {
+    cutoff: cutoff.toISOString(),
+    scanned: 0,
+    removed: 0,
+    skippedActive: 0,
+    failed: 0,
+  }
+  const logger = getLogger()
+  const expired = await getPrisma().project.findMany({
+    where: { deletedAt: { lt: cutoff }, workspace: { isNot: null } },
+    select: { id: true, workspace: { select: { id: true } } },
+    orderBy: { deletedAt: 'asc' },
+    take: WORKSPACE_REAP_MAX_PER_TICK,
+  })
+  report.scanned = expired.length
+
+  for (const project of expired) {
+    const workspaceId = project.workspace?.id
+    if (workspaceId === undefined) continue
+    try {
+      const conversationIds = await conversationIdsForWorkspace(workspaceId)
+      if (await hasActiveSandbox(conversationIds)) {
+        report.skippedActive += 1
+        continue
+      }
+      // 先把字节删掉（host 回执成功才继续）；失败则保留行，下一轮重试
+      const cleared = await gcWorkspaceBytesOnHost(workspaceId)
+      if (!cleared.ok) {
+        report.failed += 1
+        continue
+      }
+      // 释放会话引用 + 删工作区行（同一事务；行删后 files/versions/events/claims 级联）
+      await getPrisma().$transaction([
+        getPrisma().conversation.updateMany({ where: { workspaceId }, data: { workspaceId: null } }),
+        getPrisma().workspace.deleteMany({ where: { id: workspaceId } }),
+      ])
+      await clearWorkspaceOwnerFor(workspaceId, cleared.hostId).catch((error: unknown) => {
+        logger.warn({ err: error, workspaceId }, '项目工作区回收后撤销钉机记录失败（TTL 会兜底）')
+      })
+      report.removed += 1
+      logger.info(
+        { projectId: project.id, workspaceId, cutoff: report.cutoff, retentionDays: config.project.workspaceRetentionDays },
+        '项目 reaper：删掉超保留期的软删项目工作区',
+      )
+    } catch (error) {
+      report.failed += 1
+      logger.warn({ err: error, projectId: project.id, workspaceId }, '项目 reaper：回收项目工作区失败（下一轮再试）')
+    }
+  }
+
+  if (report.scanned > 0) logger.info({ ...report }, '项目工作区保留期清理完成')
   return report
 }
 
@@ -265,6 +385,8 @@ function runReapTick(): void {
   ticking = (async () => {
     try {
       await reapExpiredWorkspaceDirs()
+      // P1-26c：会话私有工作区之外，再收"软删项目过独立保留期"的项目工作区。
+      await reapExpiredProjects()
     } catch (error) {
       // 一轮炸了不该让清理器停摆（下一轮继续）；但必须留 error 级痕迹
       getLogger().error({ err: error }, '工作区保留期清理出错（下一轮继续）')
@@ -290,19 +412,25 @@ function runReapTick(): void {
  * ⚠️ 跳过不是"永不回收"：产物到期后 `reapExpiredArtifacts` 会删行，保护自然解除；
  *   用户手写保护期也是滑动窗口。两者都不会让清理器停摆。
  */
-async function retentionGuard(conversationId: string, now: Date): Promise<'ARTIFACT_PRESENT' | 'USER_EDIT_PROTECTED' | undefined> {
-  const artifact = await getPrisma().artifact.findFirst({
-    where: { conversationId },
-    select: { id: true },
-  })
-  if (artifact !== null) return 'ARTIFACT_PRESENT'
+async function retentionGuard(
+  workspaceId: string,
+  conversationIds: readonly string[],
+  now: Date,
+): Promise<'ARTIFACT_PRESENT' | 'USER_EDIT_PROTECTED' | undefined> {
+  if (conversationIds.length > 0) {
+    const artifact = await getPrisma().artifact.findFirst({
+      where: { conversationId: { in: [...conversationIds] } },
+      select: { id: true },
+    })
+    if (artifact !== null) return 'ARTIFACT_PRESENT'
+  }
 
   const protectDays = config.workspace.retentionProtectUserEditDays
   if (protectDays <= 0) return undefined
   const userCutoff = new Date(now.getTime() - protectDays * 24 * 60 * 60 * 1000)
   const userEdit = await getPrisma().workspaceFile.findFirst({
     where: {
-      conversationId,
+      workspaceId,
       // `updated_by` 是**最近一次**写入者；用户保存过、且没被后来者覆盖的才算
       updatedBy: 'USER',
       deletedAt: null,
@@ -317,14 +445,27 @@ async function retentionGuard(conversationId: string, now: Date): Promise<'ARTIF
  * 该会话是否有**活体沙箱**（`RUNNING` ∪ 宽限期内的 `CREATING`）—— 有则工作区正被容器 bind mount，
  * 不能删。这与沙箱对账器的"本轮活着的会话"同款判据（`sandbox/reaper.ts#collectLiveConversations`）。
  */
-async function hasActiveSandbox(conversationId: string): Promise<boolean> {
+async function hasActiveSandbox(conversationIds: readonly string[]): Promise<boolean> {
+  if (conversationIds.length === 0) return false
   const cutoff = new Date(Date.now() - config.sandbox.createGraceSec * 1000)
   const row = await getPrisma().sandbox.findFirst({
     where: {
-      conversationId,
+      conversationId: { in: [...conversationIds] },
       OR: [{ status: 'RUNNING' }, { status: 'CREATING', createdAt: { gte: cutoff } }],
     },
     select: { id: true },
   })
   return row !== null
+}
+
+/**
+ * 工作区 → 引用它的会话（P1-26b）。旧数据的 `conversations.workspace_id` 为空，工作区名 = 会话 id
+ * ⇒ 两个来源都查，供"活体容器 / 产物保护"这类**会话级**判据使用。
+ */
+async function conversationIdsForWorkspace(workspaceId: string): Promise<string[]> {
+  const rows = await getPrisma().conversation.findMany({
+    where: { OR: [{ workspaceId }, { id: workspaceId }] },
+    select: { id: true },
+  })
+  return rows.map((row) => row.id)
 }

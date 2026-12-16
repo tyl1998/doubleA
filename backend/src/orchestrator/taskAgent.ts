@@ -11,9 +11,9 @@
  *  ① ensureSandbox(conversationId)   → 排队位次 ⇒ `queued` 事件 + `/active` 快照
  *  ② getSandboxRpc(...)              → 一个会话一条桥，与容器同寿命（P0-3-5）
  *  ③ onEvent(map.ts)                 → 引擎事件 ⇒ `delta` / `thinking` / `tool_call{kind:SANDBOX}`
- *  ③.4 写会话记忆 + 前置阅读指令   → `memoryDoc.ts`（块 1）：写 /work/.doubulea/memory.md，
+ *  ③.4 写会话记忆 + 前置阅读指令   → `memoryDoc.ts`（块 1）：写 /work/.doubulea/runs/{conversationId}/memory.md，
  *                                     有内容时在这轮 prompt 前加一句"先读它"（落库仍是用户原文）
- *  ③.4 写会话记忆 + 前置阅读指令   → `memoryDoc.ts`（块 1）：写 /work/.doubulea/memory.md，
+ *  ③.4 写会话记忆 + 前置阅读指令   → `memoryDoc.ts`（块 1）：写 /work/.doubulea/runs/{conversationId}/memory.md，
  *                                     有内容时在这轮 prompt 前加一句"先读它"（落库仍是用户原文）
  *  ③.5 reconcile + 记轮次起点        → 把 setup 写（记忆文档 / 附件）对账进工作区索引，再记窗口起点
  *                                     （P1-9 · R4：产物判据 = 本轮工作区变更集，起点 = 窗口左界）
@@ -207,6 +207,7 @@ import {
   reconcileWorkspaceOnce,
   subscribeWorkspaceEvents,
   workspaceEditSteerMessage,
+  workspaceIdOfConversation,
 } from '../workspace/index.js'
 import { ChatStoppedError, abortReasonOf, type ChatProducer } from './sse.js'
 
@@ -671,7 +672,8 @@ export const taskAgentProducer: ChatProducer = async (input) => {
         round.steers = round.steers.filter((item) => !queued.has(item.message))
         void engine.clearQueue()
       })
-      unsubscribeWorkspaceEdits = subscribeWorkspaceEvents(conversationId, (event) => {
+      const eventWorkspaceId = await workspaceIdOfConversation(conversationId)
+      unsubscribeWorkspaceEdits = subscribeWorkspaceEvents(eventWorkspaceId, (event) => {
         const steerMessage = workspaceEditSteerMessage(event)
         if (steerMessage !== null) void engine.steer(steerMessage)
       })
@@ -705,11 +707,11 @@ export const taskAgentProducer: ChatProducer = async (input) => {
       if (!handle.reused) {
         try {
           const memory = await buildMemoryDoc(conversationId)
-          await writeMemoryDoc(handle.containerId, memory.markdown)
+          await writeMemoryDoc(handle.containerId, conversationId, memory.markdown)
           // 确有内容 ⇒ 让引擎先读它。
           // ⚠️ 只改发给引擎的那份；落库仍是 `content` 原文（见 engineContent 的注释）。
           if (memory.hasContent) {
-            engineContent = `${memoryDocReadInstruction()}\n\n${content}`
+            engineContent = `${memoryDocReadInstruction(conversationId)}\n\n${content}`
           }
         } catch (error) {
           logger.warn(

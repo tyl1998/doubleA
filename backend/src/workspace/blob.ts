@@ -16,7 +16,7 @@
  *    仍属 P5；本批先落"宿主本地可还原"，兑现「撤销本轮」。（多机下换机重建仍需 S3，见 §十六 E）
  *
  * ─────────────────────────────────────────────────────────────────────
- * 放在**会话目录之外**（`{root}/.blobs/{conversationId}/{sha256}`）
+ * 放在**会话目录之外**（`{root}/.blobs/{workspaceId}/{sha256}`）
  * ─────────────────────────────────────────────────────────────────────
  * 会话目录会被 bind mount 进容器 `/work`、也会被产物扫描 `find /work` 看到。放到它外面，
  * 这三个出口（容器可见 / 产物候选 / 工作区内容）就**天然都不包含** blob —— 不用额外加排除规则。
@@ -31,19 +31,19 @@ import { WORKSPACE_BLOB_DIR } from '@doubulea/shared'
 import { getLogger } from '../infra/logger.js'
 
 /**
- * blob 根目录名（`{WORKSPACE_ROOT}/.blobs/{conversationId}/…`；见文件头）。
+ * blob 根目录名（`{WORKSPACE_ROOT}/.blobs/{workspaceId}/…`；见文件头）。
  * 判据本体在 `shared/src/workspace.ts`（P1-25d-1 起 host 也按同一位置读写历史字节），这里转出口。
  */
 export { WORKSPACE_BLOB_DIR }
 
 /** 一个会话的 blob 目录（绝对路径） */
-export function workspaceBlobDirOf(root: string, conversationId: string): string {
-  return join(root, WORKSPACE_BLOB_DIR, conversationId)
+export function workspaceBlobDirOf(root: string, workspaceId: string): string {
+  return join(root, WORKSPACE_BLOB_DIR, workspaceId)
 }
 
 /** 某个内容 hash 的 blob 绝对路径 */
-export function workspaceBlobPathOf(root: string, conversationId: string, hash: string): string {
-  return join(workspaceBlobDirOf(root, conversationId), hash)
+export function workspaceBlobPathOf(root: string, workspaceId: string, hash: string): string {
+  return join(workspaceBlobDirOf(root, workspaceId), hash)
 }
 
 /**
@@ -54,11 +54,11 @@ export function workspaceBlobPathOf(root: string, conversationId: string, hash: 
  */
 export async function putWorkspaceBlob(
   root: string,
-  conversationId: string,
+  workspaceId: string,
   hash: string,
   data: Buffer,
 ): Promise<boolean> {
-  const target = workspaceBlobPathOf(root, conversationId, hash)
+  const target = workspaceBlobPathOf(root, workspaceId, hash)
   if (await blobExists(target)) return false
   await mkdir(dirname(target), { recursive: true })
   const tmp = `${target}.tmp-${randomBytes(8).toString('hex')}`
@@ -75,17 +75,17 @@ export async function putWorkspaceBlob(
 }
 
 /** 读一份字节；不存在返回 `null`（调用方据此判 `unavailable`） */
-export async function readWorkspaceBlob(root: string, conversationId: string, hash: string): Promise<Buffer | null> {
+export async function readWorkspaceBlob(root: string, workspaceId: string, hash: string): Promise<Buffer | null> {
   try {
-    return await readFile(workspaceBlobPathOf(root, conversationId, hash))
+    return await readFile(workspaceBlobPathOf(root, workspaceId, hash))
   } catch {
     return null
   }
 }
 
 /** blob 是否存在 */
-export async function workspaceBlobExists(root: string, conversationId: string, hash: string): Promise<boolean> {
-  return await blobExists(workspaceBlobPathOf(root, conversationId, hash))
+export async function workspaceBlobExists(root: string, workspaceId: string, hash: string): Promise<boolean> {
+  return await blobExists(workspaceBlobPathOf(root, workspaceId, hash))
 }
 
 async function blobExists(target: string): Promise<boolean> {

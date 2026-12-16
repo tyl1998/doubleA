@@ -669,26 +669,29 @@ export type HostHealth = z.infer<typeof hostHealthSchema>
  *   `sha256:<hex>`（内容哈希）。控制面只负责鉴权 / 配额 / 元数据 / 审计，**不碰 FS**。
  * ★ `baseVersion` 是 **CAS 判据**：`null` = 要求文件不存在（新建）；字符串 = 必须等于当前版本。
  *   不匹配 ⇒ 结果里的 `outcome='conflict'`（控制面据此回 409，不覆盖）。
- * ★ 所有路径都是**会话内归一化相对路径**（`/` 分隔、非空、无 `..`、无前导 `/`）；host 还会做
+ * ★ 所有路径都是**工作区内归一化相对路径**（`/` 分隔、非空、无 `..`、无前导 `/`）；host 还会做
  *   `realpath` 包含性判定（符号链接逃逸 ⇒ 403）。
- * ★ `conversationId` 会成为宿主目录名 ⇒ 契约层先挡掉 `/` / `\` / `..` / **点开头**（后者会落进 host 的 `.blobs` 等内部目录）。
+ * ★ `workspaceId` 会成为宿主目录名 ⇒ 契约层先挡掉 `/` / `\` / `..` / **点开头**（后者会落进 host 的 `.blobs` 等内部目录）。
  */
 
-export const hostWorkspaceConversationIdSchema = z
+export const hostWorkspaceIdSchema = z
   .string()
   .trim()
   .min(1)
   .max(120)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u, { message: 'invalid workspace conversationId' })
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u, { message: 'invalid workspace id' })
 
-/** 会话内相对路径（**非空**；用于 read / write / stat / archive） */
+/** Skill 宿主副本仍按**会话**键（设计稿 §4.1 推荐；与工作区共享正交） */
+export const hostWorkspaceConversationIdSchema = hostWorkspaceIdSchema
+
+/** 工作区内相对路径（**非空**；用于 read / write / stat / archive） */
 export const hostWorkspaceRelativePathSchema = z
   .string()
   .min(1)
   .max(1024)
   .refine((value) => normalizeWorkspacePath(value) !== null, { message: 'invalid workspace path' })
 
-/** 会话内相对路径或根（`''` / 省略 = 工作区根；用于 list / zip） */
+/** 工作区内相对路径或根（`''` / 省略 = 工作区根；用于 list / zip） */
 export const hostWorkspaceDirPathSchema = z
   .string()
   .max(1024)
@@ -697,7 +700,7 @@ export const hostWorkspaceDirPathSchema = z
 
 export const hostWorkspacePathSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   path: hostWorkspaceRelativePathSchema,
 })
 export type HostWorkspacePath = z.infer<typeof hostWorkspacePathSchema>
@@ -773,7 +776,7 @@ export type HostWorkspaceKind = (typeof HOST_WORKSPACE_KINDS)[number]
 
 export const hostWorkspaceListRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   path: hostWorkspaceDirPathSchema,
   /** `true` = 全量递归枚举（artifact 扫描 / 冷备计划用） */
   recursive: z.boolean().optional(),
@@ -829,21 +832,35 @@ export type HostWorkspaceStatResult = z.infer<typeof hostWorkspaceStatResultSche
 export const HOST_WORKSPACE_ROOTS = ['workspace', 'skill'] as const
 export type HostWorkspaceRoot = (typeof HOST_WORKSPACE_ROOTS)[number]
 
-export const hostWorkspaceRootRequestSchema = z.object({
-  contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
-  kind: z.enum(HOST_WORKSPACE_ROOTS).default('workspace'),
-})
+export const hostWorkspaceRootRequestSchema = z
+  .object({
+    contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
+    kind: z.enum(HOST_WORKSPACE_ROOTS).default('workspace'),
+    /** `kind=workspace` 的归属键 */
+    workspaceId: hostWorkspaceIdSchema.optional(),
+    /** `kind=skill` 的归属键（Skill 宿主副本仍按会话，见设计稿 §4.1） */
+    conversationId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u, { message: 'invalid skill conversationId' })
+      .optional(),
+  })
+  .refine((value) => (value.kind === 'skill' ? value.conversationId !== undefined : value.workspaceId !== undefined), {
+    message: 'root requires workspaceId (workspace) / conversationId (skill)',
+  })
 export type HostWorkspaceRootRequest = z.infer<typeof hostWorkspaceRootRequestSchema>
 
 export const hostWorkspaceRootResultSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
   kind: z.enum(HOST_WORKSPACE_ROOTS),
+  workspaceId: hostWorkspaceIdSchema.optional(),
+  conversationId: hostWorkspaceIdSchema.optional(),
   /** 该 kind 的根（`{WORKSPACE_ROOT}` / `{SKILL_RUNTIME_ROOT}`） */
   rootPath: z.string().trim().min(1).startsWith('/'),
-  /** 本会话的绝对目录（可直接作为 bind mount 的 `Source`） */
-  conversationRoot: z.string().trim().min(1).startsWith('/'),
+  /** 本 id 的绝对目录（可直接作为 bind mount 的 `Source`） */
+  targetRoot: z.string().trim().min(1).startsWith('/'),
   /** `true` = 目录缺失或只有临时文件（需要从冷备恢复） */
   empty: z.boolean(),
 })
@@ -877,7 +894,7 @@ export type HostWorkspaceDeleteResult = z.infer<typeof hostWorkspaceDeleteResult
 /** 改名 / 移动（目标已存在 ⇒ 409 `target-exists`；不做隐式覆盖） */
 export const hostWorkspaceMoveRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   from: hostWorkspaceRelativePathSchema,
   to: hostWorkspaceRelativePathSchema,
 })
@@ -895,12 +912,12 @@ export type HostWorkspaceMoveResult = z.infer<typeof hostWorkspaceMoveResultSche
 /** 目录打包为 zip（stored，不压缩）；响应体是 `application/zip`，错误仍是 JSON 信封 */
 export const hostWorkspaceZipRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   path: hostWorkspaceDirPathSchema,
 })
 export type HostWorkspaceZipRequest = z.infer<typeof hostWorkspaceZipRequestSchema>
 
-/** 显式把当前文件字节归档进内容寻址历史（`.blobs/{conversationId}/{sha256}`）；不修改文件 */
+/** 显式把当前文件字节归档进内容寻址历史（`.blobs/{workspaceId}/{sha256}`）；不修改文件 */
 export const hostWorkspaceArchiveRequestSchema = hostWorkspacePathSchema
 export type HostWorkspaceArchiveRequest = z.infer<typeof hostWorkspaceArchiveRequestSchema>
 
@@ -922,7 +939,7 @@ export type HostWorkspaceArchiveResult = z.infer<typeof hostWorkspaceArchiveResu
 export const hostWorkspacePreviewRequestSchema = z
   .object({
     contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-    conversationId: hostWorkspaceConversationIdSchema,
+    workspaceId: hostWorkspaceIdSchema,
     path: hostWorkspaceRelativePathSchema.optional(),
     hash: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
   })
@@ -956,15 +973,15 @@ export const hostWorkspaceQuotaSchema = z.object({
   bytes: z.number().int().nonnegative(),
   /** `.blobs` 里的历史对象数 */
   archivedFiles: z.number().int().nonnegative(),
-  /** 本次扫描覆盖的会话数（单会话查询时为 1） */
-  conversations: z.number().int().nonnegative(),
+  /** 本次扫描覆盖的工作区数（单工作区查询时为 1） */
+  workspaces: z.number().int().nonnegative(),
 })
 export type HostWorkspaceQuota = z.infer<typeof hostWorkspaceQuotaSchema>
 
-/** 配额查询：省略 `conversationId` ⇒ 跨会话全量扫描（只在 host 做，控制面不碰 FS） */
+/** 配额查询：省略 `workspaceId` ⇒ 跨工作区全量扫描（只在 host 做，控制面不碰 FS） */
 export const hostWorkspaceQuotaRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema.optional(),
+  workspaceId: hostWorkspaceIdSchema.optional(),
 })
 export type HostWorkspaceQuotaRequest = z.infer<typeof hostWorkspaceQuotaRequestSchema>
 
@@ -1088,7 +1105,7 @@ export type HostWorkspaceWatcherEvent = z.infer<typeof hostWorkspaceWatcherEvent
 export const hostWorkspaceWatcherBatchSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
   hostId: z.string().trim().min(1).max(200),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   rootPath: z.string().trim().min(1).max(2048).startsWith('/'),
   batchId: z.string().trim().min(1).max(120),
   events: z.array(hostWorkspaceWatcherEventSchema).min(1).max(1000),
@@ -1099,8 +1116,8 @@ export const hostWorkspaceWatcherResultSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
   /** 控制面实际落库的事件数（幂等重试时为 0） */
   applied: z.number().int().nonnegative(),
-  /** `conversationId` 在控制面不存在（孤儿目录）⇒ 整批跳过 */
-  unknownConversation: z.boolean(),
+  /** `workspaceId` 在控制面不存在（孤儿目录）⇒ 整批跳过 */
+  unknownWorkspace: z.boolean(),
 })
 export type HostWorkspaceWatcherResult = z.infer<typeof hostWorkspaceWatcherResultSchema>
 
@@ -1113,14 +1130,14 @@ export type HostWorkspaceBackupItem = z.infer<typeof hostWorkspaceBackupItemSche
 
 export const hostWorkspaceBackupRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   items: z.array(hostWorkspaceBackupItemSchema).min(1).max(10_000),
 })
 export type HostWorkspaceBackupRequest = z.infer<typeof hostWorkspaceBackupRequestSchema>
 
 /** 计划里的 `key` 是不是该会话该 hash 的唯一内容寻址键（**纯函数**；host 侧拒绝改前缀） */
-export function hostWorkspaceBackupKeyMatches(conversationId: string, item: { hash: string; key: string }): boolean {
-  return item.key === workspaceColdKey(conversationId, item.hash)
+export function hostWorkspaceBackupKeyMatches(workspaceId: string, item: { hash: string; key: string }): boolean {
+  return item.key === workspaceColdKey(workspaceId, item.hash)
 }
 
 export const HOST_WORKSPACE_BACKUP_ITEM_STATUSES = ['uploaded', 'existing', 'missing', 'failed'] as const
@@ -1128,7 +1145,7 @@ export type HostWorkspaceBackupItemStatus = (typeof HOST_WORKSPACE_BACKUP_ITEM_S
 
 export const hostWorkspaceBackupResultSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   attempted: z.number().int().nonnegative(),
   uploaded: z.number().int().nonnegative(),
   skipped: z.number().int().nonnegative(),
@@ -1149,7 +1166,7 @@ export type HostWorkspaceBackupResult = z.infer<typeof hostWorkspaceBackupResult
 export const hostWorkspaceFlushRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
   /** 省略 = 全部会话（停容器 / 进程退出用） */
-  conversationId: hostWorkspaceConversationIdSchema.optional(),
+  workspaceId: hostWorkspaceIdSchema.optional(),
 })
 export type HostWorkspaceFlushRequest = z.infer<typeof hostWorkspaceFlushRequestSchema>
 
@@ -1173,14 +1190,14 @@ export type HostWorkspaceRestoreItem = z.infer<typeof hostWorkspaceRestoreItemSc
 
 export const hostWorkspaceRestoreRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   items: z.array(hostWorkspaceRestoreItemSchema).min(1).max(100_000),
 })
 export type HostWorkspaceRestoreRequest = z.infer<typeof hostWorkspaceRestoreRequestSchema>
 
 export const hostWorkspaceRestoreResultSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   restored: z.number().int().nonnegative(),
   missing: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
@@ -1189,24 +1206,24 @@ export type HostWorkspaceRestoreResult = z.infer<typeof hostWorkspaceRestoreResu
 
 /** 清理计划：控制面先标记，host 删字节与 S3，回执后控制面再删 DB 行（§8.2） */
 export const hostWorkspaceGcPlanSchema = z.object({
-  conversationId: hostWorkspaceConversationIdSchema,
-  /** 删 `{root}/{conversationId}`（默认 true） */
+  workspaceId: hostWorkspaceIdSchema,
+  /** 删 `{root}/{workspaceId}`（默认 true） */
   deleteLocal: z.boolean().default(true),
-  /** 删 `{root}/.blobs/{conversationId}`（默认 true） */
+  /** 删 `{root}/.blobs/{workspaceId}`（默认 true） */
   deleteBlobs: z.boolean().default(true),
-  /** 删 S3 前缀 `workspaces/{conversationId}/blobs/`（默认 true） */
+  /** 删 S3 前缀 `workspaces/{workspaceId}/blobs/`（默认 true） */
   deleteCold: z.boolean().default(true),
 })
 export type HostWorkspaceGcPlan = z.infer<typeof hostWorkspaceGcPlanSchema>
 
 export const hostWorkspaceGcRequestSchema = z.object({
   contractVersion: z.literal(HOST_API_CONTRACT_VERSION),
-  conversations: z.array(hostWorkspaceGcPlanSchema).min(1).max(1000),
+  workspaces: z.array(hostWorkspaceGcPlanSchema).min(1).max(1000),
 })
 export type HostWorkspaceGcRequest = z.infer<typeof hostWorkspaceGcRequestSchema>
 
 export const hostWorkspaceGcReceiptSchema = z.object({
-  conversationId: hostWorkspaceConversationIdSchema,
+  workspaceId: hostWorkspaceIdSchema,
   localRemoved: z.boolean(),
   blobsRemoved: z.boolean(),
   coldRemoved: z.number().int().nonnegative(),

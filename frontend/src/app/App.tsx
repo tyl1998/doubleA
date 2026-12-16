@@ -48,6 +48,7 @@ import { KnowledgeListPage } from '../pages/knowledge/KnowledgeListPage.js'
 import { LoginPage } from '../pages/login/LoginPage.js'
 import { McpCredentialsPage } from '../pages/mcp/McpCredentialsPage.js'
 import { McpServersPage } from '../pages/mcp/McpServersPage.js'
+import { ProjectsPage } from '../pages/projects/ProjectsPage.js'
 import { SkillDetailPage } from '../pages/skills/SkillDetailPage.js'
 import { SkillDraftPage } from '../pages/skills/SkillDraftPage.js'
 import { SkillDraftsPage } from '../pages/skills/SkillDraftsPage.js'
@@ -87,6 +88,8 @@ export function App() {
           <Route path="/agents" element={<AgentsListPage />} />
           <Route path="/agents/new" element={<AgentCreatePage />} />
           <Route path="/agents/:id/edit" element={<AgentEditPage />} />
+          {/* S-05a · 项目（连续工作空间，P1-26e）：列表 / 新建 / 改名 / 软删 + 「接着用这个环境新建会话」 */}
+          <Route path="/projects" element={<ProjectsPage />} />
           {/* S-05 · 知识库：列表与详情**都是登录即可**（知识库没有 owner 列，是全员共享资源） */}
           <Route path="/knowledge" element={<KnowledgeListPage />} />
           <Route path="/knowledge/:id" element={<KnowledgeDetailPage />} />

@@ -152,7 +152,7 @@ function ChunkPreviewBody({
           showSizeChanger: false,
           onChange: (nextPage) => setPage(nextPage),
         }}
-        scroll={{ x: 760 }}
+        scroll={{ x: 760, y: 'calc(100vh - 230px)' }}
       />
     </>
   )

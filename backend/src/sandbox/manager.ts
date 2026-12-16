@@ -50,7 +50,7 @@ import { clearCredentialPhase } from './credentialPhase.js'
 import { bindSandboxToken, revokeSandboxToken } from './token.js'
 import { clearSandboxMcpMap } from './mcpMap.js'
 import { clearSandboxOwnerFor, readSandboxOwner, registerSandboxOwnerFor } from './owner.js'
-import { ensureWorkspace } from '../workspace/service.js'
+import { ensureWorkspace, workspaceIdOfConversation } from '../workspace/service.js'
 import { startWorkspaceWatcher } from '../workspace/watcher.js'
 import { flushWorkspaceBackupsForConversation } from '../workspace/hostFlush.js'
 
@@ -479,8 +479,9 @@ export async function recycleSandbox(conversationId: string, reason: string): Pr
   await clearCredentialPhase(conversationId)
 
   // ★ 有工作区的会话不能清目录：工作区是宿主本地盘，里面还有依赖（node_modules / venv …）。
+  const workspaceId = await workspaceIdOfConversation(conversationId).catch(() => conversationId)
   const hasWorkspace = await prisma.workspace
-    .findUnique({ where: { conversationId }, select: { conversationId: true } })
+    .findUnique({ where: { id: workspaceId }, select: { id: true } })
     .catch((error: unknown) => {
       getLogger().warn({ err: error, conversationId }, '查工作区行失败（保守按"无工作区"处理：清目录）')
       return null
@@ -554,13 +555,16 @@ export async function listLiveConversationsOfAgent(agentId: string): Promise<str
 export async function ensureSkillRuntimeDir(conversationId: string, host?: HostTarget): Promise<string> {
   const target = host ?? (await resolveWorkspaceTargetForSkills(conversationId))
   const root = await workspaceRootOnHost({ host: target, conversationId, kind: 'skill' })
-  return root.conversationRoot
+  return root.targetRoot
 }
 
 /** host 模式下没显式传 host 时（旧调用点）按 `sandbox:owner` / 唯一就绪 host 解析 */
 async function resolveWorkspaceTargetForSkills(conversationId: string): Promise<HostTarget> {
-  const { resolveWorkspaceHost } = await import('../workspace/dataPlane.js')
-  return await resolveWorkspaceHost(conversationId)
+  const [{ resolveWorkspaceHost }, { workspaceIdOfConversation }] = await Promise.all([
+    import('../workspace/dataPlane.js'),
+    import('../workspace/service.js'),
+  ])
+  return await resolveWorkspaceHost(await workspaceIdOfConversation(conversationId))
 }
 
 // ───────────────────────────── 小工具 ─────────────────────────────

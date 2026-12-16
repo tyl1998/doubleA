@@ -86,6 +86,7 @@ import {
   serializeWorkspaceSseEvent,
   subscribeWorkspaceEvents,
   uploadWorkspaceFile,
+  workspaceIdOfConversation,
   writeWorkspaceFile,
 } from '../workspace/index.js'
 
@@ -116,7 +117,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok({ ...(await listWorkspaceFiles(request.params.id)), servingInstanceId: config.sandbox.controlPlaneId })
+      return ok({ ...(await listWorkspaceFiles(await workspaceIdOfConversation(request.params.id))), servingInstanceId: config.sandbox.controlPlaneId })
     },
   )
 
@@ -251,7 +252,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok(await readWorkspaceFile(request.params.id, request.query.path))
+      return ok(await readWorkspaceFile(await workspaceIdOfConversation(request.params.id), request.query.path))
     },
   )
 
@@ -265,7 +266,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      const source = await openWorkspaceFileSource(request.params.id, request.query.path)
+      const source = await openWorkspaceFileSource(await workspaceIdOfConversation(request.params.id), request.query.path)
       const headers = workspaceRawHeadersFor(source.mime, isWorkspaceTextMime(source.mime))
       reply
         .header('content-type', headers.contentType)
@@ -298,7 +299,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      const source = await openWorkspaceFileSource(request.params.id, request.query.path)
+      const source = await openWorkspaceFileSource(await workspaceIdOfConversation(request.params.id), request.query.path)
       const kind = previewKindOf(source.mime)
       if (kind !== 'docx' && kind !== 'xlsx') {
         throw AppError.validation(appMsg('app.m090'))
@@ -342,7 +343,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      const source = await openWorkspaceFileSource(request.params.id, request.query.path)
+      const source = await openWorkspaceFileSource(await workspaceIdOfConversation(request.params.id), request.query.path)
       if (previewKindOf(source.mime) !== 'xmind') throw AppError.validation(appMsg('app.m090'))
       if (source.size > ARTIFACT_PREVIEW_MAX_INLINE_BYTES) {
         throw AppError.validation(appMsg('app.m019'))
@@ -371,7 +372,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request, reply) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      const zip = await readWorkspaceDirectoryZip(request.params.id, request.query.path)
+      const zip = await readWorkspaceDirectoryZip(await workspaceIdOfConversation(request.params.id), request.query.path)
       reply
         .header('content-type', 'application/zip')
         .header('content-length', String(zip.body.byteLength))
@@ -401,7 +402,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
       await assertWorkspaceWriteRate(request.params.id)
       return ok(
         await writeWorkspaceFile(
-          request.params.id,
+          await workspaceIdOfConversation(request.params.id),
           request.query.path,
           request.body.content,
           request.body.baseVersion,
@@ -419,7 +420,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
       await assertWorkspaceWriteRate(request.params.id)
-      return ok(await createWorkspaceFile(request.params.id, request.body.path, request.body.content, userAuthor(userId)))
+      return ok(await createWorkspaceFile(await workspaceIdOfConversation(request.params.id), request.body.path, request.body.content, userAuthor(userId)))
     },
   )
 
@@ -465,7 +466,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
       const baseName = uploaded.fileName.split(/[\\/]/u).filter((seg) => seg !== '').pop() ?? uploaded.fileName
       const target = normalizeWorkspacePath(dir === '' ? baseName : `${dir}/${baseName}`)
       if (target === null) throw AppError.validation(appMsg('app.m112'), { path: dir })
-      return ok(await uploadWorkspaceFile(request.params.id, target, uploaded.bytes, userAuthor(userId)))
+      return ok(await uploadWorkspaceFile(await workspaceIdOfConversation(request.params.id), target, uploaded.bytes, userAuthor(userId)))
     },
   )
 
@@ -512,7 +513,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok(await moveWorkspaceFile(request.params.id, request.body.from, request.body.to, userAuthor(userId)))
+      return ok(await moveWorkspaceFile(await workspaceIdOfConversation(request.params.id), request.body.from, request.body.to, userAuthor(userId)))
     },
   )
 
@@ -523,7 +524,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok(await deleteWorkspaceFile(request.params.id, request.query.path, userAuthor(userId)))
+      return ok(await deleteWorkspaceFile(await workspaceIdOfConversation(request.params.id), request.query.path, userAuthor(userId)))
     },
   )
 
@@ -538,7 +539,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
     async (request) => {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
-      return ok(await deleteWorkspaceDirectory(request.params.id, request.query.path, userAuthor(userId)))
+      return ok(await deleteWorkspaceDirectory(await workspaceIdOfConversation(request.params.id), request.query.path, userAuthor(userId)))
     },
   )
 
@@ -563,9 +564,10 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
       const userId = userIdOf(request)
       await assertWorkspaceOwner(request.params.id, userId)
       const conversationId = request.params.id
+      const workspaceId = await workspaceIdOfConversation(conversationId)
 
       // 补发（在 hijack 之前落定；`after` 缺省 = 只订阅不补发）
-      const replay = request.query.after === undefined ? [] : await listWorkspaceEventsAfter(conversationId, request.query.after)
+      const replay = request.query.after === undefined ? [] : await listWorkspaceEventsAfter(workspaceId, request.query.after)
 
       reply.hijack()
       reply.raw.writeHead(200, SSE_RESPONSE_HEADERS)
@@ -581,7 +583,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance): void {
         }
       }
       for (const event of replay) write(event)
-      const unsubscribe = subscribeWorkspaceEvents(conversationId, write)
+      const unsubscribe = subscribeWorkspaceEvents(workspaceId, write)
       const ping = setInterval(() => {
         if (closed) return
         try {

@@ -60,6 +60,7 @@ import { appMsg,
   type BatchDeleteArtifactsBody,
   type ConversationIdParams,
   type ListArtifactsQuery,
+  type ListMyArtifactsQuery,
 } from '@doubulea/shared'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 
@@ -142,7 +143,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
    * ⚠️ **静态段与参数段的关系**：`/api/artifacts` 与 `/api/artifacts/:id/download`
    * 同前缀 —— 本集合路由无路径参数，`:id` 那两条有 uuid 校验，互不干扰。
    */
-  app.get<{ Querystring: ListArtifactsQuery }>(
+  app.get<{ Querystring: ListMyArtifactsQuery }>(
     '/api/artifacts',
     { preHandler: app.requireAuth, schema: { querystring: listMyArtifactsQuerySchema } },
     async (request) => ok(await listMyArtifacts(userIdOf(request), request.query)),

@@ -47,6 +47,12 @@ export interface AgentPickerProps {
   triggerClassName?: string
   /** 触发器按钮的 `title` */
   triggerTitle?: string
+  /**
+   * 可选过滤（P1-26e）：只列满足条件的智能体。
+   * 「续用某个工作空间的环境」只对**任务型智能体（TaskAgent）**有意义（ChatBot 无沙箱/`/work`），
+   * 调用方传 `(agent) => agent.type === 'TASK_AGENT'`。
+   */
+  filter?: (agent: AgentItem) => boolean
 }
 
 /** 一条候选：名字 + 类型徽标（判断依据全在服务端投影 `AgentItem` 上） */
@@ -59,7 +65,7 @@ function AgentOption({ agent, onPick }: { agent: AgentItem; onPick: (agent: Agen
   )
 }
 
-export function AgentPicker({ trigger, onPick, triggerClassName, triggerTitle }: AgentPickerProps) {
+export function AgentPicker({ trigger, onPick, triggerClassName, triggerTitle, filter }: AgentPickerProps) {
   const { t } = useT()
   const [open, setOpen] = useState(false)
   const [keyword, setKeyword] = useState('')
@@ -69,7 +75,8 @@ export function AgentPicker({ trigger, onPick, triggerClassName, triggerTitle }:
   /** 非空 = 该智能体缺 Key ⇒ 弹窗并**放弃导航**（见文件头 ⚠️ 2026-10-16） */
   const [missingKeys, setMissingKeys] = useState<readonly MissingModelKeyProvider[] | null>(null)
 
-  const agents = agentsQuery.data?.items ?? []
+  const allAgents = agentsQuery.data?.items ?? []
+  const agents = useMemo(() => (filter === undefined ? allAgents : allAgents.filter(filter)), [allAgents, filter])
   const matched = useMemo(() => {
     const trimmed = keyword.trim().toLowerCase()
     if (trimmed === '') return agents

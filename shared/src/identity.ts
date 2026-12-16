@@ -102,7 +102,7 @@ export const SANDBOX_HOST_KEY_PREFIX = 'sandbox:host'
  * 但**刻意分键**：v1 的标记由网关读、只认 `sandbox:instance:*` 的实例 id，混用会让两代互相误判。
  */
 export const SANDBOX_HOST_DRAIN_KEY_PREFIX = 'sandbox:host-drain'
-/** 工作区归属（`workspace:owner:{conversationId}` = hostId） */
+/** 工作区归属（`workspace:owner:{workspaceId}` = hostId） */
 export const WORKSPACE_OWNER_KEY_PREFIX = 'workspace:owner'
 /** 构建任务缓存视图（DB `build_jobs` 是权威） */
 export const BUILD_JOB_KEY_PREFIX = 'build:job'
@@ -131,9 +131,9 @@ export function sandboxHostDrainKey(hostId: string): string {
   return `${SANDBOX_HOST_DRAIN_KEY_PREFIX}:${hostId}`
 }
 
-/** `workspace:owner:{conversationId}` */
-export function workspaceOwnerKey(conversationId: string): string {
-  return `${WORKSPACE_OWNER_KEY_PREFIX}:${conversationId}`
+/** `workspace:owner:{workspaceId}` */
+export function workspaceOwnerKey(workspaceId: string): string {
+  return `${WORKSPACE_OWNER_KEY_PREFIX}:${workspaceId}`
 }
 
 /** `build:job:{buildId}` */

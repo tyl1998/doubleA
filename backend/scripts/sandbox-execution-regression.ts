@@ -100,7 +100,7 @@ const MANIFEST = {
   },
   runtimes: { none: D_RUNTIME },
   infra: { egress: dig('8'), relay: dig('9'), dockerCli: dig('f') },
-  contracts: { agent: [1], sandboxSpec: 1, hostApi: 8, buildApi: 1 },
+  contracts: { agent: [1], sandboxSpec: 1, hostApi: 9, buildApi: 1 },
   inputsHash: {
     backend: dig('1'),
     gateway: dig('2'),
@@ -326,6 +326,24 @@ async function main(): Promise<void> {
   eq(spec.workspacePath, '/srv/work/c1', 'D2 工作区走 workspacePath（host 挂 /work）')
   eq(spec.mounts, [{ source: '/srv/skills/c1', target: '/home/agent/.skills', readOnly: true }], 'D3 Skill 副本是唯一 mounts 项')
   check('D4 PATH 前置 toolbox / pi-tools（git helper 必须在 v2 解析得到）', spec.env.PATH?.startsWith('/opt/toolbox/bin:/opt/pi-tools:') === true, spec.env.PATH)
+  check(
+    'D4b PATH 含环境续接 bin（/work/.doubulea-env/**、/work/.venv/bin，且在系统目录之前）',
+    ['/work/.doubulea-env/bin', '/work/.doubulea-env/node/bin', '/work/.doubulea-env/pnpm', '/work/.doubulea-env/py/bin', '/work/.doubulea-env/cargo/bin', '/work/.venv/bin'].every(
+      (dir) => spec.env.PATH?.split(':').includes(dir) === true,
+    ) && (spec.env.PATH?.indexOf('/work/.doubulea-env/bin') ?? -1) < (spec.env.PATH?.indexOf('/usr/local/bin') ?? 0),
+    spec.env.PATH,
+  )
+  check(
+    'D4c 环境续接变量全部落在 /work/.doubulea-env（PIP_USER / MAVEN_OPTS 单列）',
+    spec.env.NPM_CONFIG_PREFIX === '/work/.doubulea-env/node' &&
+      spec.env.PNPM_HOME === '/work/.doubulea-env/pnpm' &&
+      spec.env.PYTHONUSERBASE === '/work/.doubulea-env/py' &&
+      spec.env.PIP_USER === '1' &&
+      spec.env.GOMODCACHE === '/work/.doubulea-env/go/pkg/mod' &&
+      spec.env.CARGO_HOME === '/work/.doubulea-env/cargo' &&
+      spec.env.MAVEN_OPTS === '-Dmaven.repo.local=/work/.doubulea-env/m2/repository',
+    `${spec.env.NPM_CONFIG_PREFIX} | ${spec.env.MAVEN_OPTS}`,
+  )
   eq(spec.startedAt, 1_000, 'D5 startedAt 是 epoch ms（写进 label）')
   eq(hostCreateResultSchema.parse({ outcome: 'created', containerId: 'x', capacityAcquired: true }).outcome, 'created', 'D6 create 结果契约')
 

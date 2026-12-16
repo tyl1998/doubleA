@@ -109,6 +109,18 @@ export function sha256(data: Buffer): string {
 }
 
 /**
+ * 会话 → 工作区键（P1-26b）。**唯一的解析口径**：浏览器侧仍以 `conversationId` 入参，服务层在这里
+ * 换成 `workspaceId`（旧会话 / 未预置的会话 `workspace_id` 为 `NULL` ⇒ 沿用自己的 id，与今天等价）。
+ */
+export async function workspaceIdOfConversation(conversationId: string): Promise<string> {
+  const row = await getPrisma().conversation.findUnique({
+    where: { id: conversationId },
+    select: { workspaceId: true },
+  })
+  return row?.workspaceId ?? conversationId
+}
+
+/**
  * 同一个会话里"写索引"的**互斥**（P1-21）。
  *
  * ★ 为什么需要（2026-10-21 真机复现）：中介写（agent 的 `write`/`edit`）与 watcher 的
@@ -127,20 +139,20 @@ export function sha256(data: Buffer): string {
  */
 const writeIndexLocks = new Map<string, Promise<unknown>>()
 
-async function withWorkspaceWriteLock<T>(conversationId: string, run: () => Promise<T>): Promise<T> {
-  const previous = writeIndexLocks.get(conversationId) ?? Promise.resolve()
+async function withWorkspaceWriteLock<T>(workspaceId: string, run: () => Promise<T>): Promise<T> {
+  const previous = writeIndexLocks.get(workspaceId) ?? Promise.resolve()
   // `then(run, run)`：前一个写失败也要继续跑下一个（队列不能被一次失败堵死）
   const next = previous.then(run, run)
   const tail = next.then(
     () => undefined,
     () => undefined,
   )
-  writeIndexLocks.set(conversationId, tail)
+  writeIndexLocks.set(workspaceId, tail)
   try {
     return await next
   } finally {
     // 队尾仍是我 ⇒ 清键（不清的话这张 Map 会随会话数无限增长；有后来者时由后来者清）
-    if (writeIndexLocks.get(conversationId) === tail) writeIndexLocks.delete(conversationId)
+    if (writeIndexLocks.get(workspaceId) === tail) writeIndexLocks.delete(workspaceId)
   }
 }
 
@@ -157,7 +169,7 @@ async function stashWorkspaceBytes(plane: WorkspaceBytePlane, data: Buffer): Pro
   try {
     await planeStashNew(plane, data)
   } catch (error) {
-    getLogger().warn({ err: error, conversationId: plane.conversationId }, '工作区历史字节落盘失败（该版本将不可还原）')
+    getLogger().warn({ err: error, workspaceId: plane.workspaceId }, '工作区历史字节落盘失败（该版本将不可还原）')
   }
 }
 
@@ -184,26 +196,40 @@ export async function ensureWorkspace(
   conversationId: string,
   options: { host?: HostTarget } = {},
 ): Promise<WorkspaceHandle> {
-  const plane = await openWorkspacePlane(conversationId, options.host)
+  return await ensureWorkspaceById(await workspaceIdOfConversation(conversationId), options)
+}
+
+/** 直接按 `workspaceId` 懒创建（服务层已解析过键的路径用；不再查会话行） */
+export async function ensureWorkspaceById(
+  workspaceId: string,
+  options: { host?: HostTarget; projectId?: string } = {},
+): Promise<WorkspaceHandle> {
+  const plane = await openWorkspacePlane(workspaceId, options.host)
   // 判据必须在建目录之前（host 的 `root` 查询本身会建目录，所以 `empty` 由主机一起返回）
   const needsRestore = await planeIsEmpty(plane)
   const prisma = getPrisma()
-  const existing = await prisma.workspace.findUnique({ where: { conversationId }, select: { conversationId: true } })
+  const existing = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true } })
   if (existing === null) {
     // ★ **只在行缺失时才写**（P1-9 · R5）：`@updatedAt` 会在任何 update 上推进，而 `ensureWorkspace`
     //   是**读路径**（树/读/SSE、watcher 每秒对账都会走它）。若每次都对已存在的行 `upsert`
     //   （哪怕 `update: {}`），`workspaces.updated_at` 会被读操作持续刷新 ⇒「保留期清理」永远等不到
     //   "超期"。此处的 `upsert` 只兜"两处并发首次创建"这一竞态（非缺失路径不写）。
+    //   ★ P1-26c：`projectId` 只在**创建**时写入（有值 = 连续工作空间；NULL = 会话私有）。
     await prisma.workspace.upsert({
-      where: { conversationId },
-      create: { conversationId, rootPath: plane.rootPath, headVersion: 0n },
+      where: { id: workspaceId },
+      create: {
+        id: workspaceId,
+        rootPath: plane.rootPath,
+        headVersion: 0n,
+        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
+      },
       update: {},
     })
   }
   if (needsRestore) {
     await planeRestoreFromCold(plane).catch((error: unknown) => {
       // 还原失败不影响"目录已就绪"：以现有目录为准，缺的内容由后续写/读自然补齐
-      getLogger().warn({ err: error, conversationId }, '工作区冷备恢复失败（以现有目录为准继续）')
+      getLogger().warn({ err: error, workspaceId }, '工作区冷备恢复失败（以现有目录为准继续）')
     })
   }
   // ★ P1-9 · R9 / P1-14 §十六 B：**钉机记录**（会话→实例目录）在工作区首次触达时写入，
@@ -212,18 +238,18 @@ export async function ensureWorkspace(
   //   ★ P1-25d-3：值必须是 **hostId**（字节在 host 本机）；写控制面 id 会让读 / 删找不到 host。
   //   ★ P1-25e-4：控制面不再扫描本机目录 —— watcher 在 host 上，事件经签名回调落库。
   if (plane.host !== undefined) {
-    await ensureWorkspaceOwnerFor(conversationId, plane.host.hostId).catch((error: unknown) => {
-      getLogger().warn({ err: error, conversationId }, '工作区钉机记录写入失败（多机下路由可能不粘性；单机无影响）')
+    await ensureWorkspaceOwnerFor(workspaceId, plane.host.hostId).catch((error: unknown) => {
+      getLogger().warn({ err: error, workspaceId }, '工作区钉机记录写入失败（多机下路由可能不粘性；单机无影响）')
     })
   }
   return plane
 }
 
 /** 文件树（DB 索引查询；**不 ListObjects / 不扫盘** —— §六 1） */
-export async function listWorkspaceFiles(conversationId: string): Promise<WorkspaceTreeResult> {
-  await ensureWorkspace(conversationId)
+export async function listWorkspaceFiles(workspaceId: string): Promise<WorkspaceTreeResult> {
+  await ensureWorkspaceById(workspaceId)
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId, deletedAt: null },
+    where: { workspaceId, deletedAt: null },
     orderBy: { path: 'asc' },
     select: { path: true, size: true, mime: true, version: true, updatedBy: true, updatedAt: true },
   })
@@ -231,8 +257,8 @@ export async function listWorkspaceFiles(conversationId: string): Promise<Worksp
 }
 
 /** 读文件（文本在体积闸门内内联返回 `text`，其余 `text: null` 走字节出口） */
-export async function readWorkspaceFile(conversationId: string, rawPath: unknown): Promise<WorkspaceFileRead> {
-  const source = await openWorkspaceFileSource(conversationId, rawPath)
+export async function readWorkspaceFile(workspaceId: string, rawPath: unknown): Promise<WorkspaceFileRead> {
+  const source = await openWorkspaceFileSource(workspaceId, rawPath)
   const inlineMax = config.workspace.textInlineMaxMb * 1024 * 1024
   // ★ 二进制闸门（P1-9 · P6 · R6）：扩展名说是文本、**内容**却含二进制字节（如改名后的 PNG）
   //   ⇒ 不给内联文本（`text: null`），前端走只读预览 / 下载 —— 否则编辑器里是一屏乱码。
@@ -269,23 +295,23 @@ export interface WorkspaceFileSource {
  * ⚠️ 与 {@link readWorkspaceFile} 共用"盘上有、索引没有就补索引"的达致逻辑；区别只在这里
  * **始终回字节**（不判文本），供二进制 / 大文件的下载与预览走 {@link workspaceRawHeadersFor} 那组分派头。
  */
-export async function openWorkspaceFileSource(conversationId: string, rawPath: unknown): Promise<WorkspaceFileSource> {
-  const handle = await ensureWorkspace(conversationId)
+export async function openWorkspaceFileSource(workspaceId: string, rawPath: unknown): Promise<WorkspaceFileSource> {
+  const handle = await ensureWorkspaceById(workspaceId)
   const relative = planeRelativeOf(handle, rawPath)
 
-  let row = await findLiveRow(conversationId, relative)
+  let row = await findLiveRow(workspaceId, relative)
   if (row === null) {
     const stat = await planeStat(handle, relative)
     if (stat.kind !== 'file' && stat.kind !== 'symlink') throw AppError.notFound(appMsg('app.m033'))
     const bytes = await planeReadBytes(handle, relative)
     // host 的回调已按 hash/size 建行；这里复用同一入口（host 模式下 `syncFileFromDisk` 不读 FS）
-    await applyHostWorkspaceChange(conversationId, handle.rootPath, {
+    await applyHostWorkspaceChange(workspaceId, handle.rootPath, {
       type: 'created',
       path: relative,
       hash: sha256(bytes),
       size: bytes.byteLength,
     })
-    row = await findLiveRow(conversationId, relative)
+    row = await findLiveRow(workspaceId, relative)
     if (row === null) throw AppError.notFound(appMsg('app.m033'))
   }
 
@@ -293,7 +319,7 @@ export async function openWorkspaceFileSource(conversationId: string, rawPath: u
   return {
     path: row.path,
     size: body.byteLength,
-    mime: (await refreshUnknownMime(conversationId, row)) ?? row.mime,
+    mime: (await refreshUnknownMime(workspaceId, row)) ?? row.mime,
     version: row.version,
     body,
     binary: workspaceContentIsBinary(body),
@@ -315,7 +341,7 @@ export async function openWorkspaceFileSource(conversationId: string, rawPath: u
  * @returns 重算后的 mime；不需要改 / 改失败时为 `null`（调用方沿用 `row.mime`）
  */
 async function refreshUnknownMime(
-  conversationId: string,
+  workspaceId: string,
   row: { path: string; mime: string },
 ): Promise<string | null> {
   if (row.mime !== 'application/octet-stream') return null
@@ -323,7 +349,7 @@ async function refreshUnknownMime(
   if (derived === 'application/octet-stream') return null
   try {
     await getPrisma().workspaceFile.updateMany({
-      where: { conversationId, path: row.path, mime: 'application/octet-stream' },
+      where: { workspaceId, path: row.path, mime: 'application/octet-stream' },
       data: { mime: derived },
     })
   } catch (error) {
@@ -345,10 +371,10 @@ async function refreshUnknownMime(
  *    （不静默丢，与产物收集同一条纪律）。
  */
 export async function readWorkspaceDirectoryZip(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
 ): Promise<{ fileName: string; body: Buffer; entries: number; skipped: string[] }> {
-  const handle = await ensureWorkspace(conversationId)
+  const handle = await ensureWorkspaceById(workspaceId)
   const relative = planeRelativeOf(handle, rawPath)
   const zipped = await planeZip(handle, relative)
   return { fileName: zipped.fileName, body: zipped.body, entries: zipped.entries, skipped: [] }
@@ -374,11 +400,11 @@ export async function assertWorkspaceOwner(conversationId: string, userId: strin
  * @param after 调用方上次看到的 `headVersion`；`0`/缺省 = 从头补发（上限 {@link WORKSPACE_EVENT_REPLAY_MAX}）
  */
 export async function listWorkspaceEventsAfter(
-  conversationId: string,
+  workspaceId: string,
   after: number,
 ): Promise<WorkspaceEventItem[]> {
   const workspace = await getPrisma().workspace.findUnique({
-    where: { conversationId },
+    where: { id: workspaceId },
     select: { headVersion: true },
   })
   if (workspace === null) return []
@@ -386,7 +412,7 @@ export async function listWorkspaceEventsAfter(
   if (missed <= 0) return []
   const take = Math.min(missed, WORKSPACE_EVENT_REPLAY_MAX)
   const rows = await getPrisma().workspaceEvent.findMany({
-    where: { conversationId },
+    where: { workspaceId: workspaceId },
     orderBy: { at: 'desc' },
     take,
     select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
@@ -408,9 +434,10 @@ export async function listWorkspaceChanges(
   since?: string,
   options: { excludeRepositoryImports?: boolean } = {},
 ): Promise<WorkspaceChangesResult> {
+  const workspaceId = await workspaceIdOfConversation(conversationId)
   const rows = await getPrisma().workspaceEvent.findMany({
     where: {
-      conversationId,
+      workspaceId,
       // ★ 只认**内容事件**（`created`/`updated`/`deleted`/`renamed`；P1-20）：`claim`/`release`
       //   是文件级软锁的取放，**不改变字节**。它们在折叠里会成为某条路径的"最新状态"，
       //   把真正的 `updated` 顶掉 ⇒「最近变更」显示成一条中性的锁事件（看起来像"没改"）。
@@ -455,7 +482,7 @@ export async function listWorkspaceChanges(
       // 之后被改脏的 `updated` 是真实改动，必须留）。
       contentRows = contentRows.filter((item) => !(drop.has(item.path) && item.type === 'created'))
     } catch (error) {
-      getLogger().warn({ err: error, conversationId }, '最近变更：git 过滤失败，按原变更集回（不影响返回）')
+      getLogger().warn({ err: error, workspaceId }, '最近变更：git 过滤失败，按原变更集回（不影响返回）')
     }
   }
   const visible = foldWorkspaceEvents(contentRows)
@@ -477,8 +504,8 @@ export async function listWorkspaceChanges(
   //   · **本轮还要过"当前内容仍在"**（比内容 hash）：改回去了就不是"当前保存的改动"；
   //     **更早不过这个滤** —— 历史发生过就是发生过（第一轮建 B、第二轮删 B：B 的「新建」必须留着）。
   //   分段本身在 `changesModel#splitWorkspaceChangesByRound`（纯函数，可逐条断言）。
-  const states = await loadWorkspacePathStates(conversationId)
-  const boundary = await resolveChangeBoundary(conversationId)
+  const states = await loadWorkspacePathStates(workspaceId)
+  const boundary = await resolveChangeBoundary(conversationId, workspaceId)
   // 「按次」口径下，本轮就是**最后一跳**（`splitWorkspaceChangesByRound` 自己判），
   // 用户消息边界只用来回 `round.start`（前端标题 / 撤销入口复用），不参与分段。
   // 基线 = **这一跳之前的那一版**（「按次」口径的核心），逐事件算一次：
@@ -498,7 +525,7 @@ const previousCache = new Map<string, number | null>()
   }
 }
 const beforeOf = (event: WorkspaceEventItem): number | null => previousCache.get(segmentKey(event)) ?? null
-  const hashOf = await loadVersionHashes(conversationId, contentRows)
+  const hashOf = await loadVersionHashes(workspaceId, contentRows)
   const split = splitWorkspaceChangesByRound(contentRows, beforeOf)
   // ★ 2026-10-28（用户定案「两段同规则」）：**两段都过"当前内容仍在"的检查**。
   //   以前只查「本轮」，「更早」原样返回 ⇒ 同一个文件"改回去了"在本轮被正确隐藏、
@@ -525,9 +552,9 @@ function keepStillPresent(
 }
 
 /** 各路径的**当前落库状态**（`workspace_files` 当前态；墓碑也算一条，用于判"删除后有没有被重建"） */
-async function loadWorkspacePathStates(conversationId: string): Promise<WorkspacePathStates> {
+async function loadWorkspacePathStates(workspaceId: string): Promise<WorkspacePathStates> {
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId },
+    where: { workspaceId: workspaceId },
     select: { path: true, version: true, deletedAt: true, contentHash: true },
   })
   const states = new Map<string, { version: number; deleted: boolean; contentHash: string }>()
@@ -544,7 +571,7 @@ async function loadWorkspacePathStates(conversationId: string): Promise<Workspac
  *   只为清单里出现过的基线版本各查一次，不扫全表；查不到就当"无从判定"（保守保留）。
  */
 async function loadVersionHashes(
-  conversationId: string,
+  workspaceId: string,
   rows: readonly WorkspaceEventItem[],
 ): Promise<WorkspaceVersionHashOf> {
   const wanted = new Set<number>()
@@ -567,7 +594,7 @@ async function loadVersionHashes(
   const hashes = new Map<string, string>()
   if (wanted.size === 0) return (path, version) => hashes.get(`${path}\u0000${version}`)
   const files = await getPrisma().workspaceFile.findMany({
-    where: { conversationId, path: { in: [...byPath.keys()] } },
+    where: { workspaceId, path: { in: [...byPath.keys()] } },
     select: { id: true, path: true },
   })
   const idOf = new Map(files.map((file) => [file.path, file.id]))
@@ -593,7 +620,7 @@ async function loadVersionHashes(
  *
  * `undefined` = 这个会话还没有过任何用户消息 ⇒ 没有「本轮」，全部算「更早」。
  */
-async function resolveChangeBoundary(conversationId: string): Promise<string | undefined> {
+async function resolveChangeBoundary(conversationId: string, workspaceId: string): Promise<string | undefined> {
   const lastUserMessage = await getPrisma().message.findFirst({
     where: { conversationId, role: 'USER' },
     orderBy: { createdAt: 'desc' },
@@ -602,7 +629,7 @@ async function resolveChangeBoundary(conversationId: string): Promise<string | u
   if (lastUserMessage !== null) return lastUserMessage.createdAt.toISOString()
   const marker = await readWorkspaceRoundWindow(conversationId)
   const recent = await getPrisma().workspaceEvent.findMany({
-    where: { conversationId, type: { in: [...WORKSPACE_CONTENT_EVENT_TYPES] } },
+    where: { workspaceId, type: { in: [...WORKSPACE_CONTENT_EVENT_TYPES] } },
     orderBy: { at: 'desc' },
     take: 2000,
     select: { at: true },
@@ -649,13 +676,14 @@ function withWindowBaselines(
  */
 async function resolveRoundBaseVersion(
   conversationId: string,
+  workspaceId: string,
   relative: string,
 ): Promise<number | null | undefined> {
-  const boundary = await resolveChangeBoundary(conversationId)
+  const boundary = await resolveChangeBoundary(conversationId, workspaceId)
   if (boundary === undefined) return undefined
   const rows = await getPrisma().workspaceEvent.findMany({
     where: {
-      conversationId,
+      workspaceId,
       path: relative,
       type: { in: [...WORKSPACE_CONTENT_EVENT_TYPES] },
       at: { gte: new Date(boundary) },
@@ -690,6 +718,7 @@ export async function getWorkspaceFileDiff(
   roundBase = false,
   toVersion?: number,
 ): Promise<WorkspaceFileDiff> {
+  const workspaceId = await workspaceIdOfConversation(conversationId)
   const handle = await ensureWorkspace(conversationId)
   const relative = planeRelativeOf(handle, rawPath)
   // ★ 2026-10-28：`roundBase` ⇒ 基线由**服务端**按本轮窗口自己算（与「撤销本轮」同一判据），
@@ -699,13 +728,13 @@ export async function getWorkspaceFileDiff(
   //   否则本轮新建的文件只显示最后一跳的新增行，而不是整篇新增。
   let baseVersion_ = baseVersion
   if (roundBase && baseVersion === undefined) {
-    const resolved = await resolveRoundBaseVersion(conversationId, relative)
+    const resolved = await resolveRoundBaseVersion(conversationId, workspaceId, relative)
     if (resolved !== undefined) {
       baseVersion_ = resolved === null ? 0 : resolved
     }
   }
   baseVersion = baseVersion_
-  const row = await findRow(conversationId, relative)
+  const row = await findRow(workspaceId, relative)
   const rowDeleted = row === null || row.deletedAt !== null
   const rowVersion = row === null ? null : (row as FileRow).version
 
@@ -714,7 +743,7 @@ export async function getWorkspaceFileDiff(
   //   「更早」那条要比的是"上上段 → 上段末"，否则两行都会给出"很久以前 → 现在"的同一个差异。
   //   末版本可能**就是**当前版本（「本轮」那条）⇒ 仍然读盘（盘上是最新的真实字节）。
   if (toVersion !== undefined && toVersion !== rowVersion) {
-    const hash = await versionHashOf(conversationId, relative, toVersion)
+    const hash = await versionHashOf(workspaceId, relative, toVersion)
     if (hash === null) {
       return diffUnavailable(relative, baseOf(baseVersion), toVersion, `版本 v${toVersion} 无索引（可能早于本功能）`)
     }
@@ -808,7 +837,7 @@ async function blobTextOf(
   version: number | null,
 ): Promise<string | { message: string }> {
   if (version === null) return ''
-  const hash = await versionHashOf(plane.conversationId, relative, version)
+  const hash = await versionHashOf(plane.workspaceId, relative, version)
   if (hash === null) return { message: `版本 v${version} 无索引（可能早于本功能）` }
   const bytes = await planeReadHistory(plane, hash)
   if (bytes === null) return { message: `版本 v${version} 的字节缺失（冷备前的历史）` }
@@ -888,12 +917,13 @@ export async function revertWorkspaceRound(
     paths?: readonly string[]
   } = {},
 ): Promise<WorkspaceRevertResult> {
+  const workspaceId = await workspaceIdOfConversation(conversationId)
   await ensureWorkspace(conversationId)
-  const window = await resolveRevertWindow(conversationId, options)
+  const window = await resolveRevertWindow(conversationId, workspaceId, options)
   const requested: WorkspaceRevertScope = options.scope ?? 'AGENT_ONLY'
   const rows = await getPrisma().workspaceEvent.findMany({
     where: {
-      conversationId,
+      workspaceId,
       at: { gte: new Date(window.since), ...(window.until === undefined ? {} : { lte: new Date(window.until) }) },
     },
     orderBy: { at: 'asc' },
@@ -912,7 +942,7 @@ export async function revertWorkspaceRound(
   const dryRun = options.dryRun === true
   const items: WorkspaceRevertEntry[] = []
   for (const candidate of candidates) {
-    items.push(await applyRevertCandidate(conversationId, candidate, scope, selected, dryRun))
+    items.push(await applyRevertCandidate(workspaceId, candidate, scope, selected, dryRun))
   }
   return {
     since: window.since,
@@ -947,6 +977,7 @@ export async function revertWorkspaceRound(
  */
 async function resolveRevertWindow(
   conversationId: string,
+  workspaceId: string,
   options: { since?: string; until?: string },
 ): Promise<{ since: string; until?: string }> {
   if (options.since !== undefined) {
@@ -959,7 +990,7 @@ async function resolveRevertWindow(
   //     再在剩下的"真实改动"里找窗口起点。
   // ★ 2026-10-29：起点 = 各路径**最后一跳**里最早的时刻（见上面注释），不是第一条事件。
   const candidates = await getPrisma().workspaceEvent.findMany({
-    where: { conversationId, type: { in: [...WORKSPACE_CONTENT_EVENT_TYPES] } },
+    where: { workspaceId, type: { in: [...WORKSPACE_CONTENT_EVENT_TYPES] } },
     orderBy: { at: 'asc' },
     select: { at: true, path: true, type: true },
     take: 5000,
@@ -995,9 +1026,9 @@ async function resolveRevertWindow(
 }
 
 /** 轮初版本 → 字节内容 hash（版本表按 `(fileId, version)` 唯一） */
-async function versionHashOf(conversationId: string, path: string, version: number): Promise<string | null> {
+async function versionHashOf(workspaceId: string, path: string, version: number): Promise<string | null> {
   const file = await getPrisma().workspaceFile.findUnique({
-    where: { conversationId_path: { conversationId, path } },
+    where: { workspaceId_path: { workspaceId, path } },
     select: { id: true },
   })
   if (file === null) return null
@@ -1010,13 +1041,13 @@ async function versionHashOf(conversationId: string, path: string, version: numb
 
 /** 落一条撤销（范围判定 → 回滚点 → CAS 校验 → 删除 / 写回 / 记结论） */
 async function applyRevertCandidate(
-  conversationId: string,
+  workspaceId: string,
   candidate: WorkspaceRevertCandidate,
   scope: WorkspaceRevertScope,
   selected: readonly string[],
   dryRun: boolean,
 ): Promise<WorkspaceRevertEntry> {
-  const row = await findRow(conversationId, candidate.path)
+  const row = await findRow(workspaceId, candidate.path)
   const currentVersion = row?.version ?? 0
   const currentDeleted = row === null || row.deletedAt !== null
   // ★ 2026-10-29（用户定案「无论如何都是前一个版本」）：回滚点 = 本段最后一跳之前那一版。
@@ -1068,7 +1099,7 @@ async function applyRevertCandidate(
     if (currentDeleted) {
       return { ...base, action: 'skipped', toVersion: null, message: '本轮内建了又删，净变化为零' }
     }
-    if (!dryRun) await deleteWorkspaceFile(conversationId, candidate.path, REVERT_ACTOR)
+    if (!dryRun) await deleteWorkspaceFile(workspaceId, candidate.path, REVERT_ACTOR)
     return { ...base, fromVersion: null, action: 'deleted', toVersion: null }
   }
   // 回滚点 == 当前版本 ⇒ 已经是那个状态（例如手写后 agent 没改动过），无可撤
@@ -1076,8 +1107,8 @@ async function applyRevertCandidate(
     return { ...base, action: 'skipped', toVersion: null, message: '回滚点就是当前版本，无可撤销的改动' }
   }
 
-  const plane = await ensureWorkspace(conversationId)
-  const hash = await versionHashOf(conversationId, candidate.path, target)
+  const plane = await ensureWorkspaceById(workspaceId)
+  const hash = await versionHashOf(workspaceId, candidate.path, target)
   if (hash === null) {
     return { ...base, fromVersion: target, action: 'unavailable', toVersion: null, message: `版本 v${target} 无索引` }
   }
@@ -1106,7 +1137,7 @@ async function applyRevertCandidate(
   if (dryRun) return { ...base, fromVersion: target, action: 'restored', toVersion: null }
   // ★ 2026-10-28：还原时同样走编码嗅探 —— UTF-16 / GBK 的历史字节按 UTF-8 解再写回，等于把文件写坏。
   const written = await writeWorkspaceFile(
-    conversationId,
+    workspaceId,
     candidate.path,
     decodeTextBuffer(bytes).text,
     currentVersion,
@@ -1167,14 +1198,14 @@ function isUniqueViolation(error: unknown): boolean {
  * @throws AppError(VALIDATION) 路径非法 / 超配额 / （文本入口）内容为二进制；`data.violation`
  */
 async function writeWorkspaceFileBytes(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   data: Buffer,
   baseVersion: number,
   author: WorkspaceWriteActor,
   options: { allowBinary?: boolean; overwrite?: boolean } = {},
 ): Promise<WorkspaceFileEntry> {
-  const handle = await ensureWorkspace(conversationId)
+  const handle = await ensureWorkspaceById(workspaceId)
   const relative = planeRelativeOf(handle, rawPath)
 
   // ★ P1-17b：依赖目录是**环境不是内容** ⇒ 中介写（编辑器 / agent 的 write）不许落进去。
@@ -1182,7 +1213,7 @@ async function writeWorkspaceFileBytes(
   //   否则会出现"盘上有、文件树里没有"的第三态（最难解释）。
   assertNotDependencyPath(relative)
 
-  const existingRow = await findRow(conversationId, relative)
+  const existingRow = await findRow(workspaceId, relative)
   // 墓碑行按"已删除"处理：它的 version 照样参与 CAS（写回需带该版本，与 `delete` 的语义对齐）
   const currentVersion = existingRow === null ? 0 : existingRow.version
   // `overwrite`（上传）不做 CAS：目标已存在就直接覆盖（文件管理器"上传"的常见语义）；
@@ -1197,7 +1228,7 @@ async function writeWorkspaceFileBytes(
 
   // 更严的写闸门（P1-9 · P6 · R6）：二进制类型闸门 + 单文件大小 / 活文件数 / 行数（含墓碑）/ 总字节。
   // ⚠️ 必须在 ④ 落字节**之前**判（见文件头 ②/③）：先判后写，否则是"写进去了才发现超限"。
-  await assertWithinQuota(conversationId, data.byteLength, {
+  await assertWithinQuota(workspaceId, data.byteLength, {
     isNewFile: existingRow === null || existingRow.deletedAt !== null,
     createsRow: existingRow === null,
     binary: options.allowBinary === true ? false : workspaceContentIsBinary(data),
@@ -1216,14 +1247,14 @@ async function writeWorkspaceFileBytes(
   // ★ P1-21：**版本号必须在锁内重读**。锁外那次读（`currentVersion`）只用于 CAS 校验 ——
   //   在"读盘 → 写盘 → 落索引"这段窗口里，watcher 可能已经把同一个文件推进了一版；
   //   若这里仍用锁外那个数算 `nextVersion`，就会与 watcher 的记录撞唯一约束（整笔 500）。
-  const event = await withWorkspaceWriteLock(conversationId, async () => {
-    const latest = await findRow(conversationId, relative)
+  const event = await withWorkspaceWriteLock(workspaceId, async () => {
+    const latest = await findRow(workspaceId, relative)
     const nextVersion = (latest?.version ?? 0) + 1
     return await getPrisma().$transaction(async (tx) => {
       const file = await tx.workspaceFile.upsert({
-        where: { conversationId_path: { conversationId, path: relative } },
+        where: { workspaceId_path: { workspaceId, path: relative } },
         create: {
-          conversationId,
+          workspaceId,
           path: relative,
           size: BigInt(data.byteLength),
           mime,
@@ -1254,7 +1285,7 @@ async function writeWorkspaceFileBytes(
       })
       const created = await tx.workspaceEvent.create({
         data: workspaceEventCreateData({
-          conversationId,
+          workspaceId,
           type: currentVersion === 0 ? 'created' : 'updated',
           path: relative,
           version: nextVersion,
@@ -1264,24 +1295,24 @@ async function writeWorkspaceFileBytes(
         }),
         select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
       })
-      await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+      await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
       return { event: toWorkspaceEventItem(created), version: nextVersion }
     })
     })
-    publishWorkspaceEventItem(conversationId, event.event)
+    publishWorkspaceEventItem(workspaceId, event.event)
 
   return { path: relative, size: data.byteLength, mime, version: event.version, updatedBy: author.actor, updatedAt: now.toISOString() }
 }
 
 /** 写文件（`PUT .../workspace/file?path=`）—— **文本入口**，等价于"字节核心 + UTF-8 编码"，拒收二进制 */
 export async function writeWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   content: string,
   baseVersion: number,
   author: WorkspaceWriteActor,
 ): Promise<WorkspaceFileEntry> {
-  return writeWorkspaceFileBytes(conversationId, rawPath, Buffer.from(content, 'utf8'), baseVersion, author)
+  return writeWorkspaceFileBytes(workspaceId, rawPath, Buffer.from(content, 'utf8'), baseVersion, author)
 }
 
 /**
@@ -1292,33 +1323,33 @@ export async function writeWorkspaceFile(
  * 并发保护不同。配额（单文件 / 文件数 / 总字节）照旧判定。
  */
 export async function uploadWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   data: Buffer,
   author: WorkspaceWriteActor,
 ): Promise<WorkspaceFileEntry> {
-  return writeWorkspaceFileBytes(conversationId, rawPath, data, 0, author, { allowBinary: true, overwrite: true })
+  return writeWorkspaceFileBytes(workspaceId, rawPath, data, 0, author, { allowBinary: true, overwrite: true })
 }
 
 /** 新建文件（`POST .../workspace/file`）—— 等价于"`baseVersion=0` 的写"，已存在即 409 */
 export async function createWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   content: string,
   author: WorkspaceWriteActor,
 ): Promise<WorkspaceFileEntry> {
-  return await writeWorkspaceFile(conversationId, rawPath, content, 0, author)
+  return await writeWorkspaceFile(workspaceId, rawPath, content, 0, author)
 }
 
 /** 删除文件：落盘删除 + 索引**软删（墓碑）** + `deleted` 事件 */
 export async function deleteWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   author: WorkspaceWriteActor,
 ): Promise<{ path: string }> {
-  const handle = await ensureWorkspace(conversationId)
+  const handle = await ensureWorkspaceById(workspaceId)
   const relative = planeRelativeOf(handle, rawPath)
-  const existing = await findRow(conversationId, relative)
+  const existing = await findRow(workspaceId, relative)
   if (existing === null || existing.deletedAt !== null) {
     // 已删/不存在都按幂等成功处理（DELETE 的语义），但仍要求盘上也许残留：清一次
     await stashCurrentFileIfAny(handle, relative)
@@ -1331,12 +1362,12 @@ export async function deleteWorkspaceFile(
   const now = new Date()
   const event = await getPrisma().$transaction(async (tx) => {
     await tx.workspaceFile.updateMany({
-      where: { conversationId, path: relative, deletedAt: null },
+      where: { workspaceId, path: relative, deletedAt: null },
       data: { deletedAt: now, updatedBy: author.actor, updatedById: author.actorId ?? null },
     })
     const created = await tx.workspaceEvent.create({
       data: workspaceEventCreateData({
-        conversationId,
+        workspaceId,
         type: 'deleted',
         path: relative,
         version: existing.version,
@@ -1346,10 +1377,10 @@ export async function deleteWorkspaceFile(
       }),
       select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
     })
-    await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+    await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
     return toWorkspaceEventItem(created)
   })
-  publishWorkspaceEventItem(conversationId, event)
+  publishWorkspaceEventItem(workspaceId, event)
   return { path: relative }
 }
 
@@ -1363,11 +1394,11 @@ export async function deleteWorkspaceFile(
  * @throws AppError(VALIDATION) 路径非法 / 该路径其实是一个**文件**（该走单文件删除）
  */
 export async function deleteWorkspaceDirectory(
-  conversationId: string,
+  workspaceId: string,
   rawPath: unknown,
   author: WorkspaceWriteActor,
 ): Promise<WorkspaceDeleteDirResult> {
-  const handle = await ensureWorkspace(conversationId)
+  const handle = await ensureWorkspaceById(workspaceId)
   const relative = planeRelativeOf(handle, rawPath)
 
   // 目标若是个文件 ⇒ 走错端点了（前端只对"目录行"提供本操作，见 `WorkspacePanel`）
@@ -1377,7 +1408,7 @@ export async function deleteWorkspaceDirectory(
 
   const prefix = workspaceDirPrefix(relative)
   const rows = await getPrisma().workspaceFile.findMany({
-    where: { conversationId, deletedAt: null, path: { startsWith: prefix } },
+    where: { workspaceId, deletedAt: null, path: { startsWith: prefix } },
     orderBy: { path: 'asc' },
     select: { path: true, version: true },
   })
@@ -1391,14 +1422,14 @@ export async function deleteWorkspaceDirectory(
   const now = new Date()
   const events = await getPrisma().$transaction(async (tx) => {
     await tx.workspaceFile.updateMany({
-      where: { conversationId, deletedAt: null, path: { startsWith: prefix } },
+      where: { workspaceId, deletedAt: null, path: { startsWith: prefix } },
       data: { deletedAt: now, updatedBy: author.actor, updatedById: author.actorId ?? null },
     })
     const created: WorkspaceEventItem[] = []
     for (const row of rows) {
       const event = await tx.workspaceEvent.create({
         data: workspaceEventCreateData({
-          conversationId,
+          workspaceId,
           type: 'deleted',
           path: row.path,
           version: row.version,
@@ -1411,21 +1442,21 @@ export async function deleteWorkspaceDirectory(
       created.push(toWorkspaceEventItem(event))
     }
     // ⚠️ headVersion = 事件条数：N 条事件 ⇒ +N（断线补发游标恒等式，见 `events.ts`）
-    await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: rows.length } } })
+    await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: rows.length } } })
     return created
   })
-  for (const event of events) publishWorkspaceEventItem(conversationId, event)
+  for (const event of events) publishWorkspaceEventItem(workspaceId, event)
   return { path: relative, deleted: rows.length }
 }
 
 /** 改名 / 移动：落盘 `rename` + 索引**换路径**（保留版本号递增）+ `renamed` 事件（`path` = 新路径） */
 export async function moveWorkspaceFile(
-  conversationId: string,
+  workspaceId: string,
   rawFrom: unknown,
   rawTo: unknown,
   author: WorkspaceWriteActor,
 ): Promise<WorkspaceFileEntry> {
-  const handle = await ensureWorkspace(conversationId)
+  const handle = await ensureWorkspaceById(workspaceId)
   const fromRelative = planeRelativeOf(handle, rawFrom)
   const toRelative = planeRelativeOf(handle, rawTo)
   if (fromRelative === toRelative) {
@@ -1434,9 +1465,9 @@ export async function moveWorkspaceFile(
   // P1-17b：依赖目录是环境不是内容 ⇒ 不许移动进依赖目录（同写闸门一条判据）
   assertNotDependencyPath(toRelative)
 
-  const sourceRow = await findLiveRow(conversationId, fromRelative)
+  const sourceRow = await findLiveRow(workspaceId, fromRelative)
   if (sourceRow === null) throw AppError.notFound(appMsg('app.m241'))
-  const targetRow = await findRow(conversationId, toRelative)
+  const targetRow = await findRow(workspaceId, toRelative)
   if (targetRow !== null && targetRow.deletedAt === null) {
     throw AppError.conflict(appMsg('app.m242'), { path: toRelative })
   }
@@ -1453,13 +1484,13 @@ export async function moveWorkspaceFile(
   const event = await getPrisma().$transaction(async (tx) => {
     // 墓碑/源行：源路径置墓碑（保版本），目标路径 upsert 成新行
     await tx.workspaceFile.updateMany({
-      where: { conversationId, path: fromRelative, deletedAt: null },
+      where: { workspaceId, path: fromRelative, deletedAt: null },
       data: { deletedAt: now, updatedBy: author.actor, updatedById: author.actorId ?? null },
     })
     const file = await tx.workspaceFile.upsert({
-      where: { conversationId_path: { conversationId, path: toRelative } },
+      where: { workspaceId_path: { workspaceId, path: toRelative } },
       create: {
-        conversationId,
+        workspaceId,
         path: toRelative,
         size: BigInt(size),
         mime,
@@ -1491,7 +1522,7 @@ export async function moveWorkspaceFile(
     })
     const created = await tx.workspaceEvent.create({
       data: workspaceEventCreateData({
-        conversationId,
+        workspaceId,
         type: 'renamed',
         path: toRelative,
         version: nextVersion,
@@ -1501,10 +1532,10 @@ export async function moveWorkspaceFile(
       }),
       select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
     })
-    await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+    await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
     return toWorkspaceEventItem(created)
   })
-  publishWorkspaceEventItem(conversationId, event)
+  publishWorkspaceEventItem(workspaceId, event)
 
   return { path: toRelative, size, mime, version: nextVersion, updatedBy: author.actor, updatedAt: now.toISOString() }
 }
@@ -1520,7 +1551,7 @@ export async function moveWorkspaceFile(
  * ⚠️ 只处理"盘上存在"的文件；"索引里有、盘上没了"由 {@link softDeleteIndexedFile} 负责。
  */
 export async function syncFileFromDisk(
-  conversationId: string,
+  workspaceId: string,
   rootPath: string,
   relative: string,
   author: WorkspaceWriteActor,
@@ -1533,17 +1564,17 @@ export async function syncFileFromDisk(
   //   旧字节归档由 host 完成）。P1-25e-4 后控制面不再调用它。
   const mime = workspaceMimeOf(relative)
   // ★ P1-21：与中介写共用同一把会话锁 —— 版本号在锁内重读（见 `withWorkspaceWriteLock`）
-  const outcome = await withWorkspaceWriteLock(conversationId, async () => {
-    const existing = await findRow(conversationId, relative)
+  const outcome = await withWorkspaceWriteLock(workspaceId, async () => {
+    const existing = await findRow(workspaceId, relative)
     if (existing !== null && existing.deletedAt === null && existing.contentHash === hash && Number(existing.size) === data.byteLength) {
       return null
     }
     const nextVersion = (existing?.version ?? 0) + 1
     return await getPrisma().$transaction(async (tx) => {
       const file = await tx.workspaceFile.upsert({
-        where: { conversationId_path: { conversationId, path: relative } },
+        where: { workspaceId_path: { workspaceId, path: relative } },
         create: {
-          conversationId,
+          workspaceId,
           path: relative,
           size: BigInt(data.byteLength),
           mime,
@@ -1573,7 +1604,7 @@ export async function syncFileFromDisk(
       })
       const created = await tx.workspaceEvent.create({
         data: workspaceEventCreateData({
-          conversationId,
+          workspaceId,
           type: existing === null || existing.deletedAt !== null ? 'created' : 'updated',
           path: relative,
           version: nextVersion,
@@ -1583,12 +1614,12 @@ export async function syncFileFromDisk(
         }),
         select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
       })
-      await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+      await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
       return { event: toWorkspaceEventItem(created), version: nextVersion }
     })
     })
     if (outcome === null) return null
-  publishWorkspaceEventItem(conversationId, outcome.event)
+  publishWorkspaceEventItem(workspaceId, outcome.event)
   return { path: relative, size: data.byteLength, mime, version: outcome.version, updatedBy: author.actor, updatedAt: at.toISOString() }
 }
 
@@ -1602,16 +1633,16 @@ export async function syncFileFromDisk(
  * @returns `null` = 幂等重试（内容与当前行相同）或已被删除
  */
 export async function applyHostWorkspaceChange(
-  conversationId: string,
+  workspaceId: string,
   rootPath: string,
   change: { type: 'created' | 'updated' | 'deleted'; path: string; hash: string | null; size: number | null },
   at: Date = new Date(),
 ): Promise<WorkspaceEventItem | null> {
   const relativePath = normalizeWorkspacePath(change.path)
   if (relativePath === null) throw new Error(`host watcher 事件路径不合法：${change.path}`)
-  await ensureWorkspaceRowFromHost(conversationId, rootPath)
+  await ensureWorkspaceRowFromHost(workspaceId, rootPath)
   if (change.type === 'deleted') {
-    return await softDeleteIndexedFile(conversationId, relativePath, { actor: 'SYSTEM' }, at)
+    return await softDeleteIndexedFile(workspaceId, relativePath, { actor: 'SYSTEM' }, at)
   }
   const contentHash = change.hash
   if (contentHash === null || !/^[0-9a-f]{64}$/u.test(contentHash)) {
@@ -1619,17 +1650,17 @@ export async function applyHostWorkspaceChange(
   }
   const dataSize = change.size ?? 0
   const mime = workspaceMimeOf(relativePath)
-  return await withWorkspaceWriteLock(conversationId, async () => {
-    const existing = await findRow(conversationId, relativePath)
+  return await withWorkspaceWriteLock(workspaceId, async () => {
+    const existing = await findRow(workspaceId, relativePath)
     if (existing !== null && existing.deletedAt === null && existing.contentHash === contentHash && Number(existing.size) === dataSize) {
       return null
     }
     const nextVersion = (existing?.version ?? 0) + 1
     const outcome = await getPrisma().$transaction(async (tx) => {
       const file = await tx.workspaceFile.upsert({
-        where: { conversationId_path: { conversationId, path: relativePath } },
+        where: { workspaceId_path: { workspaceId, path: relativePath } },
         create: {
-          conversationId,
+          workspaceId,
           path: relativePath,
           size: BigInt(dataSize),
           mime,
@@ -1659,7 +1690,7 @@ export async function applyHostWorkspaceChange(
       })
       const created = await tx.workspaceEvent.create({
         data: workspaceEventCreateData({
-          conversationId,
+          workspaceId,
           type: existing === null || existing.deletedAt !== null ? 'created' : 'updated',
           path: relativePath,
           version: nextVersion,
@@ -1669,43 +1700,43 @@ export async function applyHostWorkspaceChange(
         }),
         select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
       })
-      await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+      await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
       return { event: toWorkspaceEventItem(created), version: nextVersion }
     })
-    publishWorkspaceEventItem(conversationId, outcome.event)
+    publishWorkspaceEventItem(workspaceId, outcome.event)
     return outcome.event
   })
 }
 
 /** 控制面还不认识这个工作区时，用 host 上报的根路径建一行（`updated_at` 只在首次写） */
-async function ensureWorkspaceRowFromHost(conversationId: string, rootPath: string): Promise<void> {
+async function ensureWorkspaceRowFromHost(workspaceId: string, rootPath: string): Promise<void> {
   const prisma = getPrisma()
-  const existing = await prisma.workspace.findUnique({ where: { conversationId }, select: { conversationId: true } })
+  const existing = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true } })
   if (existing !== null) return
   await prisma.workspace.upsert({
-    where: { conversationId },
-    create: { conversationId, rootPath, headVersion: 0n },
+    where: { id: workspaceId },
+    create: { id: workspaceId, rootPath, headVersion: 0n },
     update: {},
   })
 }
 
 /** 索引里有、盘上没了 ⇒ 软删 + `deleted` 事件（watcher 用）。无变化返回 `null` */
 export async function softDeleteIndexedFile(
-  conversationId: string,
+  workspaceId: string,
   relative: string,
   author: WorkspaceWriteActor,
   at: Date = new Date(),
 ): Promise<WorkspaceEventItem | null> {
-  const existing = await findLiveRow(conversationId, relative)
+  const existing = await findLiveRow(workspaceId, relative)
   if (existing === null) return null
   const event = await getPrisma().$transaction(async (tx) => {
     await tx.workspaceFile.updateMany({
-      where: { conversationId, path: relative, deletedAt: null },
+      where: { workspaceId, path: relative, deletedAt: null },
       data: { deletedAt: at, updatedBy: author.actor, updatedById: author.actorId ?? null },
     })
     const created = await tx.workspaceEvent.create({
       data: workspaceEventCreateData({
-        conversationId,
+        workspaceId,
         type: 'deleted',
         path: relative,
         version: existing.version,
@@ -1715,10 +1746,10 @@ export async function softDeleteIndexedFile(
       }),
       select: { id: true, type: true, path: true, version: true, actor: true, actorId: true, at: true },
     })
-    await tx.workspace.updateMany({ where: { conversationId }, data: { headVersion: { increment: 1 } } })
+    await tx.workspace.updateMany({ where: { id: workspaceId }, data: { headVersion: { increment: 1 } } })
     return toWorkspaceEventItem(created)
   })
-  publishWorkspaceEventItem(conversationId, event)
+  publishWorkspaceEventItem(workspaceId, event)
   return event
 }
 
@@ -1735,15 +1766,15 @@ type FileRow = {
   updatedAt: Date
 }
 
-async function findRow(conversationId: string, path: string): Promise<FileRow | null> {
+async function findRow(workspaceId: string, path: string): Promise<FileRow | null> {
   return await getPrisma().workspaceFile.findUnique({
-    where: { conversationId_path: { conversationId, path } },
+    where: { workspaceId_path: { workspaceId, path } },
     select: { path: true, size: true, mime: true, version: true, contentHash: true, deletedAt: true, updatedBy: true, updatedAt: true },
   })
 }
 
-async function findLiveRow(conversationId: string, path: string): Promise<FileRow | null> {
-  const row = await findRow(conversationId, path)
+async function findLiveRow(workspaceId: string, path: string): Promise<FileRow | null> {
+  const row = await findRow(workspaceId, path)
   return row === null || row.deletedAt !== null ? null : row
 }
 
@@ -1771,17 +1802,17 @@ function assertNotDependencyPath(relative: string): void {
  *    多查一次没必要（`workspace_files` 唯一键 `(会话, 路径)`）。
  */
 async function assertWithinQuota(
-  conversationId: string,
+  workspaceId: string,
   incomingBytes: number,
   options: { isNewFile: boolean; createsRow: boolean; binary: boolean },
 ): Promise<void> {
   const aggregate = await getPrisma().workspaceFile.aggregate({
-    where: { conversationId, deletedAt: null },
+    where: { workspaceId, deletedAt: null },
     _count: { _all: true },
     _sum: { size: true },
   })
   const totalRowCount = options.createsRow
-    ? await getPrisma().workspaceFile.count({ where: { conversationId } })
+    ? await getPrisma().workspaceFile.count({ where: { workspaceId: workspaceId } })
     : 0
 
   const decision = decideWorkspaceQuota(
@@ -1804,7 +1835,7 @@ async function assertWithinQuota(
   if (decision.ok) return
 
   // 留痕（§九「超限拒绝并留痕」）：二进制拒收是常规闸门，降为 info；配额类留 warn
-  const context = { conversationId, violation: decision.violation, incomingBytes }
+  const context = { workspaceId, violation: decision.violation, incomingBytes }
   if (decision.violation === 'BINARY_CONTENT') getLogger().info(context, '工作区写入被类型闸门拒绝（内容为二进制）')
   else getLogger().warn(context, '工作区写入被配额闸门拒绝')
   throw AppError.validation(decision.message, { violation: decision.violation })
