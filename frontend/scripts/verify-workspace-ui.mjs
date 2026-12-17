@@ -125,6 +125,10 @@ it('W1 扁平路径长出父子目录；目录在前、文件按名排序', () =
   assert(out.kind === 'dir', 'out 是目录')
   eq(out.children.map((n) => n.name).join(','), 'data,report.csv', '子节点顺序（dir 在前）')
 })
+it('W1b 对齐 VS Code：数字自然序 + 忽略大小写（file2 在 file10 前，A/a 按码位兜底）', () => {
+  const tree = buildWorkspaceTree([entry('file10.txt'), entry('file2.txt'), entry('b.txt'), entry('B.txt')])
+  eq(tree.map((n) => n.name).join(','), 'B.txt,b.txt,file2.txt,file10.txt', '自然序 + 大小写兜底')
+})
 it('W2 隐藏路径（. 前缀段）标记 hidden', () => {
   const tree = buildWorkspaceTree([entry('.git/config'), entry('src/a.ts')])
   const git = tree.find((n) => n.name === '.git')

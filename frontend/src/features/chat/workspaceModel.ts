@@ -36,7 +36,9 @@ export type WorkspaceTreeNode =
 /**
  * 把扁平的 `items`（相对路径 + 元数据）拼成一棵树，目录**从路径派生**。
  *
- * 排序：目录在前、文件在后，各自按名字字典序（`localeCompare`）—— 稳定、可预期。
+ * 排序：**目录在前、文件在后**，各自按名字比较 —— 对齐 VS Code 资源管理器的默认展示逻辑
+ * （`Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })`：忽略大小写 + 数字自然序，
+ * 如 `file2` 排在 `file10` 前）。同一层里名字只差大小写时，再按码位兜底，保证确定性。
  * `hidden`（任一段以 `.` 开头，如 `.git`）由 {@link isWorkspaceHiddenPath} 判，供 UI 折叠/灰显。
  * 同名冲突（一个路径既是文件又是目录）在后端就被 `@@unique(conversation_id, path)` 与路径判据
  * 排除了，这里按"先建的目录节点、文件后到就覆盖成文件"的简单口径处理，不去构造不可能的状态。
@@ -69,10 +71,16 @@ export function buildWorkspaceTree(items: readonly WorkspaceFileEntry[]): Worksp
   return root
 }
 
+/** 与 VS Code 资源管理器默认的文件名比较一致：忽略大小写 + 数字按自然序（`file2` < `file10`） */
+const WORKSPACE_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
 function sortTree(nodes: WorkspaceTreeNode[]): void {
   nodes.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1
-    return a.name.localeCompare(b.name)
+    const byName = WORKSPACE_NAME_COLLATOR.compare(a.name, b.name)
+    // 大小写 / 重音以外完全同名（`A.txt` vs `a.txt`）时 collator 返回 0 ⇒ 退回码位比，保证顺序确定
+    if (byName !== 0) return byName
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   })
   for (const node of nodes) if (node.kind === 'dir') sortTree(node.children)
 }
