@@ -742,6 +742,22 @@ useEffect(() => {
   const handleNearBottom = useCallback((nearBottom: boolean): void => {
     pinnedRef.current = nearBottom
   }, [])
+  /**
+   * 进入 / 切换会话时**总是回到最后一条消息**（贴底）。
+   *
+   * ⚠️ `pinnedRef` 是组件级 ref，切换会话时**不会**自动归位：若在上一个会话里往上翻过历史
+   * （`pinnedRef=false`），直接进另一个会话会停在顶部（更早的消息），而不是最新的那条。
+   * 这里按 `conversationId` 变化重置为"贴底"，并在内容已在（缓存命中 / 上一帧残留）时立即滚到底；
+   * 内容随后才到 / 尺寸晚一拍才定高时，交给下面的「贴底跟随」effect 兜（它读同一个 `pinnedRef`）。
+   */
+  const lastConversationRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (lastConversationRef.current === conversationId) return
+    lastConversationRef.current = conversationId
+    pinnedRef.current = true
+    const frame = frameRef.current
+    if (frame !== null) frame.scrollTop = frame.scrollHeight
+  }, [conversationId])
 
   const agent = agentQuery.data
   // 只读保留会话里 Agent 已软删（`useAgent` 404）⇒ 用会话列表项的快照兜名字/类型
