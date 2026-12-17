@@ -1326,6 +1326,7 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     toolRecords: finalToolRecords,
     // 本轮建成的产物行（P0-3-7）：事件里发过的那几张卡，刷新后从 `content.artifacts` 恢复
     artifacts: artifactItems,
+    durationMs,
     usage: roundUsage,
     // 计量行与消息**同一个事务**（P0-3-12）：要么都写、要么都不写 ⇒ 不会出现
     // "有消息没计量"或"有计量没消息"两种半截状态
@@ -1432,7 +1433,16 @@ export const taskAgentProducer: ChatProducer = async (input) => {
     'TaskAgent 本轮结束',
   )
 
-  return { messageId, finishReason, usage: roundUsage }
+  // ⚠️ 始终给对象（token 各自可空）：流式与刷新后历史两条来源都带同一个 durationMs，长相一致。
+  return {
+    messageId,
+    finishReason,
+    usage: {
+      tokensIn: roundUsage?.tokensIn ?? null,
+      tokensOut: roundUsage?.tokensOut ?? null,
+      durationMs,
+    },
+  }
 }
 
 /**

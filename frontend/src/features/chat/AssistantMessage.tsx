@@ -11,7 +11,7 @@
  *
  * ⚠️ 收尾信息（`done · COMPLETE · tokens …`）**只说真实存在的东西**：
  *   · `usage` 可能为 `null`（上游不给）⇒ 那一行不出现，而不是显示 `tokens 0 in / 0 out`；
- *   · 没有"用时"字段（`done` 事件里没有耗时，原型的 `12.4s` 来自演示数据）⇒ **不显示**；
+ *   · 总耗时 / t/s 来自 `usage.durationMs`（服务端量、随消息落库）—— 量不到就**不显示**（不编假数）；
  *   · `messageId === null`（这一轮没有可持久化的消息，`shared/src/sse.ts` 文件头 ④）
  *     ⇒ **显式说出来**，否则用户会在刷新后觉得"我刚才的回答丢了"。
  *
@@ -64,6 +64,8 @@ export interface AssistantMessageProps {
 /** token 用量 → 一行文案；两个数各自可空（`usage.tokensIn` 是 `number | null`） */
 function usageText(usage: ChatMessageView['usage']): string | null {
   if (usage === null || usage === undefined) return null
+  // 两个 token 数都没上报 ⇒ 不显示 token 段（只可能还有"耗时"，见 `timingText`）
+  if (usage.tokensIn === null && usage.tokensOut === null) return null
   const input = usage.tokensIn === null ? '—' : String(usage.tokensIn)
   const output = usage.tokensOut === null ? '—' : String(usage.tokensOut)
   return `tokens ${input} in / ${output} out`
@@ -73,20 +75,35 @@ function usageText(usage: ChatMessageView['usage']): string | null {
  * 收尾行要说的那句话（`03` §五 的 `done` 行："结束流；`finishReason=STOPPED` 标注「已停止」
  * （COMPLETE 为正常结束）"）。返回 `null` = 这一行不出现。
  */
+/**
+ * 总耗时 + t/s（2026-12-17）：`usage.durationMs` 是服务端量的本轮墙钟，t/s = 输出 token ÷ 秒数。
+ * 没有 `durationMs`（老消息 / 没量到）⇒ 不显示；有耗时但输出 token 未上报 ⇒ 只显示耗时、不算 t/s。
+ */
+function timingText(view: ChatMessageView, locale: Locale): string | null {
+  const durationMs = view.usage?.durationMs
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) return null
+  const seconds = durationMs / 1000
+  const durations = translate(locale, 'assistant.footerDuration', { seconds: seconds.toFixed(1) })
+  const tokensOut = view.usage?.tokensOut
+  if (typeof tokensOut !== 'number' || tokensOut <= 0) return durations
+  const rate = translate(locale, 'assistant.footerThroughput', { rate: (tokensOut / seconds).toFixed(1) })
+  return `${durations} · ${rate}`
+}
+
 function footerText(view: ChatMessageView, locale: Locale): string | null {
   if (view.status === 'streaming') return null
   // 失败由错误卡承担（它就在同一个 `<article>` 里），这里再来一句是重复
   if (view.status === 'error') return null
 
-  const usage = usageText(view.usage)
+  const details = [usageText(view.usage), timingText(view, locale)].filter((part): part is string => part !== null)
   // 输出 token 上限截断（2026-12-09）：不是失败，但必须明确提示"没写完"
   if (view.finishReason === 'TRUNCATED') {
-    return [translate(locale, 'assistant.truncatedFooter'), usage].filter((part) => part !== null).join(' · ')
+    return [translate(locale, 'assistant.truncatedFooter'), ...details].join(' · ')
   }
   if (view.status === 'stopped') {
-    return [translate(locale, 'assistant.stoppedFooter'), usage].filter((part) => part !== null).join(' · ')
+    return [translate(locale, 'assistant.stoppedFooter'), ...details].join(' · ')
   }
-  return [translate(locale, 'assistant.completedFooter'), usage].filter((part) => part !== null).join(' · ')
+  return [translate(locale, 'assistant.completedFooter'), ...details].join(' · ')
 }
 
 /** 头部状态灯：在写 = 脉冲；收尾后按结果给颜色（与 `led--*` 同一套语义） */

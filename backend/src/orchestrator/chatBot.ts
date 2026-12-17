@@ -1535,6 +1535,8 @@ export const chatBotProducer: ChatProducer = async (input) => {
       )
     }
 
+    // 本轮墙钟耗时：取**一次**、三处共用（落库到 content.durationMs / done.usage / 结束日志）
+    const roundDurationMs = Date.now() - requestedAtMs
     const messageId = await persistRoundQuietly({
       conversationId,
       content,
@@ -1553,6 +1555,7 @@ export const chatBotProducer: ChatProducer = async (input) => {
         modelName: input.target.modelName,
         modelLabel: input.target.label,
       },
+      durationMs: roundDurationMs,
       usage: totalUsage,
       // ── 计量行（P1-7）：ChatBot 也写 `usage_records` ──
       // P0-3-12 留的接回点就是这里（见文件头 ③）。口径与 TaskAgent 一致：**这一轮真的发生过**
@@ -1562,7 +1565,7 @@ export const chatBotProducer: ChatProducer = async (input) => {
         model: input.target.modelName,
         tokensIn: totalUsage?.tokensIn ?? null,
         tokensOut: totalUsage?.tokensOut ?? null,
-        durationMs: Date.now() - requestedAtMs,
+        durationMs: roundDurationMs,
         rounds: upstreamRounds,
         createdAt: new Date(),
         // P1-22 · X1：开放平台发起的那一轮标 `OPEN_API` + Key id；内部本轮不传 ⇒ 库默认 INTERNAL/NULL
@@ -1622,7 +1625,7 @@ export const chatBotProducer: ChatProducer = async (input) => {
         tools: catalog.tools.length,
         upstreamRounds,
         deltaCount: totalDeltas,
-        durationMs: Date.now() - requestedAtMs,
+        durationMs: roundDurationMs,
         // ⚠️ 多轮的**总**用量（`sumUsages`）；某次上游没给 usage ⇒ 该字段为 `null`（不知道就不编）
         tokensIn: totalUsage?.tokensIn ?? null,
         tokensOut: totalUsage?.tokensOut ?? null,
@@ -1633,7 +1636,14 @@ export const chatBotProducer: ChatProducer = async (input) => {
     return {
       messageId,
       finishReason,
-      usage: totalUsage === null ? null : { tokensIn: totalUsage.tokensIn, tokensOut: totalUsage.tokensOut },
+      // ⚠️ 始终给对象（token 各自可空）：这样"总耗时"在流式与刷新后历史**两条来源一致**。
+      //   `totalUsage === null`（上游没报 usage）不等于"没有上游调用"—— ChatBot 走到 done 必然调过上游，
+      //   所以这里不能回 null（回 null 会让流式侧不显示耗时、历史侧却显示，两处长相不一致）。
+      usage: {
+        tokensIn: totalUsage?.tokensIn ?? null,
+        tokensOut: totalUsage?.tokensOut ?? null,
+        durationMs: roundDurationMs,
+      },
     }
   } finally {
     // 中途插话（P1-20）：通道活得比一轮久 ⇒ 本轮收尾必须退订（与 TaskAgent 退订 bridge 订阅同款）。

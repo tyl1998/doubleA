@@ -1573,6 +1573,8 @@ export const en: Record<MessageKey, string> = {
   'assistant.stoppedFooter': 'Stopped · generated content kept',
   'assistant.truncatedFooter': 'Output truncated (hit the model output limit) · continue or narrow the scope',
   'assistant.completedFooter': 'Completed',
+  'assistant.footerDuration': '{seconds}s',
+  'assistant.footerThroughput': '{rate} t/s',
   'assistant.emptyStopped': 'Stopped: this turn produced no content',
   'assistant.emptyPlain': 'This turn produced no content',
   'assistant.notPersisted': ' · this turn has nothing to save (it will not appear in history after a refresh)',

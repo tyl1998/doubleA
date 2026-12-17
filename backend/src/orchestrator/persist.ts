@@ -126,6 +126,11 @@ export interface PersistRoundInput {
   steers?: readonly SteerRecord[]
   /** 本轮因输出 token 上限被截断（正文为空、thinking 吃光预算） */
   truncated?: boolean
+  /**
+   * 本轮**墙钟耗时（毫秒；调用方量）**（2026-12-17）：写进助手消息 `content.durationMs`，
+   * 刷新后收尾行仍能显示「总耗时 + t/s」。不传 = 不写这个段（老调用方 / 没量到）。
+   */
+  durationMs?: number
   usage: RoundUsage | null
   /**
    * 本轮的计量行（**P0-3-12**；TaskAgent 专属）。
@@ -209,6 +214,7 @@ export async function persistRoundQuietly(input: PersistRoundInput): Promise<str
     model,
     steers,
     truncated,
+    durationMs,
     usage,
     usageRecord,
     logger,
@@ -257,6 +263,7 @@ export async function persistRoundQuietly(input: PersistRoundInput): Promise<str
                 ...(model === undefined ? {} : { model }),
                 ...(steers === undefined ? {} : { steers }),
                 ...(truncated === true ? { truncated: true } : {}),
+                ...(durationMs === undefined ? {} : { durationMs }),
               }),
             ),
             // `tokens_*` 可空（`schema.prisma` 的说明：上游不给 usage 时就是不知道，不编一个 0）

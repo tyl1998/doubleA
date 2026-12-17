@@ -507,8 +507,13 @@ export function errorCodeLabel(errorCode: string | undefined): string | null {
 function usageOf(item: MessageItem): ChatMessageView['usage'] {
   const tokensIn = typeof item.tokensIn === 'number' ? item.tokensIn : null
   const tokensOut = typeof item.tokensOut === 'number' ? item.tokensOut : null
-  if (tokensIn === null && tokensOut === null) return null
-  return { tokensIn, tokensOut }
+  // 总耗时（2026-12-17）：落在 `content.durationMs`（与 `model` / `truncated` 同族的元数据段）
+  const raw = item.content
+  const content: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const durationMs = typeof content['durationMs'] === 'number' ? (content['durationMs'] as number) : undefined
+  if (tokensIn === null && tokensOut === null && durationMs === undefined) return null
+  return { tokensIn, tokensOut, ...(durationMs === undefined ? {} : { durationMs }) }
 }
 
 /**

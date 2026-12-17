@@ -1156,6 +1156,8 @@ export interface AssistantContentInput {
   steers?: readonly SteerRecord[]
   /** 本轮因输出 token 上限被截断（正文为空、thinking 吃光预算） */
   truncated?: boolean
+  /** 本轮**墙钟耗时（毫秒；服务端量）**（2026-12-17）：落进 `content.durationMs`，刷新后收尾行仍能显示 */
+  durationMs?: number
 }
 
 /**
@@ -1193,5 +1195,6 @@ export function buildAssistantContent(input: AssistantContentInput): MessageCont
     content.steers = [...input.steers]
   }
   if (input.truncated === true) content.truncated = true
+  if (typeof input.durationMs === 'number') content.durationMs = input.durationMs
   return content
 }

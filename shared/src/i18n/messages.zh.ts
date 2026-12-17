@@ -1271,6 +1271,8 @@ export const zh = {
   'assistant.stoppedFooter': '已停止 · 已生成的内容保留',
   'assistant.truncatedFooter': '输出被截断（达到模型最大输出 token）· 请继续或缩小范围',
   'assistant.completedFooter': '已完成',
+  'assistant.footerDuration': '耗时 {seconds} 秒',
+  'assistant.footerThroughput': '{rate} t/s',
   'assistant.emptyStopped': '已停止：本轮没有产生内容',
   'assistant.emptyPlain': '本轮没有产生内容',
   'assistant.notPersisted': ' · 本轮没有可保存的内容（刷新后不会出现在历史里）',

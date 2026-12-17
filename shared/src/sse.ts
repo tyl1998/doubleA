@@ -401,11 +401,19 @@ export const sseDonePayloadSchema = z.object({
   /** `null` = 这一轮没有产生可持久化的消息 */
   messageId: z.string().nullable(),
   finishReason: z.enum(CHAT_FINISH_REASONS),
-  /** `null` = 本轮没有上游调用（或上游不给 usage）；两个 token 数各自也可空 */
+  /**
+   * `null` = 本轮**确实没有上游调用**（如用户排队时就被停止的兜底路径）。
+   * 有上游调用时恒给对象：两个 token 数各自可空（上游不报 = `null`），`durationMs` 供收尾行显示耗时。
+   */
   usage: z
     .object({
       tokensIn: z.number().int().min(0).nullable(),
       tokensOut: z.number().int().min(0).nullable(),
+      /**
+       * 本轮**墙钟耗时（毫秒；服务端量）**—— 收尾行据此显示「总耗时」并算 t/s。
+       * 可缺省 / `null`：老服务端或没量到 ⇒ 前端**不显示**耗时（不编一个假数）。
+       */
+      durationMs: z.number().int().min(0).nullable().optional(),
     })
     .nullable(),
 })

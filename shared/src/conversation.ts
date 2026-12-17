@@ -1280,6 +1280,12 @@ export const messageContentSchema = z.object({
    * 落库让刷新后仍能提示，而不是只留一条"只有思考、没有正文"的空消息。
    */
   truncated: z.boolean().optional(),
+  /**
+   * 本轮**墙钟耗时（毫秒；服务端量）**（2026-12-17）：随助手消息落库，刷新后收尾行仍能显示
+   * 「总耗时 + t/s」（t/s = 输出 token ÷ 总耗时）。与 `model` / `truncated` 同族——都是这一轮的
+   * 过程性元数据，放 content 里可随消息原样透出，不必单开一列。
+   */
+  durationMs: z.number().int().min(0).optional(),
 })
 export type MessageContent = z.infer<typeof messageContentSchema>
 
